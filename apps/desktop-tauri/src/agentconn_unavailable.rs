@@ -40,11 +40,19 @@ pub fn island_root_now() -> Option<PathBuf> {
     island_root_from_env(std::env::var("HOME").ok().as_deref())
 }
 
+/// Island root: `ABITO_ISLAND_DIR`, then `KODA_ISLAND_DIR`, then `<home>/.abito` (the engine's contract).
+/// Same ONE criterion as the real host (keep in sync with agentconn.rs): unset or empty falls through to the next
+/// level, absolute is honoured in that order, a set but non-absolute override is REFUSED (`None`) — never guessed and
+/// never silently replaced by the next level (K3-09 M-INST6 finding 3).
 pub fn island_root(abito: Option<&str>, koda: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let absolute = |d: Option<&str>| d.filter(|d| d.starts_with('/')).map(PathBuf::from);
-    absolute(abito).or_else(|| absolute(koda)).or_else(|| {
-        home.filter(|h| h.starts_with('/')).map(|h| Path::new(h).join(ISLAND_DIRNAME))
-    })
+    for candidate in [abito, koda] {
+        match candidate.filter(|d| !d.is_empty()) {
+            Some(dir) if dir.starts_with('/') => return Some(PathBuf::from(dir)),
+            Some(_) => return None,
+            None => {}
+        }
+    }
+    home.filter(|h| h.starts_with('/')).map(|h| Path::new(h).join(ISLAND_DIRNAME))
 }
 
 /// AC-08/K-G: whether an engine already runs on this island root. This target does not read the session file

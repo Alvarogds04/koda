@@ -158,6 +158,54 @@ test("an empty or unset override falls through to the next level, never to a gue
 	assert.equal(defaultIslandRoot({ HOME: "/home/user", ABITO_ISLAND_DIR: "", KODA_ISLAND_DIR: "/x/y" }), "/x/y");
 });
 
+// K3-09 M-INST6 finding 3 (verifier, 26 Nov): the Rust host (`agentconn::island_root`) and this daemon must decide
+// a MIS-SET override the same way, or one variable puts them on different islands. ONE criterion, and the SAME
+// table of cases as `apps/desktop-tauri/tests/agent_daemon.rs`
+// (`island_root_comes_from_the_environment_only`): unset or empty falls through to the next level, absolute is
+// honoured in that order, and a SET but NON-ABSOLUTE value is REFUSED with a clear error — never honoured (the
+// engine would resolve it against ITS cwd) and never silently replaced by the next level (that replacement is
+// exactly what made host and daemon disagree).
+test("a relative island override is refused, never honoured and never replaced by the next level", () => {
+	// The table, case by case as in `tests/agent_daemon.rs` `island_root_comes_from_the_environment_only`.
+	const home = "/home/user";
+	const honoured = [
+		// [ABITO_ISLAND_DIR, KODA_ISLAND_DIR, expected root]
+		[undefined, undefined, path.join(home, ".abito")],
+		["", "", path.join(home, ".abito")],
+		["", "/x/y", "/x/y"],
+		["/a/b", undefined, "/a/b"],
+		[undefined, "/x/y", "/x/y"],
+		["/a/b", "/x/y", "/a/b"],
+	];
+	for (const [abito, koda, expected] of honoured) {
+		const env = { HOME: home };
+		if (abito !== undefined) env.ABITO_ISLAND_DIR = abito;
+		if (koda !== undefined) env.KODA_ISLAND_DIR = koda;
+		assert.equal(defaultIslandRoot(env), expected, `ABITO=${String(abito)} KODA=${String(koda)}`);
+	}
+	const refused = [
+		// [ABITO_ISLAND_DIR, KODA_ISLAND_DIR]: the SECOND one is the higher-precedence refusal, or both are refused
+		["relative", undefined], ["relative", "/x/y"], ["./x", undefined], ["./x", "/x/y"],
+		["..", undefined], ["~/island", undefined], [undefined, "relative"], [undefined, "./x"], [undefined, ".."],
+		["", "relative"],
+	];
+	for (const [abito, koda] of refused) {
+		const env = { HOME: home };
+		if (abito !== undefined) env.ABITO_ISLAND_DIR = abito;
+		if (koda !== undefined) env.KODA_ISLAND_DIR = koda;
+		const offending = abito ? "ABITO_ISLAND_DIR" : "KODA_ISLAND_DIR";
+		assert.throws(
+			() => defaultIslandRoot(env),
+			(error) => error instanceof Error && error.message.includes(offending) && error.message.includes("absolute"),
+			`ABITO=${String(abito)} KODA=${String(koda)} must be refused with a clear error`,
+		);
+	}
+	// ensureIsland is the entry that CREATES directories: it refuses a relative root instead of resolving it
+	// against whatever cwd the daemon happened to have (the engine's own `path.resolve` stage is the other side
+	// of the mismatch this closes).
+	assert.throws(() => ensureIsland("relative"), /absolute/);
+});
+
 // K3-09 M5b point 4: with a temporary HOME and NO island variable at all, the daemon's own default island
 // code paths create `$HOME/.abito` and never the legacy `$HOME/.koda` (the human deleted that directory on
 // 26 Nov and no Koda start may bring it back). Run as a CHILD process so the real process environment and

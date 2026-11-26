@@ -162,12 +162,22 @@ fn iso_cell(v: &Value, key: &str) -> Value {
 pub struct Session {
     pub endpoint: String,
     pub pid: u32,
+    /// The process start time the writer recorded (`procStart`: field 22 of `/proc/<pid>/stat` on Linux, whole
+    /// seconds from `proc_pidinfo` on macOS — the engine's `procStartTicks`). It turns a pid into an IDENTITY, so a
+    /// recycled pid does not count as the owner. Optional: a session from before the key, or from a platform where
+    /// the writer could not read it, parses the same way and keeps the plain "alive" rule (K3-09 M-INST6 finding 4).
+    pub proc_start: Option<String>,
     token: String,
 }
 
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session").field("endpoint", &self.endpoint).field("pid", &self.pid).field("token", &"<redacted>").finish()
+        f.debug_struct("Session")
+            .field("endpoint", &self.endpoint)
+            .field("pid", &self.pid)
+            .field("proc_start", &self.proc_start)
+            .field("token", &"<redacted>")
+            .finish()
     }
 }
 
@@ -194,7 +204,10 @@ impl Session {
             return Err(SessionError);
         }
         let pid = o.get("pid").and_then(Value::as_u64).filter(|p| *p > 0 && *p <= u64::from(u32::MAX)).ok_or(SessionError)?;
-        Ok(Session { endpoint: endpoint.to_owned(), pid: pid as u32, token: token.to_owned() })
+        // Lenient on SHAPE only: the engine writes a decimal STRING (`procStartTicks`); anything else is read as
+        // "not recorded", which is the pre-existing alive-only rule, never a refusal to parse a live session.
+        let proc_start = o.get("procStart").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 32).map(str::to_owned);
+        Ok(Session { endpoint: endpoint.to_owned(), pid: pid as u32, proc_start, token: token.to_owned() })
     }
 
     /// The `hello` line for the handshake (the ONLY place the token is read).

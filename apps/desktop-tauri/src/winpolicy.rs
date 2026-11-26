@@ -62,6 +62,20 @@ pub fn island_root(abito: Option<&str>, koda: Option<&str>, local_app_data: Opti
     Some(canonical)
 }
 
+/// The island root the NATIVE SESSION HELPER (`bin/abito-private-session.rs`) writes into (T2/S6).
+/// K3-09 M-INST6 finding 5 (verifier, 26 Nov): the helper must NOT inherit an `ABITO_ISLAND_DIR` from the
+/// environment. The daemon that spawns it passes the island it resolved in `KODA_ISLAND_DIR`, so an inherited
+/// `ABITO_ISLAND_DIR` — inside the policy root or not — is a second, unverified answer to «which island», and the
+/// environment is the one input the policy cannot make safe: it would let a launched helper write `session.json`
+/// for one island into another. The value is therefore accepted here only to be IGNORED (cleared, never read),
+/// which this pure function exists to make explicit and testable outside Windows; the honoured override stays the
+/// one the daemon passes, under the same containment rule as [`island_root`].
+pub fn session_helper_island_root(abito: Option<&str>, koda: Option<&str>, local_app_data: Option<&str>) -> Option<std::path::PathBuf> {
+    // Cleared on purpose: the parameter exists so the refusal is EXPLICIT and testable, never so it can be honoured.
+    let _ = abito;
+    island_root(None, koda, local_app_data)
+}
+
 /// Installer owner policy: the current user, or BUILTIN\Administrators ONLY
 /// when the current token is elevated (elevated tokens default-own to BA).
 pub fn install_owner_ok(owner: &str, current_user: &str, elevated: bool) -> bool {
@@ -188,6 +202,24 @@ mod tests {
         assert!(island_root(None, Some("rel"), Some(local)).is_none());
         assert!(island_root(None, None, Some("rel")).is_none());
         assert!(island_root(None, None, None).is_none());
+    }
+    #[test]
+    fn the_session_helper_never_inherits_a_foreign_abito_island_dir() {
+        let local = r"C:\Users\a\AppData\Local";
+        let canonical: std::path::PathBuf = std::path::Path::new(local).join("Koda");
+        // The island the daemon RESOLVED and passed explicitly (KODA_ISLAND_DIR) is the one honoured.
+        assert_eq!(session_helper_island_root(None, Some(r"C:\Users\a\AppData\Local\Koda\i1"), Some(local)),
+            Some(r"C:\Users\a\AppData\Local\Koda\i1".into()));
+        assert_eq!(session_helper_island_root(None, None, Some(local)), Some(canonical.clone()));
+        // An INHERITED ABITO_ISLAND_DIR is cleared, even when the policy would accept it: it is still a different
+        // island than the one the daemon is running on (K3-09 M-INST6 finding 5).
+        assert_eq!(session_helper_island_root(Some(r"C:\Users\a\AppData\Local\Koda\foreign"), Some(r"C:\Users\a\AppData\Local\Koda\i1"), Some(local)),
+            Some(r"C:\Users\a\AppData\Local\Koda\i1".into()), "an inherited ABITO_ISLAND_DIR never moves the helper");
+        assert_eq!(session_helper_island_root(Some(r"C:\evil"), None, Some(local)), Some(canonical.clone()), "an out-of-policy inherited value is cleared too");
+        // The daemon's own value still obeys the policy: relative or outside the protected root is refused as a whole.
+        assert_eq!(session_helper_island_root(Some(r"C:\evil"), Some(r"C:\evil"), Some(local)), None);
+        assert_eq!(session_helper_island_root(None, Some("rel"), Some(local)), None);
+        assert_eq!(session_helper_island_root(None, None, None), None);
     }
     #[test]
     fn install_owner_admins_only_when_elevated() {

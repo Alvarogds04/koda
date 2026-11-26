@@ -158,17 +158,29 @@ fn wait_for(conn: &AgentConn, what: &str, pred: impl Fn(&Value) -> bool) -> Valu
 // (abito-core `engine/src/isolation.cjs` `defaultIslandRoot`): `ABITO_ISLAND_DIR`, then the honoured
 // `KODA_ISLAND_DIR`, then `<home>/.abito`. The default moved off the legacy `~/.koda`, so no Koda
 // start can recreate that directory again.
+//
+// K3-09 M-INST6 finding 3 (verifier, 26 Nov): the ONE criterion, and the SAME table `test/isolation.test.cjs`
+// checks on the daemon side — an UNSET or EMPTY override falls through to the next level (the engine's own
+// truthiness rule), an ABSOLUTE one is honoured in that order, and a SET BUT NON-ABSOLUTE one is REFUSED
+// (`None`, never silently replaced by the next level): the host has no `path.resolve` stage, so honouring it
+// would leave the host on `<home>/.abito` while the daemon and the engine resolved it against their own cwd.
+// `None` is what every caller already handles as "no island" (`no_island_root`), never a panic.
 #[test]
 fn island_root_comes_from_the_environment_only() {
     // ABITO_ISLAND_DIR first (the engine's name), then the honoured KODA_ISLAND_DIR, then <home>/.abito.
     assert_eq!(island_root(Some("/a/b"), Some("/x/y"), Some("/home/u")), Some(PathBuf::from("/a/b")), "ABITO wins");
     assert_eq!(island_root(None, Some("/x/y"), Some("/home/u")), Some(PathBuf::from("/x/y")));
     assert_eq!(island_root(None, None, Some("/home/u")), Some(PathBuf::from("/home/u/.abito")));
-    // An empty or relative value falls through to the next level instead of being guessed.
+    // Unset or empty: falls through to the next level (never a guessed path).
     assert_eq!(island_root(Some(""), Some(""), Some("/home/u")), Some(PathBuf::from("/home/u/.abito")));
     assert_eq!(island_root(Some(""), Some("/x/y"), Some("/home/u")), Some(PathBuf::from("/x/y")));
-    assert_eq!(island_root(Some("relative"), Some("/x/y"), Some("/home/u")), Some(PathBuf::from("/x/y")));
-    assert_eq!(island_root(Some("relative"), None, Some("/home/u")), Some(PathBuf::from("/home/u/.abito")));
+    // A SET but NON-ABSOLUTE override is refused outright: not honoured, and never silently replaced by the
+    // next level (which is what would let a mis-set variable put the host and the daemon on different islands).
+    for relative in ["relative", "./x", "..", "~/island"] {
+        assert_eq!(island_root(Some(relative), Some("/x/y"), Some("/home/u")), None, "a relative ABITO_ISLAND_DIR is refused");
+        assert_eq!(island_root(None, Some(relative), Some("/home/u")), None, "a relative KODA_ISLAND_DIR is refused");
+    }
+    assert_eq!(island_root(Some("/a/b"), Some("relative"), Some("/home/u")), Some(PathBuf::from("/a/b")), "the refused one is the higher-precedence name");
     assert_eq!(island_root(None, None, None), None);
     assert_eq!(island_root(None, None, Some("home")), None, "a relative home is never guessed either");
 }

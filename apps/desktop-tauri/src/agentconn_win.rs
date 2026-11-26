@@ -80,7 +80,10 @@ pub const ISLAND_DIR_LEGACY_ENV: &str = "KODA_ISLAND_DIR";
 
 /// Island root: `ABITO_ISLAND_DIR`, then the honoured `KODA_ISLAND_DIR` — each honoured ONLY as an override INSIDE
 /// the canonical protected `%LOCALAPPDATA%\Koda` root — then that root itself (`winpolicy::island_root`).
-/// `home` is unused here: on Windows the island is the profile-guarded app-data root, never `<home>/.abito`.
+/// `None` keeps the same MEANING as the unix twin `agentconn.rs`: a set override the policy cannot honour (relative,
+/// outside the protected root) refuses the whole answer, never a silent fall-through to the next level (K3-09
+/// M-INST6 finding 3). `home` is unused here: on Windows the island is the profile-guarded app-data root, never
+/// `<home>/.abito`.
 pub fn island_root(abito: Option<&str>, koda: Option<&str>, _home: Option<&str>) -> Option<PathBuf> {
     winpolicy::island_root(abito, koda, std::env::var("LOCALAPPDATA").ok().as_deref())
 }

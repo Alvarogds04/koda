@@ -411,6 +411,58 @@ mod engine_owns_island_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// K3-09 M-INST6 finding 4 (verifier, 26 Nov): a RECYCLED pid is not the owner of the island. The engine's
+    /// `session.json` records `procStart` (field 22 of `/proc/<pid>/stat` on Linux, whole seconds from
+    /// `proc_pidinfo` on macOS — the engine's own `procStartTicks`), and a live pid whose start time differs from
+    /// the recorded one is somebody else now: the session is stale and K-G must let Koda start its own daemon.
+    /// Degrades safely: a session WITHOUT the key, and a platform that cannot read the live start time, keep the
+    /// previous "alive = owner" rule, and a match is never claimed when it was not checked.
+    #[cfg(unix)]
+    #[test]
+    fn a_recycled_pid_with_a_different_start_time_is_not_the_owner() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("abito-kg-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let runtime = root.join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let file = runtime.join("session.json");
+        let me = std::process::id();
+        let start = match crate::handoff::proc_start(me) {
+            Some(start) => start,
+            // No readable start time here: the documented degrade, and there is nothing to compare against.
+            None => {
+                assert_eq!(crate::agentconn::engine_session_pid(&root), None, "no session file");
+                eprintln!("skipped: this platform does not report process start times");
+                return;
+            }
+        };
+        let session = |proc_start: Option<&str>| match proc_start {
+            Some(start) => format!(
+                "{{\"protocol\":\"island-agent/1\",\"endpoint\":\"{}/p-abcdef/s\",\"token\":\"{}\",\"pid\":{me},\"procStart\":\"{start}\",\"startedAt\":1,\"ppid\":1}}",
+                runtime.display(),
+                "x".repeat(43)
+            ),
+            None => format!(
+                "{{\"protocol\":\"island-agent/1\",\"endpoint\":\"{}/p-abcdef/s\",\"token\":\"{}\",\"pid\":{me},\"startedAt\":1}}",
+                runtime.display(),
+                "x".repeat(43)
+            ),
+        };
+        let write = |body: String| {
+            std::fs::write(&file, body).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            crate::agentconn::engine_session_pid(&root)
+        };
+        // Control: the recorded start IS this process's start, so the live pid really is the session's owner.
+        assert_eq!(write(session(Some(&start))), Some(me), "a matching start time is the same process");
+        // A DIFFERENT start time under the same live pid: the number now names another process.
+        let recycled = format!("{start}1");
+        assert_eq!(write(session(Some(&recycled))), None, "a mismatched start time is a recycled pid, never the owner");
+        // No recorded start (a session from before the key, or a platform that cannot read it): unchanged rule.
+        assert_eq!(write(session(None)), Some(me), "without a recorded start the alive-is-owner rule stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// K3-09 M5b (human decision, 26 Nov): Koda's island is the ENGINE's, so Koda's own daemon and the engine share
     /// `<home>/.abito` by default. K-G has to hold THERE: a healthy engine `session.json` (a live pid, the engine's own
     /// shape with `ppid`/`link`) stops Koda's own daemon, and a stale, unsafe or unreadable one never blocks it. The
@@ -431,9 +483,12 @@ mod engine_owns_island_tests {
         std::fs::create_dir_all(&runtime).unwrap();
         let file = runtime.join("session.json");
         // The engine's own session shape (`engine/src/daemon.cjs`): extra keys Koda's parser tolerates.
+        // `procStart` carries THIS process's real start time (K3-09 M-INST6 finding 4): a live pid with a wrong
+        // one is a recycled pid, covered by its own test above.
+        let start = crate::handoff::proc_start(std::process::id()).expect("this platform reports our own start time");
         let engine_session = |pid: u32| {
             format!(
-                "{{\"protocol\":\"island-agent/1\",\"endpoint\":\"{}/p-abc123/s\",\"token\":\"{}\",\"pid\":{pid},\"procStart\":\"1\",\"startedAt\":1,\"ppid\":1,\"link\":null}}",
+                "{{\"protocol\":\"island-agent/1\",\"endpoint\":\"{}/p-abc123/s\",\"token\":\"{}\",\"pid\":{pid},\"procStart\":\"{start}\",\"startedAt\":1,\"ppid\":1,\"link\":null}}",
                 runtime.display(),
                 "x".repeat(43)
             )
