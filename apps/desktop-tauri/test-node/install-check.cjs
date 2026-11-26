@@ -842,6 +842,121 @@ test('M-INST5: a legitimate mid-install failure, after the chain passed, still s
   assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
 });
 
+// K3-09 M-INST6 (verifier finding 1 on M-INST5, L41): install.sh armed `trap cleanup EXIT INT TERM` in ONE shot. Under
+// dash (this host's /bin/sh), bash and busybox ash a trap installed for INT/TERM runs its handler and the script then
+// CONTINUES after the interrupted command — so a Ctrl-C/SIGTERM landing between «the old runtime is moved aside» and
+// «the new one is renamed into place» let the run go on, re-creating PREFIX/runtime from the restored old one and then
+// nesting the new runtime INSIDE it (runtime/runtime), still exiting 0. The INT/TERM handlers now clean up AND exit
+// non-zero (cleanup runs exactly once, the old runtime goes back as it was). The signal is delivered the way a user
+// does it: a PATH `mv` shim whose ONLY matching call does its rename and then signals the installer (kill -INT/-TERM
+// $PPID) — the interrupt lands on the command boundary install.sh is stuck on, not inside the rename.
+const realMv = fs.existsSync('/usr/bin/mv') ? '/usr/bin/mv' : '/bin/mv';
+/* A PATH `mv` shim: every other call goes to the real mv untouched, and the ONE call whose arguments match `match` runs
+   `body` with $@ still the original arguments (so a body performs the rename itself or deliberately does not). */
+function mvShim(match, body) {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\ncase "$*" in\n  ${match})\n${body}\n    ;;\nesac\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/* The user's Ctrl-C/SIGTERM arrives on the command boundary install.sh is stuck on: the rename is already done when the
+   trap runs, so the state under test does not depend on the moment dash/bash choose to run a deferred handler, and no
+   child of the shim can touch the tree after the installer has exited. */
+const signAfterRename = signo => `    ${realMv} "$@"; rc=$?\n    kill -${signo} "$PPID" 2>/dev/null\n    sleep 0.3\n    exit $rc`;
+// The swap can stop in two places: the rename does not happen, or it happens and the shell is told it failed (the new
+// runtime is then already in place and the restore has to REPLACE it instead of nesting itself inside it).
+const FAIL_BEFORE_RENAME = '    echo "mv: cannot move: Permission denied" >&2\n    exit 1';
+const FAIL_AFTER_RENAME = `    ${realMv} "$@"\n    echo "mv: cannot move: Permission denied" >&2\n    exit 1`;
+const runSh = (sh, st, e, bin) => cp.spawnSync(sh, [SCRIPT, st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root],
+  { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: e.home } });
+/* Every case needs an install whose PREFIX/runtime is the OLD runtime that must come back. One real install seeds them
+   all (a full run per case would cost ~1.5 s each and this check has a wall-clock cap in run-node-checks.cjs) and the
+   marker makes «the old runtime» distinguishable from the new one, which comes from the same stage and would otherwise
+   be byte-identical (runtime/ is the one unenumerated dir). */
+let SEED = null;
+function seededInstall() {
+  if (!SEED) {
+    const st = stage(), e = env();
+    assert.equal(install(st, e).status, 0);
+    fs.writeFileSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER'), 'the previous runtime\n', { mode: 0o600 });
+    SEED = { st, prefix: e.prefix, apps: e.apps };
+  }
+  return SEED;
+}
+function copyInstall(seed) {
+  const e = env();
+  fs.mkdirSync(path.dirname(e.prefix), { recursive: true });
+  for (const [from, to] of [[seed.prefix, e.prefix], [seed.apps, e.apps]]) {
+    fs.cpSync(from, to, { recursive: true });
+    // cpSync creates the directories with the PROCESS umask, not the source mode (this host: 0002 -> group writable),
+    // so the copy would fail checkInstalledLayout. Give every copied path the mode its source has.
+    const sameModes = (a, b) => {
+      const st = fs.statSync(a);
+      fs.chmodSync(b, st.mode & 0o777);
+      if (!st.isDirectory()) return;
+      for (const n of fs.readdirSync(a)) sameModes(path.join(a, n), path.join(b, n));
+    };
+    sameModes(from, to);
+  }
+  return e;
+}
+function assertRuntimeRolledBack(e, before, label) {
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'runtime')), false, `${label}: the new runtime is never nested inside runtime/`);
+  assert.deepEqual(runtimeTempLeftovers(e), [], `${label}: no .runtime.new.<pid>/.runtime.old.<pid> left beside the prefix`);
+  assert.equal(treeBytes(path.join(e.prefix, 'runtime')), before, `${label}: the OLD runtime/ is back byte-identical (marker and all)`);
+}
+
+// K3-09 M-INST6 finding 2 (verifier L41): the restore path of cleanup had no test at all. A failure AFTER the
+// old runtime was moved aside and BEFORE the new one is in place must put the OLD runtime back (not leave runtime/
+// missing, not leave the dotted temp dirs behind), and the prefix must stay installable. It comes first because it
+// exercises the primitive the signal test below builds on.
+test('M-INST6: a failure after the old runtime was moved aside and before the new one was in place puts the OLD runtime back', () => {
+  const seed = seededInstall();
+  const e = copyInstall(seed);
+  const before = treeBytes(path.join(e.prefix, 'runtime'));
+  for (const [variant, body] of Object.entries({ 'the rename never happens': FAIL_BEFORE_RENAME, 'the rename happens and the shell is told it failed': FAIL_AFTER_RENAME })) {
+    const env = variant === 'the rename never happens' ? e : copyInstall(seed);
+    const bytes = variant === 'the rename never happens' ? before : treeBytes(path.join(env.prefix, 'runtime'));
+    const r = runSh('sh', seed.st, env, mvShim('*.runtime.new.*', body));
+    assert.equal(r.status, 1, `${variant}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /cannot move the extracted runtime into/, `${variant}: the run aborted at exactly that rename`);
+    assertRuntimeRolledBack(env, bytes, variant);
+    assert.deepEqual(L.checkInstalledLayout(env.prefix), [], `${variant}: the restored install still verifies`);
+  }
+  // and a plain install afterwards still works, replacing the restored old runtime with the new one
+  const again = install(seed.st, e);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
+  assert.ok(fs.existsSync(path.join(e.prefix, 'runtime', 'node')), 'the new runtime is installed');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER')), false, 'the old runtime was replaced, not merged');
+  assert.deepEqual(runtimeTempLeftovers(e), []);
+});
+
+// K3-09 M-INST6 finding 1: under dash the handler runs and the script CONTINUES; the run must abort and leave the old
+// runtime untouched instead.
+test('M-INST6: a SIGINT/SIGTERM delivered mid-install (sh = dash) aborts non-zero and never nests the new runtime inside runtime/', () => {
+  const seed = seededInstall();
+  const probe = cp.spawnSync('sh', ['-c', 'command -v dash'], { encoding: 'utf8' });
+  const dashPresent = probe.status === 0 && probe.stdout.trim() !== '';
+  const runs = [
+    { sh: 'sh', signo: 'INT', phase: 'aside' },      // the documented window: right after the old runtime was moved aside
+    { sh: 'sh', signo: 'TERM', phase: 'move-in' },   // the new runtime already in place: the restore must replace it
+  ];
+  // and the `dash` binary invoked by name, explicitly (on macOS /bin/sh is bash and there is no dash: the two runs above
+  // are then bash's own semantics). One case each, not the full matrix: every case is a full install run and this check
+  // has a wall-clock cap in run-node-checks.cjs.
+  if (dashPresent) runs.push({ sh: 'dash', signo: 'INT', phase: 'move-in' });
+  for (const { sh, signo, phase } of runs) {
+    const label = `${sh}: SIG${signo} on the ${phase} rename`;
+    const e = copyInstall(seed);
+    const before = treeBytes(path.join(e.prefix, 'runtime'));
+    const bin = phase === 'aside' ? mvShim('*.runtime.old.*', signAfterRename(signo)) : mvShim('*.runtime.new.*', signAfterRename(signo));
+    const r = runSh(sh, seed.st, e, bin);
+    assert.notEqual(r.status, 0, `${label}: the interrupted install must exit non-zero (a trap for INT/TERM alone runs the handler and the script goes on): ${r.stdout}${r.stderr}`);
+    assertRuntimeRolledBack(e, before, label);
+    assert.deepEqual(L.checkInstalledLayout(e.prefix), [], `${label}: the prefix is still a verifying layout`);
+  }
+});
+
 test('uninstall → install round trip restores a verifying install', () => {
   const st = stage(), e = env();
   assert.equal(install(st, e).status, 0);

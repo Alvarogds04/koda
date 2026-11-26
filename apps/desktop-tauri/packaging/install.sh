@@ -155,11 +155,27 @@ cleanup() {
   [ "$CLEAN_OK" -eq 1 ] || return 0
   # a crash after the old runtime was moved aside but before the new one moved in:
   # put the old one back, nothing is lost.
-  if [ -d "$RUNTIME_OLD" ]; then mv "$RUNTIME_OLD" "$PREFIX/runtime" 2>/dev/null || true; fi
+  # K3-09 M-INST6 (verifier finding on M-INST5): the new runtime may already be renamed into
+  # PREFIX/runtime (the interrupt landed on that very rename), so the restore REPLACES it: an
+  # `mv` into an existing directory NESTS it (runtime/.runtime.old.$$) and leaves a broken
+  # runtime and a stale leftover behind. The aborted run keeps the OLD runtime, byte for byte,
+  # and removes what it had just put in its place.
+  if [ -d "$RUNTIME_OLD" ]; then
+    if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ]; then rm -rf "$PREFIX/runtime"; fi
+    mv "$RUNTIME_OLD" "$PREFIX/runtime" 2>/dev/null || true
+  fi
   for f in ${INSTALL_FILES:-} receipt.json; do rm -f "$PREFIX/$f$TMP_SUFFIX" 2>/dev/null || true; done
   rm -f "$APPS/.new.$$.$DESKTOP" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+# K3-09 M-INST6 (verifier finding on M-INST5, install.sh:421-426): `trap cleanup EXIT INT TERM` was ONE handler for
+# four signals. Under dash (the /bin/sh of this host), bash and busybox ash a trap set for INT/TERM runs its handler
+# and the script then CONTINUES after the interrupted command — so a Ctrl-C/SIGTERM in the middle of the install went
+# on installing (and exited 0) instead of stopping. EXIT keeps cleanup as the last thing a normal failure runs; INT and
+# TERM clean up AND leave with the shell's conventional status (130, 143). cleanup drops every trap on its first line,
+# so the `exit` inside those handlers cannot run it a second time.
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 
 # ---- uninstall ------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
