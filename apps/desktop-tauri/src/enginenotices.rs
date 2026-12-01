@@ -24,6 +24,22 @@
 //!   OUR OWN minute, counted from the first sight of that id and never restarted by a re-send. A `settled` ends by the
 //!   engine alone. A PRODUCER's connection closing retires nothing (`PROTOCOL.md`: some producers open one connection per
 //!   notice and close it right after writing), which is why this module has no disconnect event at all.
+//! - **the connection's epoch guards the lane**: every [`Event`] carries the generation of the connection that produced
+//!   it — the SAME monotone number the chat fold already guards stale readers with (`agentconn`'s `reader_may_finalize`),
+//!   never a second counter — and [`fold`] IGNORES anything older than the newest `Ready`/`Connected` it has seen. Without
+//!   that guard a reader of a PREVIOUS connection that had already read its chunk when `connect()` reset the lane for the
+//!   new connection could fold its `notice` frames AFTER that reset, resurrecting a notice the new replay did not bring
+//!   back (and a ghost `settled` has no local expiry, so it stayed). Events of the CURRENT connection behave exactly as
+//!   they always did.
+//!
+//! ## Accepted trade-offs (documented, no behaviour change)
+//! - **a dismissed notice comes back on a reconnect**: the × drops the row in the island only, and the engine tracks no
+//!   «seen» state (human review of AC-07d, L28), so the next replay re-adds every notice that is still open — the one
+//!   the human just dismissed included. Same for the band's argument-free dismissal.
+//! - **a `settled` never expires on our clock**: our own minute belongs to an `attention` only, so a `settled` ends by
+//!   `notice_cleared`, by a replacement of its id, by the human's dismissal, or by our next reconnect (where the replay
+//!   is the state). A `notice_cleared` the engine dropped therefore leaves that row standing until one of those happens.
+//!   The contract names no client expiry for a `settled` and none is invented here.
 //!
 //! Pure: no socket, no thread, no clock of its own — `now` is always injected, so every rule above is tested with a fixed
 //! clock in `enginenotices_tests.rs`. The connection half (caps in the hello, `ready`, the resync, the frames) is
@@ -88,12 +104,22 @@ pub struct Held {
 /// replay.
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
-    /// The handshake `ready` frame: `features.notices` is the ONLY thing that turns the lane on.
-    Ready(&'a Value),
-    /// A new connection of ours: the engine replays from here, so the state becomes that replay.
-    Connected,
-    /// One `notice` / `notice_cleared` frame.
-    Frame(&'a Value),
+    /// The handshake `ready` frame of connection `epoch`: `features.notices` is the ONLY thing that turns the lane on.
+    Ready(&'a Value, u64),
+    /// A new connection of ours (`epoch`): the engine replays from here, so the state becomes that replay.
+    Connected(u64),
+    /// One `notice` / `notice_cleared` frame of connection `epoch`.
+    Frame(&'a Value, u64),
+}
+
+impl Event<'_> {
+    /// The generation of the connection that produced this event: the `ChatConn`'s own monotone epoch (the number the
+    /// chat fold already refuses a superseded reader with), never a second counter.
+    pub fn epoch(&self) -> u64 {
+        match self {
+            Event::Ready(_, epoch) | Event::Connected(epoch) | Event::Frame(_, epoch) => *epoch,
+        }
+    }
 }
 
 /// What the connection half calls on every [`Event`]. A no-op by default, so a connection created without the lane
@@ -104,6 +130,9 @@ pub type Hook = Arc<dyn Fn(Event<'_>) + Send + Sync>;
 #[derive(Debug, Default)]
 pub struct EngineNotices {
     negotiated: bool,
+    /// The newest connection this lane belongs to: the epoch of the last `Ready`/`Connected` it accepted (`0` before
+    /// the first one; the connection half numbers its connections from `1`). Only [`fold`] moves it.
+    epoch: u64,
     /// Oldest first — the engine's own replay order.
     held: Vec<Held>,
 }
@@ -115,6 +144,22 @@ impl EngineNotices {
 
     pub fn negotiated(&self) -> bool {
         self.negotiated
+    }
+
+    /// The connection generation the lane belongs to now (`0` until the first `Ready`/`Connected`).
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Admits an event only when its connection is not OLDER than the one the lane belongs to: a superseded reader can
+    /// still hand over a chunk it had already read, and nothing of its connection may be folded after a newer
+    /// `Ready`/`Connected` reset the lane. The epoch never moves back. Answers `false` for everything that is refused.
+    fn admit(&mut self, epoch: u64) -> bool {
+        if epoch < self.epoch {
+            return false;
+        }
+        self.epoch = epoch;
+        true
     }
 
     /// `ready.features.notices`: `true` ONLY when the engine says so. An engine that omits the key, or sends a
@@ -339,10 +384,15 @@ fn project_name_ok(value: &str) -> bool {
 /// The host's one-shot fold: the SAME sequence the chat connection produces, applied to a store with the injected clock.
 /// Answers whether what the island shows changed.
 pub fn fold(store: &mut EngineNotices, event: Event<'_>, now: u64) -> bool {
+    // The lane belongs to ONE connection at a time: an event of a superseded one is dropped here, before it can turn
+    // the feature on, clear the state or resurrect a notice the newer replay did not bring back.
+    if !store.admit(event.epoch()) {
+        return false;
+    }
     match event {
-        Event::Ready(frame) => store.negotiate(frame),
-        Event::Connected => store.connected(),
-        Event::Frame(frame) => store.apply(frame, now),
+        Event::Ready(frame, _) => store.negotiate(frame),
+        Event::Connected(_) => store.connected(),
+        Event::Frame(frame, _) => store.apply(frame, now),
     }
 }
 

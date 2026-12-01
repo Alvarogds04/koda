@@ -398,18 +398,32 @@ impl Drop for AgentConn {
 
 // ---- K2-05 T4 U2: the SECOND connection (the chat) --------------------------------
 
-/// The island's chat connection over the named pipe: a SECOND connection to the
-/// same daemon (the settings window keeps its own through `AgentConn`; the daemon
-/// allows 2 clients, PROTOCOL.md). Same contract as the unix `agentconn.rs`
-/// `ChatConn` (keep in sync), folding frames into [`ChatState`] through its OWN
-/// callback and sending only the closed chat command set ([`ChatCommand`],
-/// window-gated at parse time).
 /// The frames the engine sends on the negotiated notice lane (AC-07d): routed to the island's own fold, and still handed
 /// to the chat fold, which ignores every type it does not know. Keep in sync with the unix `agentconn.rs`.
 fn is_notice_frame(frame: &Value) -> bool {
     matches!(frame.get("type").and_then(Value::as_str), Some("notice" | "notice_cleared"))
 }
 
+/// K3-09 M5e2: hand this reader's notice frames to the island's lane — but only while this reader is still the
+/// connection's current one (`reader_may_finalize` asks the same question at exit). A superseded reader had already read
+/// its chunk when a newer `connect()` reset the lane, so its frames must never be folded after that reset; the events
+/// also carry the reader's epoch and the fold drops anything older again. Applied to BOTH the handshake burst and every
+/// later read. Keep in sync with the unix `agentconn.rs`.
+fn forward_notices(notices: &Hook, epoch: u64, stop: &AtomicBool, epochs: &AtomicU64, frames: &[Value]) {
+    if !reader_may_finalize(stop, epochs, epoch) {
+        return;
+    }
+    for frame in frames.iter().filter(|frame| is_notice_frame(frame)) {
+        notices(enginenotices::Event::Frame(frame, epoch));
+    }
+}
+
+/// The island's chat connection over the named pipe: a SECOND connection to the
+/// same daemon (the settings window keeps its own through `AgentConn`; the daemon
+/// allows 2 clients, PROTOCOL.md). Same contract as the unix `agentconn.rs`
+/// `ChatConn` (keep in sync), folding frames into [`ChatState`] through its OWN
+/// callback and sending only the closed chat command set ([`ChatCommand`],
+/// window-gated at parse time).
 pub struct ChatConn {
     state: Arc<Mutex<ChatState>>,
     writer: Arc<Mutex<Option<Arc<Pipe>>>>,
@@ -506,9 +520,10 @@ impl ChatConn {
         let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         *self.writer.lock().expect("chat writer lock") = Some(pipe.clone());
         // K3-09 M5e: the negotiation FIRST (`ready.features.notices`), then the new connection, BEFORE the handshake
-        // burst reaches the fold (keep in sync with the unix `agentconn.rs`).
-        (self.notice_hook)(enginenotices::Event::Ready(&after_ready[0]));
-        (self.notice_hook)(enginenotices::Event::Connected);
+        // burst reaches the fold (keep in sync with the unix `agentconn.rs`). Both events carry this connection's
+        // epoch, so a reader of a connection we just superseded can never feed the lane again.
+        (self.notice_hook)(enginenotices::Event::Ready(&after_ready[0], epoch));
+        (self.notice_hook)(enginenotices::Event::Connected(epoch));
         self.set(ChatState::connected());
         self.spawn_reader(pipe, buf, after_ready, stop, self.epoch.clone(), epoch);
         // the late client asks for the newest history page and the agent status once
@@ -524,9 +539,7 @@ impl ChatConn {
             // the handshake burst: frames that arrived in the same read as `ready`
             if !pending.is_empty() {
                 // K3-09 M5e: the Koda-only lane first (an engine notice is the island's, never the chat's)
-                for frame in pending.iter().filter(|frame| is_notice_frame(frame)) {
-                    notices(enginenotices::Event::Frame(frame));
-                }
+                forward_notices(&notices, epoch, &stop, &epochs, &pending);
                 // L3 (U2 re-verify): the fold bumps `ChatState::revision` only when the view
                 // changed, so the emit decision is one integer comparison — the whole chat
                 // state is serialized at most once per read, never twice. Keep in sync with
@@ -558,9 +571,7 @@ impl ChatConn {
                             continue;
                         }
                         // K3-09 M5e: the engine's notices go to the island's own lane (the chat fold ignores them)
-                        for frame in frames.iter().filter(|frame| is_notice_frame(frame)) {
-                            notices(enginenotices::Event::Frame(frame));
-                        }
+                        forward_notices(&notices, epoch, &stop, &epochs, &frames);
                         // emit the view only when at least one complete frame CHANGED the
                         // state — bursts coalesce into one emission, idle reads into none.
                         // L3 (U2 re-verify): the change signal is `ChatState::revision`,

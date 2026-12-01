@@ -334,24 +334,77 @@ fn an_unknown_agent_keeps_the_frames_own_fallback() {
     }
 }
 
+// ---- the epoch guard: a superseded connection can never feed the lane ---------------------
+
+#[test]
+fn events_of_a_superseded_connection_are_ignored() {
+    // M5e2 (verifier FAIL of M5e): a reader of the PREVIOUS chat connection had already read its chunk when
+    // `connect()` reset the lane for the new connection, and folded its `notice` frames AFTER that reset — a ghost the
+    // new replay never brought back, and a ghost `settled` has no local expiry, so it stayed. The lane belongs to the
+    // newest connection only: everything older is dropped at the door.
+    let mut store = EngineNotices::new();
+    let on = ready(true);
+    assert!(fold(&mut store, Event::Ready(&on, 7), 1_000));
+    assert!(!fold(&mut store, Event::Connected(7), 1_000), "a first connection has nothing to drop");
+    // the new connection (epoch 8): its handshake answer and its resync rebuild the lane from scratch
+    assert!(!fold(&mut store, Event::Ready(&on, 8), 2_000), "the same answer again changes nothing");
+    assert!(!fold(&mut store, Event::Connected(8), 2_000), "nothing was held, so nothing to drop");
+    assert!(fold(&mut store, Event::Frame(&notice(&id(200), "attention", "Uno", "session-1", 1_000), 8), 2_000));
+    assert_eq!(store.held().len(), 1);
+    // the superseded reader now hands over what it had already read: a `settled` ghost and an `attention` ghost
+    assert!(
+        !fold(&mut store, Event::Frame(&notice(&id(201), "settled", "Session settled", "session-2", 1_000), 7), 2_100),
+        "a settled notice of the previous connection is never folded after the new reset"
+    );
+    assert!(
+        !fold(&mut store, Event::Frame(&notice(&id(202), "attention", "Dos", "session-3", 1_000), 7), 2_200),
+        "nor an attention"
+    );
+    // ... and its own `connected` cannot wipe the state of the connection we are on now either
+    assert!(!fold(&mut store, Event::Connected(7), 2_300), "a superseded resync drops nothing");
+    assert_eq!(store.held().len(), 1);
+    assert_eq!(store.held()[0].id, id(200), "the island still shows the CURRENT connection's replay only");
+    // the CURRENT connection keeps behaving exactly as it did (its frames apply, its ids are the key)
+    assert!(fold(&mut store, Event::Frame(&notice(&id(203), "settled", "Session settled", "session-4", 2_400), 8), 2_400));
+    assert!(fold(&mut store, Event::Frame(&cleared(&id(203)), 8), 2_500));
+    assert_eq!(store.epoch(), 8, "the lane never moves back to an older connection");
+}
+
+#[test]
+fn a_stale_ready_can_never_turn_the_lane_back_on() {
+    // The handshake answer of the connection we are NOT on any more is not an answer: an engine that dropped the
+    // feature must not be described as offering it again by a late `ready` of the connection it replaced.
+    let mut store = EngineNotices::new();
+    assert!(fold(&mut store, Event::Ready(&ready(true), 1), 1_000));
+    assert!(store.negotiated());
+    assert!(fold(&mut store, Event::Ready(&ready(false), 2), 1_000), "the newer connection answers without the feature");
+    assert!(!store.negotiated());
+    assert!(!fold(&mut store, Event::Ready(&ready(true), 1), 1_100));
+    assert!(!store.negotiated(), "a stale `ready` with the feature never turns the lane on again");
+    assert_eq!(store.epoch(), 2, "and it never becomes the lane's connection");
+    // a stale frame cannot ride that stale answer either
+    assert!(!fold(&mut store, Event::Frame(&notice(&id(210), "attention", "Uno", "session-1", 1_000), 1), 1_200));
+    assert!(store.held().is_empty());
+}
+
 // ---- the hook the connection half drives ---------------------------------------------------
 
 #[test]
 fn the_hook_sequence_is_what_the_connection_half_produces() {
     // The chat connection reports, in this order: the handshake `ready` (negotiation), the new connection (resync), and
-    // then every notice frame of the replay and of the live stream.
+    // then every notice frame of the replay and of the live stream — each event carrying that connection's epoch.
     let mut store = EngineNotices::new();
     let ready_frame = ready(true);
-    assert!(fold(&mut store, Event::Ready(&ready_frame), 1_000));
-    assert!(!fold(&mut store, Event::Connected, 1_000), "a first connection has nothing to drop");
+    assert!(fold(&mut store, Event::Ready(&ready_frame, 1), 1_000));
+    assert!(!fold(&mut store, Event::Connected(1), 1_000), "a first connection has nothing to drop");
     let first = notice(&id(100), "settled", "Session settled", "session-1", 1_000);
-    assert!(fold(&mut store, Event::Frame(&first), 1_000));
+    assert!(fold(&mut store, Event::Frame(&first, 1), 1_000));
     assert_eq!(store.held().len(), 1);
     // an engine without the feature: its frames never reach the island
     let mut off = EngineNotices::new();
     let plain = json!({"type": "ready"});
-    assert!(!fold(&mut off, Event::Ready(&plain), 1_000));
-    assert!(!fold(&mut off, Event::Frame(&first), 1_000));
+    assert!(!fold(&mut off, Event::Ready(&plain, 1), 1_000));
+    assert!(!fold(&mut off, Event::Frame(&first, 1), 1_000));
     assert!(off.held().is_empty());
 }
 

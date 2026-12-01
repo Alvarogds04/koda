@@ -22,6 +22,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -118,22 +119,56 @@ struct Lane {
     events: Arc<Mutex<Vec<String>>>,
 }
 
+/// A frame a test HOLDS inside the hook until it releases it: the deterministic shape of the real race, a superseded
+/// reader that had already read its chunk when the new connection reset the lane. Channels only — no sleep decides the
+/// order, and the test knows when the frame was ENTERED and when its fold is DONE.
+struct Gate {
+    id: String,
+    entered: Sender<()>,
+    release: Arc<Mutex<Receiver<()>>>,
+    folded: Sender<()>,
+}
+
 impl Lane {
     /// The hook the host installs: the SAME fold the app uses, with the fixed clock, recording the ordered sequence.
     fn hook(&self) -> Hook {
+        self.hook_gated(None)
+    }
+
+    /// The same hook, plus one frame (by id) held before the fold until the test releases it.
+    fn hook_gated(&self, gate: Option<Gate>) -> Hook {
         let (store, events) = (self.store.clone(), self.events.clone());
         Arc::new(move |event: Event<'_>| {
-            let mut store = store.lock().expect("lane store");
-            let changed = enginenotices::fold(&mut store, event, NOW);
-            let name = match event {
-                Event::Ready(_) => format!("ready({}, changed={changed})", store.negotiated()),
-                Event::Connected => format!("connected(changed={changed})"),
-                Event::Frame(frame) => format!(
-                    "frame({}, changed={changed})",
-                    frame.get("type").and_then(Value::as_str).unwrap_or("?")
-                ),
+            let gated = match (&gate, event) {
+                (Some(held), Event::Frame(frame, _)) => frame.get("id").and_then(Value::as_str) == Some(held.id.as_str()),
+                _ => false,
             };
-            events.lock().expect("lane events").push(name);
+            if gated {
+                if let Some(held) = &gate {
+                    // this reader has read its chunk and is now stuck HERE, the whole point of the race
+                    let _ = held.entered.send(());
+                    let _ = held.release.lock().expect("gate release").recv();
+                }
+            }
+            {
+                let mut store = store.lock().expect("lane store");
+                let changed = enginenotices::fold(&mut store, event, NOW);
+                let name = match event {
+                    Event::Ready(_, _) => format!("ready({}, changed={changed})", store.negotiated()),
+                    Event::Connected(_) => format!("connected(changed={changed})"),
+                    Event::Frame(frame, _) => format!(
+                        "frame({}, changed={changed})",
+                        frame.get("type").and_then(Value::as_str).unwrap_or("?")
+                    ),
+                };
+                events.lock().expect("lane events").push(name);
+            }
+            if gated {
+                if let Some(held) = &gate {
+                    // the fold of the gated frame is DONE: the test may assert on the island's list now
+                    let _ = held.folded.send(());
+                }
+            }
         })
     }
 
@@ -277,6 +312,76 @@ fn a_reconnect_rebuilds_from_the_new_replay_and_keeps_no_ghosts() {
     let view = lane.view();
     assert_eq!(view.len(), 1, "only what the new replay brought survives: {view:?}");
     assert_eq!(view[0]["id"], json!(hex_id(10)));
+
+    conn.close();
+    server.join().expect("fake engine thread");
+}
+
+// ---- 4: a superseded reader can never resurrect a notice after the new replay ---------------
+
+#[test]
+fn a_superseded_reader_cannot_resurrect_a_notice_after_the_new_replay() {
+    // M5e2 (the verifier's FAIL of M5e, reproduced). The race, deterministically: the FIRST connection's reader has
+    // already read its chunk — a ghost `settled` included — and is held INSIDE the hook; only then does the test open
+    // the new connection, whose replay brings A alone; only then is the old reader released and its ghost reaches the
+    // lane. Nothing waits a fixed time and no sleep decides the order. Before the epoch guard the ghost was folded AFTER
+    // the reset and stayed for ever (a `settled` has no local expiry), so the island listed [A, GHOST].
+    let (island, listener) = island("stale-reader");
+    let (server, _hellos) = engine(
+        listener,
+        vec![
+            // first connection: A, and a GHOST its replacement's replay does not bring back
+            vec![
+                json!({"type": "ready", "features": {"notices": true}}),
+                notice(30, "attention", "Uno", "session-a"),
+                notice(31, "settled", "Session settled", "session-ghost"),
+            ],
+            // the new connection: A is the only notice still open
+            vec![json!({"type": "ready", "features": {"notices": true}}), notice(30, "attention", "Uno", "session-a")],
+        ],
+    );
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (folded_tx, folded_rx) = mpsc::channel();
+    let lane = Lane::default();
+    let conn = ChatConn::with_notice_hook(
+        |_| {},
+        lane.hook_gated(Some(Gate {
+            id: hex_id(31),
+            entered: entered_tx,
+            release: Arc::new(Mutex::new(release_rx)),
+            folded: folded_tx,
+        })),
+    );
+    conn.connect(&island.dir);
+    // the superseded reader is now stuck before folding its ghost, with A already folded
+    entered_rx.recv_timeout(Duration::from_secs(5)).expect("the first reader reached its chunk");
+    assert_eq!(lane.view().len(), 1, "the first replay folded A before the ghost: {:?}", lane.events());
+
+    // the new connection resets the lane and folds ITS replay (A alone)
+    conn.connect(&island.dir);
+    wait_until("the new connection's resync and its own replay", || {
+        let events = lane.events();
+        events.iter().any(|e| e == "connected(changed=true)")
+            && events.iter().filter(|e| *e == "frame(notice, changed=true)").count() == 2
+    });
+    let replay = lane.view();
+    assert_eq!(replay.len(), 1, "the new replay is the whole state before the stale frame: {replay:?}");
+    assert_eq!(replay[0]["id"], json!(hex_id(30)));
+
+    // only NOW does the superseded reader hand over the frame it had already read
+    release_tx.send(()).expect("release the superseded reader");
+    folded_rx.recv_timeout(Duration::from_secs(5)).expect("the stale frame reached the lane");
+
+    // the island's list is exactly the new replay: nothing of the old connection survives
+    let view = lane.view();
+    assert_eq!(view.len(), 1, "a notice the new replay did not bring back survived the reconnect: {view:?}");
+    assert_eq!(view[0]["id"], json!(hex_id(30)), "the row is the new connection's notice: {view:?}");
+    assert!(view.iter().all(|row| row["id"] != json!(hex_id(31))), "the ghost settled is nowhere: {view:?}");
+    // ... and the stale frame was REFUSED by the lane, not merely overwritten afterwards (no other frame of this test
+    // can be a no-op: both replays apply their notice)
+    let refused = lane.events().iter().filter(|e| *e == "frame(notice, changed=false)").count();
+    assert_eq!(refused, 1, "the ghost was dropped by the epoch guard: {:?}", lane.events());
 
     conn.close();
     server.join().expect("fake engine thread");
