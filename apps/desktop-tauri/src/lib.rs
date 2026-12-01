@@ -147,6 +147,10 @@ pub mod legacy_conversations;
 pub mod legacy_identity;
 pub mod legacy_recap;
 pub mod secrets;
+/// K3-09 M3 (S1): the ONE-TIME move of the island's keychain Telegram triple to the engine's SecretStore
+/// (presence-only `secret_status`, one `telegram_session_restore`, deletions only after the engine proved it kept the
+/// session). Pure decision, no I/O: the host executes the actions (S2).
+pub mod telegrammigration;
 pub mod provider_oauth;
 pub mod gmail_oauth;
 pub mod gmail_api;

@@ -766,3 +766,158 @@ mod telegram_frames {
         assert_eq!(view(&state)["last_error"]["code"], json!("failed"), "an unknown code is never invented");
     }
 }
+
+/// K3-09 M3 (S1): the engine's SecretStore frames and the host-side `telegram_session_restore`.
+///
+/// Both halves are pure (no engine, no socket, no keychain). What must hold:
+/// 1. an id off the engine's grammar (`[a-z0-9][a-z0-9._-]{0,63}`) and a value outside 1–16384 UTF-8 bytes are refused
+///    HERE: nothing off-contract ever reaches the wire;
+/// 2. the value travels exactly once, in `secret_put`, and comes back in NO reply: the parser has no field for it and
+///    no refusal (an `Option::None`, an error code) can carry it;
+/// 3. the closed error set is the document's and an unknown code is not invented;
+/// 4. the restore line is built only from parts the daemon's own validation accepts.
+mod secret_frames {
+    use koda_island::agentclient::{
+        parse_restore_refusal, parse_secret_status, restore_line, secret_error_code, secret_id_ok, secret_put_line, SecretId,
+        SecretValue, SECRET_VALUE_MAX_BYTES, TELEGRAM_SECRET_NAME, TELEGRAM_SECRET_SCOPE,
+    };
+    use koda_island::telegrammigration::Code;
+    use serde_json::{json, Value};
+
+    const HASH: &str = "8f3c1d9ae2b74c05d61fa8b3c0e7d294";
+    const SESSION: &str = "AQAAAAAabcdef0123456789+/base64sessionstring==";
+
+    fn value(raw: &str) -> SecretValue {
+        SecretValue::new(raw).expect("the fixture is a value")
+    }
+    fn line(raw: &str) -> Value {
+        let text = raw.strip_suffix('\n').expect("every wire line ends in one LF");
+        serde_json::from_str(text).expect("the wire line is one JSON object")
+    }
+
+    // ----- the ids ---------------------------------------------------------------------------
+
+    #[test]
+    fn the_telegram_session_is_the_one_id_this_unit_names() {
+        let id = SecretId::telegram_session();
+        assert_eq!((id.scope(), id.name()), (TELEGRAM_SECRET_SCOPE, TELEGRAM_SECRET_NAME));
+        assert_eq!((id.scope(), id.name()), ("telegram", "session"));
+        assert_eq!(line(&id.status_line()), json!({ "type": "secret_status", "scope": "telegram", "name": "session" }));
+        assert_eq!(line(&id.delete_line()), json!({ "type": "secret_delete", "scope": "telegram", "name": "session" }));
+        let other = SecretId::new("connectors", "nan.api_key").expect("the daemon's grammar allows . _ -");
+        assert_eq!(line(&other.status_line())["name"], json!("nan.api_key"));
+    }
+
+    #[test]
+    fn an_id_off_the_engines_grammar_never_becomes_a_line() {
+        for bad in ["", ".hidden", "-dash", "Upper", "with space", "tele\u{0}gram", "a/", &"x".repeat(65)] {
+            assert!(!secret_id_ok(bad), "{bad:?} is not an id");
+            assert!(SecretId::new(bad, "session").is_none(), "scope {bad:?} must be refused");
+            assert!(SecretId::new("telegram", bad).is_none(), "name {bad:?} must be refused");
+        }
+        for ok in ["t", "9", "a.b_c-d", &"x".repeat(64)] {
+            assert!(SecretId::new(ok, ok).is_some(), "{ok:?} is an id");
+        }
+    }
+
+    // ----- the value -------------------------------------------------------------------------
+
+    #[test]
+    fn a_value_is_bounded_by_the_documents_byte_count() {
+        assert!(SecretValue::new("").is_none(), "an empty value is not a value");
+        assert!(SecretValue::new("x").is_some());
+        assert!(SecretValue::new("x".repeat(SECRET_VALUE_MAX_BYTES)).is_some(), "16384 bytes is the bound");
+        assert!(SecretValue::new("x".repeat(SECRET_VALUE_MAX_BYTES + 1)).is_none(), "16385 bytes is over it");
+        // Two bytes, one character: the bound is BYTES, exactly as PROTOCOL.md says.
+        assert_eq!("ñ".len(), 2);
+        assert!(SecretValue::new("ñ".repeat(SECRET_VALUE_MAX_BYTES / 2)).is_some());
+        assert!(SecretValue::new("ñ".repeat(SECRET_VALUE_MAX_BYTES / 2 + 1)).is_none());
+    }
+
+    #[test]
+    fn the_value_travels_once_and_is_never_printed() {
+        let id = SecretId::telegram_session();
+        let put = secret_put_line(&id, &value(SESSION));
+        assert_eq!(line(&put), json!({ "type": "secret_put", "scope": "telegram", "name": "session", "value": SESSION }));
+        assert_eq!(put.matches(SESSION).count(), 1, "the value rides the frame exactly once");
+        assert_eq!(format!("{:?}", value(SESSION)), "<redacted>");
+        assert!(!format!("{:?}", id).contains(SESSION));
+        // Defence in depth: if a secret line ever reaches the closed page command enum, `{:?}` redacts it too.
+        let printed = format!("{:?}", koda_island::agentclient::UiCommand::Wire(put.clone()));
+        assert!(!printed.contains(SESSION), "a secret_put line must never be printed: {printed}");
+    }
+
+    // ----- the reply and the closed codes ----------------------------------------------------
+
+    #[test]
+    fn the_secret_status_reply_is_parsed_closed() {
+        let parsed = parse_secret_status(&json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true }))
+            .expect("a well-formed reply");
+        assert_eq!((parsed.scope.as_str(), parsed.name.as_str(), parsed.present), ("telegram", "session", true));
+        // A lying or damaged engine can add anything it likes: none of it survives, and no value is echoed.
+        let extra = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false, "value": SESSION });
+        let parsed = parse_secret_status(&extra).expect("the closed fields are there");
+        assert!(!parsed.present);
+        assert!(!format!("{parsed:?}").contains(SESSION), "the parser has no field for a value");
+        for bad in [
+            json!({ "type": "secret_put", "scope": "telegram", "name": "session", "present": true }),
+            json!({ "type": "secret_status", "scope": "telegram", "name": "session" }),
+            json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": "yes" }),
+            json!({ "type": "secret_status", "scope": "Telegram", "name": "session", "present": true }),
+            json!({ "type": "secret_status", "scope": "telegram", "name": "", "present": true }),
+            json!({ "type": "secret_status", "present": true }),
+            json!("secret_status"),
+        ] {
+            assert!(parse_secret_status(&bad).is_none(), "must refuse {bad}");
+        }
+    }
+
+    #[test]
+    fn only_the_documents_error_set_is_read() {
+        for code in ["bad_request", "store_not_private", "unavailable", "failed", "rate_limited"] {
+            assert_eq!(secret_error_code(&json!({ "type": "error", "code": code })), Some(code));
+        }
+        for bad in [json!({ "type": "error", "code": "telegram_failed" }), json!({ "type": "error", "code": "Failure" }), json!({ "type": "error" }), json!({ "type": "secret_status" }), json!("error")] {
+            assert!(secret_error_code(&bad).is_none(), "must refuse {bad}");
+        }
+    }
+
+    #[test]
+    fn a_restore_refusal_maps_only_closed_codes() {
+        for (wire, code) in [
+            ("telegram_session_invalid", Code::TelegramSessionInvalid),
+            ("telegram_already_connected", Code::TelegramAlreadyConnected),
+            ("telegram_credentials_invalid", Code::TelegramCredentialsInvalid),
+            ("telegram_flood_wait", Code::TelegramFloodWait),
+            ("telegram_failed", Code::TelegramFailed),
+            ("paused", Code::Paused),
+            ("bad_request", Code::BadRequest),
+            ("unavailable", Code::Unavailable),
+        ] {
+            assert_eq!(parse_restore_refusal(&json!({ "type": "error", "code": wire })), Some(code), "{wire}");
+        }
+        for bad in [json!({ "type": "error", "code": "telegram_invented" }), json!({ "type": "error" }), json!({ "type": "telegram_status", "state": "disconnected" })] {
+            assert!(parse_restore_refusal(&bad).is_none(), "must refuse {bad}");
+        }
+    }
+
+    // ----- the host-side restore -------------------------------------------------------------
+
+    #[test]
+    fn the_restore_line_needs_the_three_parts_on_contract() {
+        let built = restore_line(20_405_128, HASH, &value(SESSION)).expect("an on-contract hand-off");
+        assert_eq!(line(&built), json!({ "type": "telegram_session_restore", "apiId": 20_405_128, "apiHash": HASH, "session": SESSION }));
+        for api_id in [0, 2_147_483_648] {
+            assert!(restore_line(api_id, HASH, &value(SESSION)).is_none(), "apiId {api_id} is off-contract");
+        }
+        for hash in [String::new(), HASH.to_uppercase(), "8f3c1d9ae2b74c05d61fa8b3c0e7d29".to_string()] {
+            assert!(restore_line(1, &hash, &value(SESSION)).is_none(), "apiHash {hash:?} must be refused");
+        }
+        for session in ["sesión", "a\nb", "\u{7f}"] {
+            let refused = restore_line(1, HASH, &value(session));
+            assert!(refused.is_none(), "session {session:?} must be refused");
+        }
+        assert!(restore_line(1, HASH, &value(&"x".repeat(4096))).is_some(), "the daemon's own bound is accepted");
+        assert!(restore_line(1, HASH, &value(&"x".repeat(4097))).is_none(), "4097 is over it");
+    }
+}

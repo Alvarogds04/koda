@@ -1842,3 +1842,83 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
 - **No new command.** It reuses the closed `prefs_action` commands (`sound_on/off`, `set_theme` through the same `chooseTheme` sender, `set_island_interaction` with the full typed pair). The saved projection is the truth; a failed save keeps the previous value and says so. Auto-close is validated by `autoCloseProblem` before any IPC.
 - **View-model.** `quickPanelView` (`settings-view.js`) reuses `themeView` and `islandInteractionView`, so the quick panel and the full panel cannot disagree. Escape, an outside click or a view change closes it. It is not built inside the settings window.
 - **Tests.** `test-node/settings-view-check.cjs` (`F094`, plus a source contract). No index.html change: the panel is built from DOM nodes.
+
+## K3-09 M3 (S1) — the Telegram session moves to the engine's SecretStore
+
+Abito-core JC-14 gave the engine its own SecretStore and made it the owner of the Telegram credentials:
+`<island>/keystore/telegram/session` (`{apiId, apiHash, session}`, 0600) is written by the engine, restored by the
+engine at boot with no login and no frame from the island, replaced when Telegram rotates the session, and deleted on
+`telegram_logout` or when Telegram reports the session dead. Until then Koda was the only owner: `src/secrets.rs`
+keeps the triple in the OS keychain and hands the session over with `telegram_session_restore` at every start. Two
+owners of one account is the bug this unit removes. This section is the contract; the DECISION is pure
+(`src/telegrammigration.rs`), the frames are `src/agentclient.rs`, and the host wiring is a later slice (S2) — nothing
+here touches a keychain, a socket or a real account.
+
+### The frames this unit speaks (PROTOCOL.md «Secret frames», «Telegram frames»)
+
+- **Presence only.** `secret_put{scope,name,value}`, `secret_status{scope,name}` → `secret_status{scope,name,present}`,
+  `secret_delete{scope,name}` (idempotent). No verb READS a value back: `secret_status{present:true}` for
+  `telegram/session` is the persistence proof, and it is the only one there is. Ids are `[a-z0-9][a-z0-9._-]{0,63}`,
+  values are 1–16384 UTF-8 **bytes**; anything else is refused locally before a byte is written
+  (`SecretId::new`, `SecretValue::new`, `restore_line`).
+- **Closed errors.** `bad_request`, `store_not_private`, `unavailable`, `failed`, `rate_limited` (30 secret frames per
+  minute per connection). A refusal is a code and nothing else: no value, no free text (`secret_error_code`,
+  `parse_restore_refusal`).
+- **`telegram_session_restore{apiId, apiHash, session}`** answers `telegram_status{state:"connected"}` and, ONLY when
+  Telegram rotated the session, one `telegram_session` reply. `telegram_status` is read only and is allowed while the
+  global pause is on.
+- **`secret_put` is not needed by this unit's logic** (presence-only reads) and is built anyway: it is ~15 lines, it
+  is the only frame a value ever travels in, and it is what S3 will use.
+- **Minikodas / «Hoy» / transcription need no routing change.** The host talks to whichever daemon owns the island
+  (`session.json`), and those verbs are the same closed frames on both. What the host CANNOT do is tell the engine from
+  Koda's own daemon: the `hello` it sends has no identity field and the `ready` it accepts needs only `type` (the one
+  optional negotiation is `ready.features.notices`, M5e). A peer without the secret lane is therefore reported honestly
+  as `Surface(unavailable)` and the keychain is left untouched.
+
+### The eight invariants (each has a test and a mutation)
+
+1. **Delete only after proof.** The keychain entries are deleted only after `secret_status{telegram,session}` answered
+   `present:true`: after a successful restore AND when the engine already had the session. Never on a failed restore,
+   never on `unknown`, never while the engine is unreachable.
+2. **A rotated session is never lost.** Telegram re-authorises on restore and the engine answers with a NEW session
+   (already written to its own store). Koda keeps its copy: the rotated session replaces the keychain entry
+   `telegram-session` BEFORE any deletion decision; if that write fails, nothing is deleted. (Rejected alternative:
+   drop the island copy at once — a failed engine-side write would then leave no durable session anywhere.)
+3. **No item or a partial triple sends nothing and deletes nothing.** A restore is built only from a `Triple`, which
+   cannot exist unless all three values are present and on-contract; a partial set is treated as «not configured», as
+   `secrets::telegram_credentials` already does.
+4. **Both copies exist → the engine wins.** `present:true` with the keychain triple still there means the move already
+   happened: no restore is sent over it, and the keychain is retired only after that presence was observed.
+5. **Idempotent.** A «migrated» marker answers `Nothing`. A crash between the deletions and the marker converges on the
+   next run: the keychain reads empty, the engine answers `present:true`, the deletions are re-issued (deleting a
+   missing entry is `Ok`) and the marker is written.
+6. **Every failure keeps the triple and surfaces only a closed code** — never a value, never free text.
+7. **No secret in any `Debug`/`Display`/error.** `SecretValue` prints `<redacted>`, `Triple` redacts both credentials,
+   and the test formats every type of the module and greps the fixture values out of the result.
+8. **The marker waits for every entry.** Each deletion is attempted on its own (as `secrets::forget_telegram` does) and
+   the marker is written only when all three report ok.
+
+### Failure matrix
+
+| situation | actions | keychain |
+|---|---|---|
+| engine unreachable | `RetryLater` | kept |
+| peer without the secret lane (Koda's own daemon) | `Surface(unavailable)` | kept |
+| no keychain entry, engine has the session | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | empty |
+| no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
+| partial triple | `Nothing` (nothing sent, nothing deleted) | kept |
+| both copies exist | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
+| restore rejected | `Surface(code)` (+ `RetryLater` for `paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | kept |
+| restore accepted, presence still `absent` | `Surface(failed)` | kept |
+| restore rotated the session | `StoreRotatedSession` → `AskSecretStatus` → delete | retired after the proof |
+| rotated session cannot be stored | `Surface(failed)` | kept |
+| engine connected with a session it did not persist | `Surface(telegram_already_connected)` | kept (the only durable copy) |
+| halfway delete (one entry refuses) | `Surface(failed)`, no marker | a later run converges |
+| crash between delete and marker | the next run re-deletes (no-op) and writes the marker | empty |
+
+### Not verified here
+
+No real keychain, no engine and no Telegram account was touched: every test uses made-up fixtures and the existing
+in-memory `SecretStore` fake. Windows and macOS are `cargo check` only (UNVERIFIED at runtime). The host wiring (when
+the migration runs), the login path that stops writing the session to the keychain, and the Ajustes copy are later
+slices.
