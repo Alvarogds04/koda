@@ -64,6 +64,10 @@ pub fn legacy_pi_extension_enabled() -> bool {
 pub mod agentclient;
 pub mod agents_direct;
 pub mod agentkeeper;
+/// K3-09 M5e: the engine's NON-blocking agent notices (AC-07d). The pure fold the chat connection feeds with
+/// `notice` / `notice_cleared`, negotiated through `hello.caps ["notices"]` and `ready.features.notices`; without
+/// that answer the island behaves exactly as it did before this unit.
+pub mod enginenotices;
 /// K2-05 T4 U2: the island chat client (closed chat commands + the allowlisted
 /// chat view) — separate from agentclient by design; its transport is
 /// `agentconn::ChatConn`, a second connection with its own fold callback.

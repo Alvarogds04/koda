@@ -5,8 +5,9 @@
 //!
 //! The daemon is NOT started here (that is the MCP/daemon spawner unit, not this one):
 //! when no daemon is running the state is `no_daemon` and the UI says so honestly.
-use crate::agentclient::{parse_ui_command, ClientState, CommandError, FrameBuffer, Reason, Session, UiCommand};
+use crate::agentclient::{parse_ui_command, ClientState, CommandError, FrameBuffer, Reason, Session, UiCommand, CAP_NOTICES};
 use crate::chatclient::{ChatCommand, ChatState, CommandError as ChatCommandError};
+use crate::enginenotices::{self, Hook};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -37,6 +38,26 @@ pub type SessionSink = Arc<dyn Fn(&str) + Send + Sync>;
 /// connection, even when a reconnect reset a flag it shares by accident.
 fn reader_may_finalize(stop: &AtomicBool, epochs: &AtomicU64, epoch: u64) -> bool {
     !stop.load(Ordering::SeqCst) && epochs.load(Ordering::SeqCst) == epoch
+}
+
+/// The frames the engine sends on the negotiated notice lane (AC-07d). They are routed to the island's notice fold and
+/// still reach the chat fold, which ignores every frame it does not know.
+fn is_notice_frame(frame: &Value) -> bool {
+    matches!(frame.get("type").and_then(Value::as_str), Some("notice" | "notice_cleared"))
+}
+
+/// K3-09 M5e2: hand this reader's notice frames to the island's lane — but only while this reader is still the
+/// connection's current one (`reader_may_finalize` asks the same question at exit). A superseded reader had already read
+/// its chunk when a newer `connect()` reset the lane, so its frames must never be folded after that reset; the events
+/// also carry the reader's epoch and [`enginenotices::fold`] drops anything older than the newest connection again.
+/// Applied to BOTH the handshake burst and every later read (keep in sync with the Windows twin).
+fn forward_notices(notices: &Hook, epoch: u64, stop: &AtomicBool, epochs: &AtomicU64, frames: &[Value]) {
+    if !reader_may_finalize(stop, epochs, epoch) {
+        return;
+    }
+    for frame in frames.iter().filter(|frame| is_notice_frame(frame)) {
+        notices(enginenotices::Event::Frame(frame, epoch));
+    }
 }
 
 pub struct AgentConn {
@@ -387,16 +408,27 @@ pub struct ChatConn {
     /// Monotone connection generation: an old reader can never touch a newer connection.
     epoch: Arc<AtomicU64>,
     changed: Arc<dyn Fn(Value) + Send + Sync>,
+    /// K3-09 M5e: where the engine's non-blocking notices go (the island's own fold). A no-op by default, so a
+    /// connection created without the lane keeps exactly the behaviour it had.
+    notice_hook: Hook,
 }
 
 impl ChatConn {
     pub fn new(changed: impl Fn(Value) + Send + Sync + 'static) -> ChatConn {
+        ChatConn::with_notice_hook(changed, Arc::new(|_| {}))
+    }
+
+    /// K3-09 M5e: the same chat connection, plus the engine's NON-blocking agent notices (`notice` / `notice_cleared`,
+    /// AC-07d). The lane rides THIS connection on purpose: it is the one Koda keeps up through its keeper, so a
+    /// reconnect replays the engine's open notices instead of starting from a stale list.
+    pub fn with_notice_hook(changed: impl Fn(Value) + Send + Sync + 'static, notice_hook: Hook) -> ChatConn {
         ChatConn {
             state: Arc::new(Mutex::new(ChatState::disconnected(Reason::NoDaemon))),
             writer: Arc::new(Mutex::new(None)),
             stop: Mutex::new(Arc::new(AtomicBool::new(false))),
             epoch: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(changed),
+            notice_hook,
         }
     }
 
@@ -425,7 +457,10 @@ impl ChatConn {
             Err(_) => return self.set(ChatState::disconnected(Reason::NoDaemon)),
         };
         let _ = stream.set_write_timeout(Some(HELLO_WAIT));
-        if stream.write_all(session.hello().as_bytes()).is_err() {
+        // K3-09 M5e: the chat connection asks for the engine's non-blocking notices (`hello.caps`, AC-07d). The engine
+        // answers with `ready.features.notices` (only when it has a notice source attached); an engine without the
+        // feature ignores the key, so this line is safe against everything Koda can meet.
+        if stream.write_all(session.hello_with_caps(&[CAP_NOTICES]).as_bytes()).is_err() {
             crate::failure::report("island", "agent-refused", crate::failure::Reason::AgentRefused, None);
             return self.set(ChatState::disconnected(Reason::Refused));
         }
@@ -466,6 +501,12 @@ impl ChatConn {
             Err(_) => return self.set(ChatState::disconnected(Reason::Lost)),
         };
         *self.writer.lock().expect("chat writer lock") = Some(stream);
+        // K3-09 M5e: the negotiation FIRST (`ready.features.notices`) and then the new connection, BEFORE the burst of
+        // the handshake reaches the fold: the replay that rides the same burst is folded by a lane that already knows it
+        // may hold notices and that has dropped whatever the previous connection left behind. Both events carry this
+        // connection's epoch, so a reader of a connection we just superseded can never feed the lane again.
+        (self.notice_hook)(enginenotices::Event::Ready(&after_ready[0], epoch));
+        (self.notice_hook)(enginenotices::Event::Connected(epoch));
         self.set(ChatState::connected());
         self.spawn_reader(reader, buf, after_ready, stop, self.epoch.clone(), epoch);
         // the late client asks for the newest history page and the agent status once
@@ -477,12 +518,14 @@ impl ChatConn {
     fn spawn_reader(&self, mut reader: UnixStream, mut buf: FrameBuffer, pending: Vec<Value>, stop: Arc<AtomicBool>, epochs: Arc<AtomicU64>, epoch: u64) {
         // The chat connection never receives a `telegram_session` (that frame is the reply to the connection that asked
         // for the login), so it has no session sink and its fold stays exactly as it was.
-        let (state, changed, writer) = (self.state.clone(), self.changed.clone(), self.writer.clone());
+        let (state, changed, writer, notices) = (self.state.clone(), self.changed.clone(), self.writer.clone(), self.notice_hook.clone());
         let _ = reader.set_read_timeout(Some(Duration::from_millis(500)));
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             // the handshake burst: frames that arrived in the same read as `ready`
             if !pending.is_empty() {
+                // K3-09 M5e: the Koda-only lane first (an engine notice is the island's, never the chat's)
+                forward_notices(&notices, epoch, &stop, &epochs, &pending);
                 // L3 (U2 re-verify): the fold bumps `ChatState::revision` only when the view
                 // changed, so the emit decision is one integer comparison — the whole chat
                 // state is serialized at most once per read, never twice.
@@ -514,6 +557,8 @@ impl ChatConn {
                         if frames.is_empty() {
                             continue;
                         }
+                        // K3-09 M5e: the engine's notices go to the island's own lane (the chat fold ignores them)
+                        forward_notices(&notices, epoch, &stop, &epochs, &frames);
                         // emit the view only when at least one complete frame CHANGED the
                         // state — bursts coalesce into one emission, idle reads into none.
                         // L3 (U2 re-verify): the change signal is `ChatState::revision`,

@@ -55,6 +55,28 @@ fn hello_frame_is_exact() {
     assert_eq!(line, "{\"type\":\"hello\",\"protocol\":\"island-agent/1\",\"token\":\"t0k3n\"}\n");
 }
 
+/// K3-09 M5e: the ONE capability Koda negotiates is `notices` (AC-07d), and it rides the SAME hello. A connection that
+/// asks for nothing keeps the legacy bytes exactly (`hello_line`), so an engine that never heard of `caps` reads the
+/// frame it has always read.
+#[test]
+fn the_hello_asks_for_notices_on_the_same_line_and_nothing_else() {
+    assert_eq!(CAP_NOTICES, "notices");
+    let plain = hello_line("t0k3n");
+    assert_eq!(hello_line_with_caps("t0k3n", &[]), plain, "no capability = the legacy frame, byte for byte");
+    // the engine's decoder: `caps` is a closed list, and an unknown/absent list is ignored, never a refusal
+    assert_eq!(
+        hello_line_with_caps("t0k3n", &[CAP_NOTICES]),
+        "{\"type\":\"hello\",\"protocol\":\"island-agent/1\",\"token\":\"t0k3n\",\"caps\":[\"notices\"]}\n"
+    );
+    // the token is still JSON-escaped (it is the only credential the handshake carries)
+    let escaped = hello_line_with_caps("a\"b", &[CAP_NOTICES]);
+    assert!(escaped.contains("\"token\":\"a\\\"b\""), "{escaped}");
+    // and the session hands out the same line without ever exposing the token anywhere else
+    let session = Session::parse(&session(json!({}))).unwrap();
+    assert_eq!(session.hello_with_caps(&[CAP_NOTICES]), hello_line_with_caps("t0k3n", &[CAP_NOTICES]));
+    assert_eq!(session.hello(), hello_line("t0k3n"));
+}
+
 #[test]
 fn frames_are_split_on_lf_only_and_bounded() {
     let mut buf = FrameBuffer::default();

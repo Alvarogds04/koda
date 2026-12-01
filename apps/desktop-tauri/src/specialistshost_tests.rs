@@ -228,6 +228,7 @@ fn principal_test_state(instructions: &str) -> AppState {
         rate: Mutex::new(bridge::RateLimiter::new()),
         facade: Mutex::new(None),
         notices: Mutex::new(protocol::NoticeStore::new(project.clone())),
+        engine_notices: Mutex::new(koda_island::enginenotices::EngineNotices::new()),
         connections: AtomicU32::new(0),
         unavailable: AtomicBool::new(false),
         transport: Mutex::new(None),

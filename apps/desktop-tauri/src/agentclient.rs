@@ -214,6 +214,11 @@ impl Session {
     pub fn hello(&self) -> String {
         hello_line(&self.token)
     }
+
+    /// The `hello` line that also asks for the optional capabilities (`caps`). Same single place the token is read.
+    pub fn hello_with_caps(&self, caps: &[&str]) -> String {
+        hello_line_with_caps(&self.token, caps)
+    }
 }
 
 /// `<runtime>/p-XXXXXX/s`: absolute, normalized, no control bytes, exact leaf shape.
@@ -233,7 +238,23 @@ fn endpoint_ok(e: &str) -> bool {
 }
 
 pub fn hello_line(token: &str) -> String {
-    format!("{{\"type\":\"hello\",\"protocol\":\"{PROTOCOL}\",\"token\":{}}}\n", serde_json::to_string(token).unwrap_or_default())
+    hello_line_with_caps(token, &[])
+}
+
+/// K3-09 M5e: the ONE capability Koda may negotiate today (`hello.caps`, AC-07d). The engine's decoder treats `caps` as a
+/// closed list and ignores anything it does not know, and an engine that predates AC-07d drops the key entirely — so
+/// asking for it can never break a handshake, and not asking keeps the bytes every connection has always sent.
+pub const CAP_NOTICES: &str = "notices";
+
+/// The handshake line, with the optional capabilities. `caps` appears ONLY when one is asked for: a connection that
+/// negotiates nothing sends exactly the legacy frame ([`hello_line_with_caps`] with an empty list).
+pub fn hello_line_with_caps(token: &str, caps: &[&str]) -> String {
+    let token = serde_json::to_string(token).unwrap_or_default();
+    if caps.is_empty() {
+        return format!("{{\"type\":\"hello\",\"protocol\":\"{PROTOCOL}\",\"token\":{token}}}\n");
+    }
+    let caps = serde_json::to_string(caps).unwrap_or_default();
+    format!("{{\"type\":\"hello\",\"protocol\":\"{PROTOCOL}\",\"token\":{token},\"caps\":{caps}}}\n")
 }
 
 // ---- frame codec -------------------------------------------------------------------------

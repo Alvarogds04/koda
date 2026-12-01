@@ -77,7 +77,7 @@ use koda_island::hotkey;
 use koda_island::geometry::{self, Edge, Rect};
 #[cfg(any(debug_assertions, feature = "probe"))]
 use koda_island::fakebridge;
-use koda_island::{approval, protocol, transport, workarea};
+use koda_island::{approval, enginenotices, protocol, transport, workarea};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -451,6 +451,9 @@ struct AppState {
     facade: Mutex<Option<Value>>,
     /// M2: received notices (single store behind `snapshot().notices`).
     notices: Mutex<protocol::NoticeStore>,
+    /// K3-09 M5e: the engine's NON-blocking agent notices (`notice` / `notice_cleared`, AC-07d), fed by the chat
+    /// connection and appended to the island's own notice list.
+    engine_notices: Mutex<enginenotices::EngineNotices>,
     /// M2: handshaked Pi connections (transport `on_connections`).
     connections: AtomicU32,
     /// M2: `unavailable` flips true ONLY when the receiver could not start
@@ -823,6 +826,13 @@ fn build_snapshot(app: &AppHandle, state: &AppState) -> Value {
         }
         notices.into_iter().map(|notice| serde_json::to_value(notice).unwrap_or(Value::Null)).collect()
     };
+    // K3-09 M5e: the engine's own non-blocking notices, appended to the SAME island list (oldest first, its own replay
+    // order). Empty unless the engine negotiated `features.notices`, so an engine without the feature — and every
+    // island of today — publishes exactly the snapshot it published before.
+    let notices = {
+        let mut engine = state.engine_notices.lock().expect("engine notices lock");
+        enginenotices::merge(notices, engine.view(now_ms() as u64))
+    };
     let ctx = host_ctx(app, state);
     let (bridge_status, card, request) = approval::snapshot_fields(&state.approval, &ctx);
     serde_json::to_value(desktop::Snapshot::new(
@@ -838,6 +848,23 @@ fn build_snapshot(app: &AppHandle, state: &AppState) -> Value {
         request,
     ))
     .unwrap_or(Value::Null)
+}
+
+/// K3-09 M5e: one event from the chat connection's notice lane, folded with the injected clock and published when the
+/// island's own list changed. Called from the reader thread (never the main thread), exactly like the legacy transport's
+/// own callbacks.
+pub(crate) fn apply_engine_notice_event(app: &AppHandle, event: enginenotices::Event<'_>) {
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut store = state.engine_notices.lock().expect("engine notices lock");
+        enginenotices::fold(&mut store, event, now_ms() as u64)
+    };
+    if changed {
+        publish(app, &state);
+    }
 }
 
 /// Publish on `desktop:state` with main.cjs `publish()` semantics: identical
@@ -1592,7 +1619,10 @@ fn dispatch_dismiss(
         return dispatch_verb(app, state, Action::Dismiss, None);
     };
     let now = now_ms() as u64;
-    let removed = state.notices.lock().expect("notices lock").dismiss_exact(&id, now);
+    let removed = state.notices.lock().expect("notices lock").dismiss_exact(&id, now)
+        // K3-09 M5e: an engine notice carries its own id (the engine's 64-hex sha256) and is dismissed through the same
+        // display-only verb; an id neither lane holds is still refused with zero mutation.
+        || state.engine_notices.lock().expect("engine notices lock").dismiss(&id);
     if !removed {
         return Err(BridgeError::denied("unknown notice id"));
     }
@@ -1838,12 +1868,18 @@ fn dispatch_action(
                 .snapshot(now)
                 .into_iter()
                 .next();
-            if let Some(notice) = first {
-                state.notices.lock().expect("notices lock").dismiss(
+            match first {
+                Some(notice) => state.notices.lock().expect("notices lock").dismiss(
                     &notice.id,
                     &notice.session_id,
                     now,
-                );
+                ),
+                // K3-09 M5e: the legacy lane has nothing to drop, so the × reaches the engine's own oldest notice —
+                // the row the human is actually looking at. With neither lane holding anything this is a no-op, as it
+                // always was.
+                None => {
+                    state.engine_notices.lock().expect("engine notices lock").dismiss_head(now);
+                }
             }
             publish(app, state);
             Ok(build_snapshot(app, state))
@@ -2083,6 +2119,7 @@ fn main() {
         rate: Mutex::new(bridge::RateLimiter::new()),
         facade: Mutex::new(None),
         notices: Mutex::new(protocol::NoticeStore::new(project.clone())),
+        engine_notices: Mutex::new(enginenotices::EngineNotices::new()),
         connections: AtomicU32::new(0),
         unavailable: AtomicBool::new(false),
         transport: Mutex::new(None),

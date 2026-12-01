@@ -565,7 +565,11 @@ fn chathost_setup_starts_one_reconnecting_chat_connection_after_the_legacy_clean
     let src = include_str!("chathost.rs");
     let start = &src[src.find("pub fn start_conn").expect("start_conn")..];
     let start = &start[..start.find("\n}\n").unwrap()];
-    assert!(start.contains("ChatConn::new"), "one ChatConn per app");
+    assert!(start.contains("ChatConn::with_notice_hook"), "one ChatConn per app");
+    assert_eq!(start.matches("ChatConn::").count(), 1, "still exactly ONE chat connection: K3-09 M5e rides it");
+    // K3-09 M5e: the engine's NON-blocking notices arrive on THAT connection — no extra socket, no extra client slot
+    assert!(start.contains("enginenotices::Hook"), "the notice lane is installed on the chat connection");
+    assert!(start.contains("apply_engine_notice_event"), "its frames fold into the island's own notice list");
     assert!(start.contains("RECONNECT_GAP"), "a lost connection is retried, throttled");
     assert!(start.contains(".manage("), "managed state, not a new AppState field");
 }
