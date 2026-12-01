@@ -203,14 +203,42 @@ pub struct SecretStatus {
     pub present: bool,
 }
 
-pub fn parse_secret_status(frame: &Value) -> Option<SecretStatus> {
+/// The reply to ONE `secret_status` ask, and only about the id that was asked (R4-004). `secret_put`, `secret_status`
+/// and `secret_delete` all answer with a `secret_status` frame carrying THEIR id, so a reply about another secret is an
+/// answer to another question: reading it as our presence would let one `secret_put`/`secret_delete` reply of the
+/// engine stand in for the proof that retires a credential. It is `None` here, and `Unknown` below.
+pub fn parse_secret_status(frame: &Value, expected: &SecretId) -> Option<SecretStatus> {
     if frame.get("type").and_then(Value::as_str) != Some("secret_status") {
         return None;
     }
     let scope = frame.get("scope").and_then(Value::as_str).filter(|s| secret_id_ok(s))?;
     let name = frame.get("name").and_then(Value::as_str).filter(|s| secret_id_ok(s))?;
+    if scope != expected.scope() || name != expected.name() {
+        return None;
+    }
     let present = frame.get("present").and_then(Value::as_bool)?;
     Some(SecretStatus { scope: scope.to_owned(), name: name.to_owned(), present })
+}
+
+/// What ONE `secret_status` ask produced, mapped TOTALLY onto the migration's closed answer set (S2 obligation 2):
+///
+/// - a `secret_status` about the expected id is `Present`/`Absent`;
+/// - `bad_request` is the only answer that says the peer does not speak the secret lane at all (`NotNegotiated`);
+/// - everything else — no frame at all (a timeout), any other closed error (`rate_limited`, `unavailable`,
+///   `store_not_private`, `failed`), an unknown code, a malformed frame, or a reply about ANOTHER secret — is
+///   `Unknown`. A lost or unreadable answer is never `Absent`: `Absent` is a claim about the engine's store.
+pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate::telegrammigration::StatusAnswer {
+    use crate::telegrammigration::StatusAnswer;
+    let Some(frame) = reply else {
+        return StatusAnswer::Unknown;
+    };
+    if let Some(status) = parse_secret_status(frame, expected) {
+        return if status.present { StatusAnswer::Present } else { StatusAnswer::Absent };
+    }
+    match secret_error_code(frame) {
+        Some("bad_request") => StatusAnswer::NotNegotiated,
+        _ => StatusAnswer::Unknown,
+    }
 }
 
 /// The closed code of a refused secret frame, or `None` for anything else.
@@ -229,6 +257,47 @@ pub fn parse_restore_refusal(frame: &Value) -> Option<crate::telegrammigration::
         return None;
     }
     crate::telegrammigration::Code::from_wire(frame.get("code").and_then(Value::as_str)?)
+}
+
+/// The `telegram_session` reply: the ONE frame a session travels back in, and only as the answer to a login or a
+/// rotation. A session that could never have been exported by the daemon is dropped here, so an off-contract one never
+/// reaches the keychain.
+pub fn parse_rotated_session(frame: &Value) -> Option<SecretValue> {
+    if frame.get("type").and_then(Value::as_str) != Some("telegram_session") {
+        return None;
+    }
+    let raw = frame.get("session").and_then(Value::as_str)?;
+    if !carriable_session(raw) {
+        return None;
+    }
+    SecretValue::new(raw)
+}
+
+/// The answer to OUR `telegram_session_restore`, mapped TOTALLY (S2 obligations 3/4). PROTOCOL.md makes the answer ONE
+/// frame to the requester: `telegram_session` when Telegram rotated the session, `telegram_status{connected}` when it
+/// did not, or an `error` with a closed code. Everything else — no frame at all (a timeout), a frame outside these
+/// three, a `telegram_session` off-contract, a `telegram_status` that is not `connected`, an error outside the closed
+/// set — is a REFUSAL (`failed`, or `unavailable` for a timeout), never `Ok`: a restore nobody understood keeps the
+/// keychain. A BROADCAST `telegram_status{connected}` caused by another client is indistinguishable from our reply here,
+/// so the host must feed this function only the frame that answered its own request (`telegrammigration` rule j).
+pub fn restore_outcome(reply: Option<&Value>) -> crate::telegrammigration::RestoreOutcome {
+    use crate::telegrammigration::{Code, RestoreOutcome};
+    let Some(frame) = reply else {
+        // No answer at all: nothing was proved and the keychain stays. A retryable reading, not a refusal of the
+        // credential itself.
+        return RestoreOutcome::Refused(Code::Unavailable);
+    };
+    match frame.get("type").and_then(Value::as_str) {
+        Some("telegram_session") => match parse_rotated_session(frame) {
+            Some(session) => RestoreOutcome::Rotated(session),
+            None => RestoreOutcome::Refused(Code::Failed),
+        },
+        Some("telegram_status") => match frame.get("state").and_then(Value::as_str) {
+            Some("connected") => RestoreOutcome::Ok,
+            _ => RestoreOutcome::Refused(Code::Failed),
+        },
+        _ => RestoreOutcome::Refused(parse_restore_refusal(frame).unwrap_or(Code::Failed)),
+    }
 }
 
 /// A transcription setting's remote account id: `[a-z0-9][a-z0-9._-]{0,63}` (transcribe-setting.cjs ACCOUNT_ID).

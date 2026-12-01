@@ -778,10 +778,11 @@ mod telegram_frames {
 /// 4. the restore line is built only from parts the daemon's own validation accepts.
 mod secret_frames {
     use koda_island::agentclient::{
-        parse_restore_refusal, parse_secret_status, restore_line, secret_error_code, secret_id_ok, secret_put_line, SecretId,
-        SecretValue, SECRET_VALUE_MAX_BYTES, TELEGRAM_SECRET_NAME, TELEGRAM_SECRET_SCOPE,
+        parse_restore_refusal, parse_rotated_session, parse_secret_status, restore_line, restore_outcome, secret_error_code,
+        secret_id_ok, secret_put_line, secret_status_answer, SecretId, SecretValue, SECRET_VALUE_MAX_BYTES,
+        TELEGRAM_SECRET_NAME, TELEGRAM_SECRET_SCOPE,
     };
-    use koda_island::telegrammigration::Code;
+    use koda_island::telegrammigration::{Code, RestoreOutcome, StatusAnswer};
     use serde_json::{json, Value};
 
     const HASH: &str = "8f3c1d9ae2b74c05d61fa8b3c0e7d294";
@@ -851,12 +852,13 @@ mod secret_frames {
 
     #[test]
     fn the_secret_status_reply_is_parsed_closed() {
-        let parsed = parse_secret_status(&json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true }))
+        let id = SecretId::telegram_session();
+        let parsed = parse_secret_status(&json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true }), &id)
             .expect("a well-formed reply");
         assert_eq!((parsed.scope.as_str(), parsed.name.as_str(), parsed.present), ("telegram", "session", true));
         // A lying or damaged engine can add anything it likes: none of it survives, and no value is echoed.
         let extra = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false, "value": SESSION });
-        let parsed = parse_secret_status(&extra).expect("the closed fields are there");
+        let parsed = parse_secret_status(&extra, &id).expect("the closed fields are there");
         assert!(!parsed.present);
         assert!(!format!("{parsed:?}").contains(SESSION), "the parser has no field for a value");
         for bad in [
@@ -868,8 +870,56 @@ mod secret_frames {
             json!({ "type": "secret_status", "present": true }),
             json!("secret_status"),
         ] {
-            assert!(parse_secret_status(&bad).is_none(), "must refuse {bad}");
+            assert!(parse_secret_status(&bad, &id).is_none(), "must refuse {bad}");
         }
+    }
+
+    #[test]
+    fn a_reply_about_another_secret_is_never_our_presence() {
+        // R4-004: `secret_put`/`secret_status`/`secret_delete` all answer with a `secret_status` frame carrying THEIR id,
+        // so a reply for another entry must never be read as the proof that retires the Telegram session.
+        let id = SecretId::telegram_session();
+        let other = SecretId::new("connectors", "nan.api_key").expect("a second id");
+        let about_other = json!({ "type": "secret_status", "scope": other.scope(), "name": other.name(), "present": true });
+        assert!(parse_secret_status(&about_other, &id).is_none(), "another secret's `present:true` is not ours");
+        assert_eq!(secret_status_answer(&id, Some(&about_other)), StatusAnswer::Unknown, "and it is not a proof either");
+        // The same frame IS the answer when it is the id we asked about.
+        let about_own = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true });
+        assert!(parse_secret_status(&about_own, &other).is_none());
+        assert_eq!(secret_status_answer(&other, Some(&about_own)), StatusAnswer::Unknown);
+        assert_eq!(secret_status_answer(&id, Some(&about_own)), StatusAnswer::Present);
+        // A `secret_delete` reply (present:false) about another id must not delete anything: it is not our `absent`.
+        let deleted_elsewhere = json!({ "type": "secret_status", "scope": "connectors", "name": "nan.api_key", "present": false });
+        assert_ne!(secret_status_answer(&id, Some(&deleted_elsewhere)), StatusAnswer::Absent);
+    }
+
+    #[test]
+    fn the_presence_answer_is_total_and_never_invents_an_absent() {
+        // S2 obligation 2: an error or a timeout of the status ask is `Unknown`, NEVER `Absent` (`Absent` is a claim
+        // about the engine's store, and a lost answer says nothing about it).
+        let id = SecretId::telegram_session();
+        let present = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true });
+        let absent = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false });
+        assert_eq!(secret_status_answer(&id, Some(&present)), StatusAnswer::Present);
+        assert_eq!(secret_status_answer(&id, Some(&absent)), StatusAnswer::Absent);
+        assert_eq!(secret_status_answer(&id, None), StatusAnswer::Unknown, "a timeout is not an empty store");
+        for code in ["rate_limited", "unavailable", "store_not_private", "failed"] {
+            let error = json!({ "type": "error", "code": code });
+            assert_eq!(secret_status_answer(&id, Some(&error)), StatusAnswer::Unknown, "{code} is not an `absent`");
+        }
+        for unreadable in [
+            json!({ "type": "error", "code": "telegram_invented" }),
+            json!({ "type": "error" }),
+            json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": 1 }),
+            json!({ "type": "telegram_status", "state": "connected" }),
+            json!({ "type": "ready" }),
+            json!("secret_status"),
+        ] {
+            assert_eq!(secret_status_answer(&id, Some(&unreadable)), StatusAnswer::Unknown, "{unreadable} is not an `absent`");
+        }
+        // `bad_request` is the one answer that says the peer has no secret lane at all.
+        let unknown_frame = json!({ "type": "error", "code": "bad_request" });
+        assert_eq!(secret_status_answer(&id, Some(&unknown_frame)), StatusAnswer::NotNegotiated);
     }
 
     #[test]
@@ -898,6 +948,53 @@ mod secret_frames {
         }
         for bad in [json!({ "type": "error", "code": "telegram_invented" }), json!({ "type": "error" }), json!({ "type": "telegram_status", "state": "disconnected" })] {
             assert!(parse_restore_refusal(&bad).is_none(), "must refuse {bad}");
+        }
+    }
+
+    #[test]
+    fn a_restore_answer_nobody_understands_is_a_refusal_never_an_ok() {
+        // S2 obligation 4: `parse_restore_refusal` answering `None` must map to a refusal that KEEPS the keychain.
+        let connected = json!({ "type": "telegram_status", "state": "connected" });
+        assert_eq!(restore_outcome(Some(&connected)), RestoreOutcome::Ok, "the engine's own answer to a restore that was not rotated");
+        assert_eq!(restore_outcome(None), RestoreOutcome::Refused(Code::Unavailable), "a timeout proves nothing");
+        for unreadable in [
+            json!({ "type": "telegram_status", "state": "disconnected" }),
+            json!({ "type": "telegram_status" }),
+            json!({ "type": "error", "code": "telegram_invented" }),
+            json!({ "type": "error" }),
+            json!({ "type": "ready" }),
+            json!("telegram_status"),
+        ] {
+            let mapped = restore_outcome(Some(&unreadable));
+            assert!(matches!(mapped, RestoreOutcome::Refused(_)), "{unreadable} must never read as a successful restore: {mapped:?}");
+            assert_eq!(mapped, RestoreOutcome::Refused(Code::Failed));
+        }
+        for (wire, code) in [
+            ("telegram_session_invalid", Code::TelegramSessionInvalid),
+            ("telegram_already_connected", Code::TelegramAlreadyConnected),
+            ("rate_limited", Code::RateLimited),
+            ("bad_request", Code::BadRequest),
+        ] {
+            assert_eq!(restore_outcome(Some(&json!({ "type": "error", "code": wire }))), RestoreOutcome::Refused(code), "{wire}");
+        }
+    }
+
+    #[test]
+    fn a_rotated_session_comes_back_only_on_contract() {
+        let rotated = json!({ "type": "telegram_session", "session": SESSION });
+        let parsed = parse_rotated_session(&rotated).expect("an on-contract rotated session");
+        assert_eq!(format!("{parsed:?}"), "<redacted>");
+        assert_eq!(restore_outcome(Some(&rotated)), RestoreOutcome::Rotated(parsed));
+        // PROTOCOL.md: `telegram_session` is a REPLY only (never a broadcast), and the session is 1-4096 printable ASCII.
+        for bad in [
+            json!({ "type": "telegram_session" }),
+            json!({ "type": "telegram_session", "session": "" }),
+            json!({ "type": "telegram_session", "session": "sesión" }),
+            json!({ "type": "telegram_session", "session": "a\nb" }),
+            json!({ "type": "telegram_session", "session": "x".repeat(4097) }),
+            json!({ "type": "telegram_status", "session": SESSION }),
+        ] {
+            assert!(parse_rotated_session(&bad).is_none(), "must refuse {bad}");
         }
     }
 
