@@ -401,11 +401,37 @@ pub fn fold(store: &mut EngineNotices, event: Event<'_>, now: u64) -> bool {
 ///
 /// The two lanes coexist on purpose (this unit never removes the `endpoint.json`/QP-1 lane) and they share NO id space:
 /// the engine derives its `id` from project + session + producer id, the legacy lane carries the producer's own, so the
-/// island cannot recognise «the same event» across them. What it can do is what it does here: never let the engine's rows
-/// disturb a single legacy row. When both lanes are fed at once by the same producer event, the agent's notice can show
-/// twice; that is reported as an open question rather than guessed (see the unit's report).
+/// island cannot recognise «the same event» by id across them. The ONE field both rows carry unchanged from the producer
+/// is its session token — `protocol::Notice.session_id` (serialized `sessionId`) on the legacy side and `Held.session`
+/// (`sessionId` once projected) on the engine's, and in both cases it is the producer's own `sessionId`, normalised by
+/// the same `sessionToken` rule the hooks apply (`PROTOCOL.md` «`session` (the producer's session token)»).
+///
+/// M5f (L49-1): so an agent event that reaches BOTH lanes is published ONCE. While the engine holds an OPEN notice of a
+/// session, the legacy rows of that same session are left out of the published list. Nothing else changes:
+/// - it is a projection over the list, never a mutation: the legacy store keeps its row, so the moment the engine stops
+///   holding that session (withdrawn, replaced, dismissed, or our connection rebuilt from the replay) the legacy row is
+///   back without anything having to be restored;
+/// - a row with no comparable session is KEPT (nothing is guessed), and a legacy `transport` notice is the island's own
+///   failure state, not an agent event: it is never suppressed;
+/// - ordering is untouched (surviving legacy rows first, in their own order, then the engine's rows oldest first).
 pub fn merge(legacy: Vec<Value>, engine: Vec<Value>) -> Vec<Value> {
-    let mut all = legacy;
+    let open_sessions: Vec<&str> = engine
+        .iter()
+        .filter_map(|row| row.get("sessionId").and_then(Value::as_str))
+        .filter(|session| !session.is_empty())
+        .collect();
+    let mut all: Vec<Value> = legacy
+        .into_iter()
+        .filter(|row| {
+            if row.get("kind").and_then(Value::as_str) == Some(crate::protocol::KIND_TRANSPORT) {
+                return true;
+            }
+            match row.get("sessionId").and_then(Value::as_str) {
+                Some(session) => !open_sessions.contains(&session),
+                None => true,
+            }
+        })
+        .collect();
     all.extend(engine);
     all
 }

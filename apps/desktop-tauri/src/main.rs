@@ -828,7 +828,10 @@ fn build_snapshot(app: &AppHandle, state: &AppState) -> Value {
     };
     // K3-09 M5e: the engine's own non-blocking notices, appended to the SAME island list (oldest first, its own replay
     // order). Empty unless the engine negotiated `features.notices`, so an engine without the feature — and every
-    // island of today — publishes exactly the snapshot it published before.
+    // island of today — publishes exactly the snapshot it published before. M5f (L49-1): the merge is also the one place
+    // that keeps ONE agent event from showing twice — a legacy row of a session the engine currently holds an open notice
+    // for is left out of the published list (a projection only: the legacy store keeps its row, so it comes back as soon
+    // as the engine stops holding that session).
     let notices = {
         let mut engine = state.engine_notices.lock().expect("engine notices lock");
         enginenotices::merge(notices, engine.view(now_ms() as u64))
