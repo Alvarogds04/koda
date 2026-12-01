@@ -87,6 +87,150 @@ fn phone_ok(s: &str) -> bool {
 pub fn carriable_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= TELEGRAM_SESSION_MAX && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }
+// ---- K3-09 M3 (S1): the engine's SecretStore frames (PROTOCOL.md «Secret frames», JC-14) ------------------------
+//
+// The engine keeps the credentials it needs (today the Telegram triple, later the connectors) in
+// `<island>/keystore/<scope>/<name>`. The verbs are PRESENCE-ONLY: a value goes in with `secret_put` and never comes back
+// out — there is no verb that reads one — so no reply can ever carry a credential into this client.
+//
+// This is the frame seam and nothing else: the decision of WHEN to ask lives in `crate::telegrammigration` (pure).
+
+/// `secret_put`'s value bound (PROTOCOL.md): 1–16384 UTF-8 BYTES.
+pub const SECRET_VALUE_MAX_BYTES: usize = 16_384;
+/// The SecretStore entry the engine keeps the Telegram session in (`<island>/keystore/telegram/session`, JC-14).
+pub const TELEGRAM_SECRET_SCOPE: &str = "telegram";
+pub const TELEGRAM_SECRET_NAME: &str = "session";
+/// The closed error set of the secret frames (PROTOCOL.md «Secret frames»), and nothing else.
+pub const SECRET_ERROR_CODES: [&str; 5] = ["bad_request", "store_not_private", "unavailable", "failed", "rate_limited"];
+
+/// `scope`/`name` both use the daemon's id grammar `[a-z0-9][a-z0-9._-]{0,63}`.
+pub fn secret_id_ok(s: &str) -> bool {
+    strict_id(s)
+}
+
+/// A credential on its way to the SecretStore. NOTHING may print it: `Debug` is `<redacted>` and there is no
+/// `Display`, so no panic, log line or error can carry it (the discipline of `secrets::TelegramCredentials`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    /// `PROTOCOL.md`: 1–16384 UTF-8 bytes. An empty or oversized value is refused HERE, before any byte is sent.
+    pub fn new(raw: impl Into<String>) -> Option<SecretValue> {
+        let raw = raw.into();
+        if raw.is_empty() || raw.len() > SECRET_VALUE_MAX_BYTES {
+            return None;
+        }
+        Some(SecretValue(raw))
+    }
+    /// The bytes, for the one place that must carry them. Callers never print them.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// One validated SecretStore id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretId {
+    scope: String,
+    name: String,
+}
+
+impl SecretId {
+    /// `None` for anything off-contract: an id the engine would refuse never reaches the wire.
+    pub fn new(scope: &str, name: &str) -> Option<SecretId> {
+        if !secret_id_ok(scope) || !secret_id_ok(name) {
+            return None;
+        }
+        Some(SecretId { scope: scope.to_owned(), name: name.to_owned() })
+    }
+    /// The engine's Telegram session: the one entry this unit proves and retires.
+    pub fn telegram_session() -> SecretId {
+        SecretId { scope: TELEGRAM_SECRET_SCOPE.to_owned(), name: TELEGRAM_SECRET_NAME.to_owned() }
+    }
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// `{"type":"secret_status",…}`: presence only, and the only proof of persistence there is.
+    pub fn status_line(&self) -> String {
+        ordered(&[("type", "secret_status"), ("scope", &self.scope), ("name", &self.name)])
+    }
+    /// `{"type":"secret_delete",…}`: idempotent on the engine's side.
+    pub fn delete_line(&self) -> String {
+        ordered(&[("type", "secret_delete"), ("scope", &self.scope), ("name", &self.name)])
+    }
+}
+
+/// `{"type":"secret_put",…}` — the one frame a value travels in. The value never appears in an error: the builder has
+/// no failure mode once the id and the value exist.
+pub fn secret_put_line(id: &SecretId, value: &SecretValue) -> String {
+    format!(
+        "{{\"type\":\"secret_put\",\"scope\":{},\"name\":{},\"value\":{}}}\n",
+        serde_json::to_string(&id.scope).unwrap_or_default(),
+        serde_json::to_string(&id.name).unwrap_or_default(),
+        serde_json::to_string(value.reveal()).unwrap_or_default()
+    )
+}
+
+/// `telegram_session_restore` on the HOST side (the page never builds this one): the start-up hand-off of a session the
+/// island already holds. `None` — nothing is sent — for an api id, api hash or session off-contract; the refusal carries
+/// no value.
+pub fn restore_line(api_id: u64, api_hash: &str, session: &SecretValue) -> Option<String> {
+    if !(1..=TELEGRAM_API_ID_MAX).contains(&api_id) || !api_hash_ok(api_hash) || !carriable_session(session.reveal()) {
+        return None;
+    }
+    Some(format!(
+        "{{\"type\":\"telegram_session_restore\",\"apiId\":{api_id},\"apiHash\":{},\"session\":{}}}\n",
+        serde_json::to_string(api_hash).unwrap_or_default(),
+        serde_json::to_string(session.reveal()).unwrap_or_default()
+    ))
+}
+
+/// The closed `secret_status` reply: `{scope,name,present}` with the id echoed back. Anything else is `None` (no state
+/// change, never an invented `present`). The reply carries no value by construction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretStatus {
+    pub scope: String,
+    pub name: String,
+    pub present: bool,
+}
+
+pub fn parse_secret_status(frame: &Value) -> Option<SecretStatus> {
+    if frame.get("type").and_then(Value::as_str) != Some("secret_status") {
+        return None;
+    }
+    let scope = frame.get("scope").and_then(Value::as_str).filter(|s| secret_id_ok(s))?;
+    let name = frame.get("name").and_then(Value::as_str).filter(|s| secret_id_ok(s))?;
+    let present = frame.get("present").and_then(Value::as_bool)?;
+    Some(SecretStatus { scope: scope.to_owned(), name: name.to_owned(), present })
+}
+
+/// The closed code of a refused secret frame, or `None` for anything else.
+pub fn secret_error_code(frame: &Value) -> Option<&'static str> {
+    if frame.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let code = frame.get("code").and_then(Value::as_str)?;
+    SECRET_ERROR_CODES.iter().copied().find(|c| *c == code)
+}
+
+/// The refusal of a `telegram_session_restore`, as `crate::telegrammigration` reads it: only the closed set, never free
+/// text.
+pub fn parse_restore_refusal(frame: &Value) -> Option<crate::telegrammigration::Code> {
+    if frame.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    crate::telegrammigration::Code::from_wire(frame.get("code").and_then(Value::as_str)?)
+}
+
 /// A transcription setting's remote account id: `[a-z0-9][a-z0-9._-]{0,63}` (transcribe-setting.cjs ACCOUNT_ID).
 fn transcription_account_ok(s: &str) -> bool {
     let b = s.as_bytes();
@@ -363,8 +507,9 @@ impl fmt::Debug for UiCommand {
             UiCommand::View => f.write_str("View"),
             UiCommand::Account(_) => f.write_str("Account(<redacted>)"),
             UiCommand::Refresh => f.write_str("Refresh"),
-            // a Telegram line carries the api hash, the phone, the login code or the 2FA password: never printed
-            UiCommand::Wire(w) if w.contains("telegram_") => f.write_str("Wire(<redacted>)"),
+            // a Telegram line carries the api hash, the phone, the login code or the 2FA password: never printed.
+            // K3-09 M3: the same for the secret lane — `secret_put` is the one frame a value travels in.
+            UiCommand::Wire(w) if w.contains("telegram_") || w.contains("secret_") => f.write_str("Wire(<redacted>)"),
             UiCommand::Wire(w) => f.debug_tuple("Wire").field(w).finish(),
             UiCommand::AuthReply { flow_id, prompt_id, .. } => f
                 .debug_struct("AuthReply").field("flow_id", flow_id).field("prompt_id", prompt_id).field("value", &"<redacted>").finish(),

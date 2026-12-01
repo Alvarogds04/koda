@@ -401,9 +401,12 @@ pub fn fold(store: &mut EngineNotices, event: Event<'_>, now: u64) -> bool {
 ///
 /// The two lanes coexist on purpose (this unit never removes the `endpoint.json`/QP-1 lane) and they share NO id space:
 /// the engine derives its `id` from project + session + producer id, the legacy lane carries the producer's own, so the
-/// island cannot recognise «the same event» across them. What it can do is what it does here: never let the engine's rows
-/// disturb a single legacy row. When both lanes are fed at once by the same producer event, the agent's notice can show
-/// twice; that is reported as an open question rather than guessed (see the unit's report).
+/// island cannot recognise «the same event» across them. What it does here is what M5e did: never let the engine's rows
+/// disturb a single legacy row.
+///
+/// M5f keyed a cross-lane suppression on the producer's session token; review R4-001 rolled it back, because one session
+/// carries MANY notices and a token match hid a DIFFERENT legacy event of it. The lanes are merged with NO cross-lane
+/// suppression: one agent event fed to both can show twice — known debt (L49-1: no event identity exists; legacy OFF).
 pub fn merge(legacy: Vec<Value>, engine: Vec<Value>) -> Vec<Value> {
     let mut all = legacy;
     all.extend(engine);

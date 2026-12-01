@@ -828,7 +828,8 @@ fn build_snapshot(app: &AppHandle, state: &AppState) -> Value {
     };
     // K3-09 M5e: the engine's own non-blocking notices, appended to the SAME island list (oldest first, its own replay
     // order). Empty unless the engine negotiated `features.notices`, so an engine without the feature — and every
-    // island of today — publishes exactly the snapshot it published before.
+    // island of today — publishes exactly the snapshot it published before. The merge adds no cross-lane suppression:
+    // M5f's session rule was rolled back by review (R4-001), so one agent event fed to both lanes can show twice (L49-1).
     let notices = {
         let mut engine = state.engine_notices.lock().expect("engine notices lock");
         enginenotices::merge(notices, engine.view(now_ms() as u64))
