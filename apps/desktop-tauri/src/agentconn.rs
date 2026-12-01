@@ -64,14 +64,26 @@ pub fn session_path(island_root: &Path) -> PathBuf {
 
 /// Island root: `ABITO_ISLAND_DIR`, then `KODA_ISLAND_DIR`, then `<home>/.abito` — the ENGINE's contract
 /// (`abito-core` `engine/src/isolation.cjs` `defaultIslandRoot`), so Koda and the engine read one island.
-/// An unset, empty or non-absolute override falls through to the next level instead of being guessed: this host
-/// has no `path.resolve` stage, so a relative value is treated as absent (the engine would resolve it against its
-/// cwd), and the default stays `<home>/.abito` — never the legacy `~/.koda` (K3-09 M5b, human decision 26 Nov).
+///
+/// The ONE criterion, shared with the own daemon (`isolation.cjs` `defaultIslandRoot`, same table of cases in
+/// `test/isolation.test.cjs`): an UNSET or EMPTY override falls through to the next level (the engine's truthiness
+/// rule), an ABSOLUTE one is honoured in that order, and a SET BUT NON-ABSOLUTE one is REFUSED — `None`, as the
+/// pre-M5b host did, not honoured and not silently replaced by the next level. Honouring it would leave this host on
+/// `<home>/.abito` while the daemon and the engine resolved the same relative value against their own cwd, i.e. two
+/// different islands from one mis-set variable. Every caller already answers `None` with an honest «no island»
+/// (`no_island_root`, a skipped connect, `chathost` without a root), never a panic. The default stays `<home>/.abito`
+/// — never the legacy `~/.koda` (K3-09 M5b human decision 26 Nov; refusal confirmed by M-INST6 finding 3).
 pub fn island_root(abito: Option<&str>, koda: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let absolute = |d: Option<&str>| d.filter(|d| d.starts_with('/')).map(PathBuf::from);
-    absolute(abito).or_else(|| absolute(koda)).or_else(|| {
-        home.filter(|h| h.starts_with('/')).map(|h| Path::new(h).join(ISLAND_DIRNAME))
-    })
+    // Each level: unset or empty falls through to the next, absolute is honoured, and set-but-not-absolute refuses
+    // the whole answer (`None`) instead of being guessed or silently replaced by the next level.
+    for candidate in [abito, koda] {
+        match candidate.filter(|d| !d.is_empty()) {
+            Some(dir) if dir.starts_with('/') => return Some(PathBuf::from(dir)),
+            Some(_) => return None,
+            None => {}
+        }
+    }
+    home.filter(|h| h.starts_with('/')).map(|h| Path::new(h).join(ISLAND_DIRNAME))
 }
 
 /// [`island_root`] with the two override variables read from the process environment — the ONE place they are
@@ -100,6 +112,18 @@ fn read_session(path: &Path) -> Result<Session, Reason> {
     // the recorded daemon must still be alive; a stale file is "no daemon", never a hang
     if !pid_exists(session.pid) {
         return Err(Reason::NoDaemon);
+    }
+    // AC-08/K-G (K3-09 M-INST6 finding 4): a live pid is not necessarily the SAME process. When the writer recorded
+    // `procStart` (the engine's own daemon and Koda's own daemon both do) and this platform can read the live start
+    // time, a different value means the number was recycled and the session is stale. A session without the key, or
+    // a platform that cannot read it (or a value the platform refuses to report), keeps the previous alive-is-owner
+    // rule — and never claims a match it did not check.
+    if let Some(recorded) = session.proc_start.as_deref() {
+        if let Some(live) = crate::handoff::proc_start(session.pid) {
+            if live != recorded {
+                return Err(Reason::NoDaemon);
+            }
+        }
     }
     Ok(session)
 }

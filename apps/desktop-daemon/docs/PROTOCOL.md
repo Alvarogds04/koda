@@ -313,6 +313,16 @@ The `.koda` name there is the hook ARTIFACT path under the user's HOME, not the 
 since K3-09 M5b): renaming it would silently break the hooks already written into those client configs, so the hook
 lane keeps its name until M5e/JC-10 replaces it. Cursor needs a restart.
 
+**Island root contract (`ABITO_ISLAND_DIR`, `KODA_ISLAND_DIR`, K3-09 M5b + M-INST6 finding 3).** The root is
+`ABITO_ISLAND_DIR`, else the honoured `KODA_ISLAND_DIR`, else `<home>/.abito` — the engine's own order and truthiness
+rule (`abito-core` `engine/src/isolation.cjs` `defaultIslandRoot`). ONE criterion, checked with the same table of
+inputs in the Rust host (`agentconn::island_root`, `tests/agent_daemon.rs`) and here (`test/isolation.test.cjs`):
+unset or empty falls through to the next level; an ABSOLUTE value is honoured; a SET but NON-ABSOLUTE value is
+REFUSED (`defaultIslandRoot` throws, `ensureIsland` refuses it, the CLI prints the refusal and exits 1). It is never
+honoured, because the engine resolves a relative value against its own cwd, and never silently replaced by the next
+level — that replacement is exactly what left the app and its own daemon on different islands from one mis-set
+variable.
+
 **Koda 0.1 artifacts (K2-04, S2/S4).** A Koda 0.1 install left `abito-island-hooks/1`, `abito-island*` names and `~/.abito/agent-hooks/island-notify.mjs`
 behind. Both markers are ours: install retires the 0.1 file/dir into the existing dated-backup flow (a file that only held our entries is deleted, one
 that also holds other entries is rewritten without ours) and remove takes it out, so each client keeps exactly ONE artifact and the human sees one card

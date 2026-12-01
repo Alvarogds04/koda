@@ -52,7 +52,16 @@ Everything private lives under one root: `~/.abito` by default, moved with
 `ABITO_ISLAND_DIR` (`KODA_ISLAND_DIR` is still honoured with lower precedence; tests and
 embeddings use either). This is the SAME contract as the engine
 (`abito-core` `engine/src/isolation.cjs` `defaultIslandRoot`), so Koda and the engine read one
-island. Created with mode `0700`, owned by the current user:
+island. Created with mode `0700`, owned by the current user.
+
+The precedence is shared with the Rust host (`agentconn::island_root`) under ONE criterion
+(K3-09 M-INST6 finding 3): an **unset or empty** value falls through to the next level, an
+**absolute** one is honoured in that order, and a **set but non-absolute** one is REFUSED —
+`defaultIslandRoot` throws `ABITO_ISLAND_DIR must be an absolute path …; refusing to guess the
+island root`, `ensureIsland` refuses a relative root, and the CLI prints that line and exits 1.
+It is never honoured (the engine would resolve it against its own cwd) and never silently
+replaced by the next level, which is what used to leave the app on `~/.abito` and this daemon
+somewhere under its own working directory:
 
 | Path | Purpose |
 |---|---|
@@ -446,8 +455,8 @@ never echoed) and the daemon refuses to start. Writes go through `writePrivateFi
 
 | Variable | Effect |
 |---|---|
-| `ABITO_ISLAND_DIR` | island root (default `~/.abito`); wins when both names are set |
-| `KODA_ISLAND_DIR` | island root, the Koda name: still honoured, lower precedence |
+| `ABITO_ISLAND_DIR` | island root (default `~/.abito`); wins when both names are set. Must be ABSOLUTE: a set but relative value is refused with a clear error, never resolved against the cwd (K3-09 M-INST6 finding 3) |
+| `KODA_ISLAND_DIR` | island root, the Koda name: still honoured, lower precedence, same absolute-path rule |
 | `KODA_WORKSPACE` | overrides `workspace` from the file; validated identically (analogue of `GENTLE_DOT_WORKSPACE`) |
 | `KODA_MEMORY_PROJECT` | set by the engine to `koda` for the child; with the identity prompt it is the memory pin |
 | `KODA_SDK_MODULE` | SDK entry for the auth helper (U2) |
