@@ -1884,9 +1884,8 @@ here touches a keychain, a socket or a real account.
    (already written to its own store). Koda keeps its copy: the rotated session replaces the keychain entry
    `telegram-session` BEFORE any deletion decision; if that write fails, nothing is deleted. (Rejected alternative:
    drop the island copy at once — a failed engine-side write would then leave no durable session anywhere.)
-3. **No item or a partial triple sends nothing and deletes nothing.** A restore is built only from a `Triple`, which
-   cannot exist unless all three values are present and on-contract; a partial set is treated as «not configured», as
-   `secrets::telegram_credentials` already does.
+3. **A partial triple is never a restore.** A restore is built only from a `Triple` (all three values, on-contract); a
+   partial set still asks presence once: `present:true` ⇒ redundant leftovers, deleted (rule 4); `absent` ⇒ nothing sent.
 4. **Both copies exist → the engine wins.** `present:true` with the keychain triple still there means the move already
    happened: no restore is sent over it, and the keychain is retired only after that presence was observed.
 5. **Idempotent.** A «migrated» marker answers `Nothing`. A crash between the deletions and the marker converges on the
@@ -1906,14 +1905,14 @@ here touches a keychain, a socket or a real account.
 | peer without the secret lane (Koda's own daemon) | `Surface(unavailable)` | kept |
 | no keychain entry, engine has the session | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | empty |
 | no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
-| partial triple | `Nothing` (nothing sent, nothing deleted) | kept |
+| partial triple | `AskSecretStatus` → `Nothing` (`absent`/`unknown`) or → delete + marker (`present`) | kept / retired after the proof |
 | both copies exist | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
 | restore rejected | `Surface(code)` (+ `RetryLater` for `paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | kept |
 | restore accepted, presence still `absent` | `Surface(failed)` | kept |
 | restore rotated the session | `StoreRotatedSession` → `AskSecretStatus` → delete | retired after the proof |
 | rotated session cannot be stored | `Surface(failed)` | kept |
 | engine connected with a session it did not persist | `Surface(telegram_already_connected)` | kept (the only durable copy) |
-| halfway delete (one entry refuses) | `Surface(failed)`, no marker | a later run converges |
+| halfway delete (one entry refuses) | `Surface(failed)`, no marker | the next run reads `Partial`, asks presence, `present` ⇒ deletes the leftovers and writes the marker |
 | crash between delete and marker | the next run re-deletes (no-op) and writes the marker | empty |
 
 ### Not verified here

@@ -64,14 +64,37 @@ fn a_run_after_the_marker_is_still_nothing() {
 // ----- (c) a complete triple is the only thing that can be sent ---------------------------------------------------
 
 #[test]
-fn a_partial_triple_sends_nothing_and_deletes_nothing() {
-    let (_, actions) = start(KeychainState::Partial, EngineState::Reachable);
-    assert_eq!(actions, vec![Action::Nothing], "a partial triple is never a restore");
+fn a_partial_triple_never_restores_and_an_absent_engine_deletes_nothing() {
+    // R4-002: the old rule stopped at `Nothing`; that is now the `absent` branch of the presence question.
+    let (mut m, actions) = start(KeychainState::Partial, EngineState::Reachable);
+    assert_eq!(actions, vec![Action::AskSecretStatus], "a partial triple is never a restore: only the question is sent");
+    assert_eq!(m.observe(Event::SecretStatus(Presence::Absent)), vec![Action::Nothing], "nothing sent, nothing deleted");
     assert!(Triple::new(API_ID, HASH, "").is_none(), "an empty session is not a triple");
     assert!(Triple::new(API_ID, "", SESSION).is_none(), "no api hash, no triple");
     assert!(Triple::new(0, HASH, SESSION).is_none(), "api id 0 is off-contract");
     assert!(Triple::new(API_ID, &HASH.to_uppercase(), SESSION).is_none(), "the api hash is lowercase hex");
     assert!(Triple::new(API_ID, HASH, "sesión").is_none(), "the session is printable ASCII");
+}
+
+#[test]
+fn a_halfway_delete_converges_through_a_partial_keychain() {
+    // First run: presence was proved, one of the three deletions refused, so no marker was written.
+    let mut first = at_delete();
+    let refused = DeleteReport { api_id: true, api_hash: false, session: true };
+    assert_eq!(first.observe(Event::KeychainDeleted(refused)), vec![Action::Surface(Code::Failed)], "no marker: the run stops");
+    // Second run, same account: the keychain reads Partial and the engine still holds the session.
+    let (mut second, actions) = start(KeychainState::Partial, EngineState::Reachable);
+    assert_eq!(actions, vec![Action::AskSecretStatus]);
+    assert_eq!(second.observe(Event::SecretStatus(Presence::Present)), vec![Action::DeleteKeychainEntries], "the leftovers are redundant copies");
+    assert_eq!(second.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker], "an entry already gone reports ok");
+    assert_eq!(second.observe(Event::MarkerWritten(true)), vec![Action::Nothing]);
+}
+
+#[test]
+fn a_partial_triple_with_an_unknown_presence_retries_later() {
+    let (mut m, actions) = start(KeychainState::Partial, EngineState::Reachable);
+    assert_eq!(actions, vec![Action::AskSecretStatus]);
+    assert_eq!(m.observe(Event::SecretStatus(Presence::Unknown)), vec![Action::RetryLater], "not a proof: nothing is deleted");
 }
 
 #[test]

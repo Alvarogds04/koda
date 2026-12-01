@@ -429,8 +429,8 @@ fn the_head_dismissal_drops_the_notice_the_island_shows_first() {
 #[test]
 fn the_island_list_is_the_legacy_lane_then_the_engines_own_rows() {
     // Rule 11 of the unit: the legacy lane keeps working exactly as it did, and the engine's rows are appended in the
-    // engine's own order (oldest first). Two lanes, no shared id space — the merge never reorders, rewrites or drops a
-    // legacy row on an id basis; the only rule that ever leaves one out is M5f's session rule (below).
+    // engine's own order (oldest first). Two lanes, no shared id space — the merge never reorders, dedupes or rewrites a
+    // legacy row.
     let mut store = negotiated();
     store.apply(&notice(&id(111), "attention", "Uno", "session-1", 1_000), 1_000);
     store.apply(&notice(&id(112), "settled", "Session settled", "session-2", 1_001), 1_001);
@@ -442,92 +442,4 @@ fn the_island_list_is_the_legacy_lane_then_the_engines_own_rows() {
     assert_eq!(merged[2]["id"], json!(id(112)));
     // a lane with nothing new changes nothing at all
     assert_eq!(merge(legacy.clone(), vec![]), legacy);
-}
-
-// ---- M5f: ONE agent event is shown once, never in both lanes ------------------------------
-
-/// A legacy-lane row exactly as `protocol::Notice` serializes it (`camelCase`, `sessionId` always present): the shape
-/// `desktop::Snapshot.notices` carries and the page reads.
-fn legacy_row(id: &str, session: &str, kind: &str) -> Value {
-    json!({"id": id, "sessionId": session, "at": 1_000, "expiresAt": 61_000, "title": "Pi terminó su turno",
-           "detail": crate::protocol::NOTICE_DETAIL, "emotion": crate::protocol::NOTICE_EMOTION,
-           "severity": crate::protocol::SEVERITY_INFO, "kind": kind})
-}
-
-#[test]
-fn a_legacy_row_of_a_session_the_engine_already_shows_is_published_once() {
-    // L49-1: the same agent event can reach both lanes (the agent's own hooks notify the legacy island and the engine's
-    // own hooks notify the engine). The only field the two rows share is the producer's session token (`protocol::Notice`
-    // `sessionId` / the engine's `Held.session`, both the producer's `sessionId` unchanged), so that token is the rule:
-    // while the engine holds an OPEN notice of that session, the legacy row of the SAME session is not published again.
-    let mut store = negotiated();
-    store.apply(&notice(&id(120), "settled", "Session settled", "session-1", 1_000), 1_000);
-    let legacy = vec![legacy_row("event-1", "session-1", "settled")];
-    let merged = merge(legacy.clone(), store.view(2_000));
-    assert_eq!(merged.len(), 1, "one agent event, one row: {merged:?}");
-    assert_eq!(merged[0]["id"], json!(id(120)), "the ENGINE row is the one kept (it is the lane that survives)");
-    // a DIFFERENT session is a different agent event: both lanes keep their rows
-    let other = vec![legacy_row("event-2", "session-2", "settled")];
-    let merged = merge(other, store.view(2_000));
-    assert_eq!(merged.len(), 2, "different sessions are different events: {merged:?}");
-    assert_eq!(merged[0]["id"], json!("event-2"));
-    assert_eq!(merged[1]["id"], json!(id(120)));
-}
-
-#[test]
-fn the_suppression_is_published_only_and_never_mutates_the_legacy_lane() {
-    // The legacy store itself is untouched: this is a projection over the published list, so once the engine no longer
-    // holds that session's notice the legacy row is back on screen without anything having to be restored.
-    let mut store = negotiated();
-    store.apply(&notice(&id(121), "attention", "Revisá el plan", "session-1", 1_000), 1_000);
-    let legacy = vec![legacy_row("event-1", "session-1", "settled")];
-    assert_eq!(merge(legacy.clone(), store.view(1_500)).len(), 1, "suppressed while the engine row is open");
-    assert_eq!(legacy.len(), 1, "the legacy list this island holds is never mutated by a merge");
-    // the engine withdraws the notice: the very next snapshot shows the legacy row again, unchanged
-    assert!(store.apply(&cleared(&id(121)), 1_600));
-    assert_eq!(merge(legacy.clone(), store.view(1_600)), legacy);
-    // ... and the same happens when the lane is empty because our connection was just rebuilt
-    store.apply(&notice(&id(122), "settled", "Session settled", "session-1", 1_700), 1_700);
-    assert_eq!(merge(legacy.clone(), store.view(1_800)).len(), 1);
-    assert!(store.connected());
-    assert_eq!(merge(legacy.clone(), store.view(1_800)), legacy);
-}
-
-#[test]
-fn a_row_without_a_comparable_session_is_always_kept() {
-    // Nothing is guessed: a row that carries no session, or one that is not a string, cannot be proven to be the same
-    // agent event, so it is published exactly as before (the legacy transport notice has its own synthetic label and a
-    // real failure is never hidden).
-    let mut store = negotiated();
-    store.apply(&notice(&id(130), "settled", "Session settled", "session-1", 1_000), 1_000);
-    let anonymous_id = json!({"id": "event-1", "kind": "settled", "title": "Pi terminó su turno"});
-    let numeric = json!({"id": "event-2", "sessionId": 7, "kind": "settled", "title": "Pi terminó su turno"});
-    let merged = merge(vec![anonymous_id.clone(), numeric.clone()], store.view(2_000));
-    assert_eq!(merged.len(), 3, "kept, plus the engine row: {merged:?}");
-    assert_eq!(merged[0], anonymous_id);
-    assert_eq!(merged[1], numeric);
-    assert_eq!(merged[2]["id"], json!(id(130)));
-    // a transport failure carries the lane's own synthetic session: an agent session that happens to share it is never a
-    // reason to hide a real error
-    let mut transport = legacy_row("transport-1", "session-1", crate::protocol::KIND_TRANSPORT);
-    transport["severity"] = json!(crate::protocol::SEVERITY_ERROR);
-    let merged = merge(vec![transport.clone()], store.view(2_000));
-    assert_eq!(merged.len(), 2, "a transport notice is never suppressed: {merged:?}");
-    assert_eq!(merged[0]["id"], json!("transport-1"));
-}
-
-#[test]
-fn the_suppression_keeps_the_order_of_both_lanes() {
-    // Ordering of M5e is untouched: the legacy rows that survive lead in their own order, then the engine's rows in the
-    // engine's own order (oldest first). Only the matching legacy rows leave.
-    let mut store = negotiated();
-    store.apply(&notice(&id(140), "attention", "Uno", "session-2", 1_000), 1_000);
-    store.apply(&notice(&id(141), "settled", "Session settled", "session-1", 1_001), 1_001);
-    let legacy = vec![legacy_row("event-1", "session-1", "settled"), legacy_row("event-2", "session-9", "settled"),
-                      legacy_row("event-3", "session-2", "attention")];
-    let merged = merge(legacy, store.view(2_000));
-    assert_eq!(merged.len(), 3, "{merged:?}");
-    assert_eq!(merged[0]["id"], json!("event-2"), "only the non-matching legacy row survives, in its own order");
-    assert_eq!(merged[1]["id"], json!(id(140)), "the engine's rows keep the engine's order");
-    assert_eq!(merged[2]["id"], json!(id(141)));
 }

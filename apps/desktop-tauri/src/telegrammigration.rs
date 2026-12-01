@@ -22,14 +22,16 @@
 //!     ([`Action::StoreRotatedSession`]), and if that write fails nothing at all is deleted. Rejected alternative: drop
 //!     the island copy the moment the engine returns a rotated session — then a failed engine-side write would leave the
 //!     account with no durable session anywhere.
-//! (c) **No item, or a partial triple, sends nothing and deletes nothing.** A restore is only ever built from a
-//!     [`Triple`], which cannot exist unless all three values are present and on-contract.
+//! (c) **A partial triple is never a restore.** A restore is only ever built from a [`Triple`], which cannot exist
+//!     unless all three values are present and on-contract. With the engine reachable a partial set still asks presence
+//!     once: `present:true` makes the leftovers redundant copies (rule d) and deletes them; `absent` does neither.
 //! (d) **Both copies exist → the engine wins.** `present:true` with a keychain triple still there means the migration
 //!     already happened (a previous run deleted nothing, or the engine was logged in from Ajustes): no restore is sent
 //!     over it, and the keychain is deleted only once that presence was observed.
-//! (e) **Idempotent.** A «migrated» marker answers [`Action::Nothing`]. A crash between the deletions and the marker
-//!     converges on the next run: the keychain reads empty, the engine answers `present:true`, the (idempotent)
-//!     deletions are re-issued and the marker is written.
+//! (e) **Idempotent: every halfway state converges.** A «migrated» marker answers [`Action::Nothing`]. A crash between
+//!     the deletions and the marker converges on the next run (the keychain reads empty, the engine answers
+//!     `present:true`, the idempotent deletions are re-issued and the marker is written). A halfway DELETE converges too:
+//!     the next run reads a partial keychain, asks presence, finds it, deletes the leftovers and writes the marker.
 //! (f) **Every failure keeps the keychain triple and surfaces ONLY a closed code** ([`Code`]), never a value.
 //! (g) No credential appears in any `Debug`/`Display`/error of these types: [`SecretValue`] and [`Triple`] redact
 //!     themselves, exactly like `secrets.rs`'s `TelegramCredentials`.
@@ -246,7 +248,8 @@ impl fmt::Debug for RestoreOutcome {
 }
 
 /// Per-entry result of [`Action::DeleteKeychainEntries`]: each entry is attempted on its own, and the marker waits for
-/// all three (invariant h).
+/// all three (invariant h). The host feeds this report and it is all the machine ever sees of a deletion: an entry that
+/// was ALREADY gone reports ok, which is what lets a re-run after a halfway delete reach the marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeleteReport {
     pub api_id: bool,
@@ -391,14 +394,9 @@ impl Migration {
                 vec![Action::Surface(Code::Unavailable)]
             }
             EngineState::Reachable => match &ctx.keychain {
-                // (c) a partial triple is never a restore and never a deletion.
-                KeychainState::Partial => {
-                    self.phase = Phase::Done;
-                    vec![Action::Nothing]
-                }
-                // One read-only question first, in both cases: it is the only proof there is, and it also covers the
-                // crash-between-delete-and-marker run, whose keychain is already empty.
-                KeychainState::Absent | KeychainState::Complete(_) => {
+                // (c) a partial triple is never a restore — and never a dead end: presence decides. `present` makes the
+                // leftovers redundant copies (d); `absent` sends nothing (no triple, so no restore can be built below).
+                KeychainState::Absent | KeychainState::Partial | KeychainState::Complete(_) => {
                     self.phase = Phase::AwaitingPresence { after_restore: false };
                     vec![Action::AskSecretStatus]
                 }
