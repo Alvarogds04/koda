@@ -1843,7 +1843,7 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
 - **View-model.** `quickPanelView` (`settings-view.js`) reuses `themeView` and `islandInteractionView`, so the quick panel and the full panel cannot disagree. Escape, an outside click or a view change closes it. It is not built inside the settings window.
 - **Tests.** `test-node/settings-view-check.cjs` (`F094`, plus a source contract). No index.html change: the panel is built from DOM nodes.
 
-## K3-09 M3 (S1) — the Telegram session moves to the engine's SecretStore
+## K3-09 M3 (S1/S2a) — the Telegram session moves to the engine's SecretStore
 
 Abito-core JC-14 gave the engine its own SecretStore and made it the owner of the Telegram credentials:
 `<island>/keystore/telegram/session` (`{apiId, apiHash, session}`, 0600) is written by the engine, restored by the
@@ -1851,73 +1851,162 @@ engine at boot with no login and no frame from the island, replaced when Telegra
 `telegram_logout` or when Telegram reports the session dead. Until then Koda was the only owner: `src/secrets.rs`
 keeps the triple in the OS keychain and hands the session over with `telegram_session_restore` at every start. Two
 owners of one account is the bug this unit removes. This section is the contract; the DECISION is pure
-(`src/telegrammigration.rs`), the frames are `src/agentclient.rs`, and the host wiring is a later slice (S2) — nothing
-here touches a keychain, a socket or a real account.
+(`src/telegrammigration.rs`), the frames are `src/agentclient.rs`, and the host wiring is S2b — nothing here touches a
+keychain, a socket or a real account.
 
 ### The frames this unit speaks (PROTOCOL.md «Secret frames», «Telegram frames»)
 
 - **Presence only.** `secret_put{scope,name,value}`, `secret_status{scope,name}` → `secret_status{scope,name,present}`,
-  `secret_delete{scope,name}` (idempotent). No verb READS a value back: `secret_status{present:true}` for
-  `telegram/session` is the persistence proof, and it is the only one there is. Ids are `[a-z0-9][a-z0-9._-]{0,63}`,
-  values are 1–16384 UTF-8 **bytes**; anything else is refused locally before a byte is written
-  (`SecretId::new`, `SecretValue::new`, `restore_line`).
-- **Closed errors.** `bad_request`, `store_not_private`, `unavailable`, `failed`, `rate_limited` (30 secret frames per
-  minute per connection). A refusal is a code and nothing else: no value, no free text (`secret_error_code`,
-  `parse_restore_refusal`).
-- **`telegram_session_restore{apiId, apiHash, session}`** answers `telegram_status{state:"connected"}` and, ONLY when
-  Telegram rotated the session, one `telegram_session` reply. `telegram_status` is read only and is allowed while the
-  global pause is on.
+  `secret_delete{scope,name}` (idempotent). No verb READS a value back. Ids are `[a-z0-9][a-z0-9._-]{0,63}`, values
+  are 1–16384 UTF-8 **bytes**; anything else is refused locally before a byte is written (`SecretId::new`,
+  `SecretValue::new`, `restore_line`).
+- **A reply answers ONE question.** `secret_put`, `secret_status` and `secret_delete` all answer with a
+  `secret_status` frame carrying THEIR id, so `parse_secret_status(frame, expected)` refuses a reply whose
+  scope/name differ from the id we asked about: another secret's `present:true` (or a `secret_delete` reply turning it
+  into `present:false`) can never stand in for the Telegram proof.
+- **Every ask is mapped totally** (`secret_status_answer`): the expected id's reply is `Present`/`Absent`; a timeout,
+  any closed error but `bad_request`, an unknown code, a malformed frame or a reply about another secret is
+  `Unknown` — never `Absent`, because `Absent` is a claim about the engine's store and a lost answer says nothing
+  about it. `bad_request` is `NotNegotiated`: the peer does not speak the secret lane at all.
+- **Closed errors.** `bad_request`, `store_not_private`, `unavailable`, `failed`, `rate_limited` (more than 30 secret
+  frames per minute per connection). A refusal is a code and nothing else: no value, no free text
+  (`secret_error_code`, `parse_restore_refusal`).
+- **`telegram_session_restore{apiId, apiHash, session}`** is answered by ONE frame to the requester:
+  `telegram_status{state:"connected"}` when Telegram did not rotate the session, `telegram_session{session}` when it
+  did — plus the closed error set. A BROADCAST `telegram_status{connected}` caused by another client can arrive
+  earlier and is NOT the answer. `restore_outcome` maps only those frames and is total: a timeout, an unknown frame, a
+  session off-contract, a status that is not `connected` or an error outside the closed set is a REFUSAL, never `Ok`,
+  so a restore nobody understood keeps the keychain.
 - **`secret_put` is not needed by this unit's logic** (presence-only reads) and is built anyway: it is ~15 lines, it
   is the only frame a value ever travels in, and it is what S3 will use.
 - **Minikodas / «Hoy» / transcription need no routing change.** The host talks to whichever daemon owns the island
-  (`session.json`), and those verbs are the same closed frames on both. What the host CANNOT do is tell the engine from
-  Koda's own daemon: the `hello` it sends has no identity field and the `ready` it accepts needs only `type` (the one
-  optional negotiation is `ready.features.notices`, M5e). A peer without the secret lane is therefore reported honestly
-  as `Surface(unavailable)` and the keychain is left untouched.
+  (`session.json`), and those verbs are the same closed frames on both. What the host CANNOT do is tell the engine
+  from Koda's own daemon: `hello` has no identity field, `ready` needs only `type`, and there is no
+  `ready.features.secrets` (nor a version in `welcome`) yet. A peer without the secret lane is therefore detected by
+  its ANSWER — `bad_request` to a secret frame — and reported as `Surface(unavailable)` with the keychain untouched.
+  A future `features.secrets` flag only changes how the HOST fills `EngineState`/`StatusAnswer`; no transition of the
+  machine changes.
 
-### The eight invariants (each has a test and a mutation)
+### The ownership journal (the fact that changed the machine)
 
-1. **Delete only after proof.** The keychain entries are deleted only after `secret_status{telegram,session}` answered
-   `present:true`: after a successful restore AND when the engine already had the session. Never on a failed restore,
-   never on `unknown`, never while the engine is unreachable.
+Jesscore confirmed (1-dic, against `release/0.2` `c771c73`) that `telegram_session_restore` writes
+`<island>/keystore/telegram/session` with `{apiId, apiHash, session: rotated ?? session}` ONLY when the store is empty
+or already holds EXACTLY that session. A DIFFERENT stored session is never overwritten: the restore connects, and the
+engine's own (newer, possibly other-account) session stays in the store.
+
+So `present:true` proves «the engine holds A session», not «the engine holds OURS», and there is no frame that reads a
+value back to compare. Deleting the keychain on presence alone would therefore throw away the only durable copy of our
+session while it stays authorised on Telegram — with no way to log it out. The machine needs a second, DURABLE fact:
+
+- **The ownership journal** — «a restore of OUR triple was sent into an empty store, the engine answered it, and the
+  host wrote that down before asking for the final presence». The host persists it in the island directory 0600 before
+  `AskSecretStatus` (`Action::RecordRestoreAcknowledged`), so a crash between the restore and the delete converges on
+  the next run through the journal and never through presence alone.
+- `present:true` + journal ⇒ the keychain copy is a redundant copy ⇒ delete it (`DeleteKeychainEntries`, then the
+  marker). `present:true` without the journal ⇒ `Surface(session_conflict)`: no restore, no deletion, NO marker, so a
+  later run (and the person) can still decide. The island never invents UI for it: `session_conflict` is a closed code
+  with no sentence in this slice.
+
+### The ten invariants (each has a test and a mutation)
+
+1. **Delete only after proof AND ownership.** A deletion needs a fresh `present:true` for
+   `{telegram,session}` AND the ownership journal. Never on a failed restore, never on `unknown`, never on an
+   ownerless presence, never while the engine is unreachable.
 2. **A rotated session is never lost.** Telegram re-authorises on restore and the engine answers with a NEW session
-   (already written to its own store). Koda keeps its copy: the rotated session replaces the keychain entry
-   `telegram-session` BEFORE any deletion decision; if that write fails, nothing is deleted. (Rejected alternative:
-   drop the island copy at once — a failed engine-side write would then leave no durable session anywhere.)
-3. **A partial triple is never a restore.** A restore is built only from a `Triple` (all three values, on-contract); a
-   partial set still asks presence once: `present:true` ⇒ redundant leftovers, deleted (rule 4); `absent` ⇒ nothing sent.
-4. **Both copies exist → the engine wins.** `present:true` with the keychain triple still there means the move already
-   happened: no restore is sent over it, and the keychain is retired only after that presence was observed.
-5. **Idempotent.** A «migrated» marker answers `Nothing`. A crash between the deletions and the marker converges on the
-   next run: the keychain reads empty, the engine answers `present:true`, the deletions are re-issued (deleting a
-   missing entry is `Ok`) and the marker is written.
-6. **Every failure keeps the triple and surfaces only a closed code** — never a value, never free text.
+   (already written to its own store). The rotated session replaces the keychain entry `telegram-session` BEFORE
+   anything else: store first, journal second, presence question third. If that write fails, nothing is deleted and
+   nothing is journalled.
+3. **A partial triple is never a restore** — and it IS a deletion case: a partial set asks presence once,
+   `present:true` + journal deletes the leftovers and writes the marker, `present` without the journal is a
+   `session_conflict`, `absent` sends nothing. (The first version of the module doc said a partial keychain was «never
+   a deletion»; that stopped being true in `7212ba4`.)
+4. **The engine's session is only ours when we journalled it.** A `present:true` we cannot claim is a
+   `session_conflict`, never a silent deletion and never a marker.
+5. **Idempotent.** A «migrated» marker answers `Nothing`. A crash between the deletions and the marker converges (empty
+   keychain + journal + `present:true` ⇒ the idempotent deletions are re-issued and the marker is written). A crash
+   between the restore and the delete converges through the journal whether the keychain is complete, partial or
+   empty.
+6. **Every failure keeps the triple and surfaces only a closed code** — never a value, never free text. A refusal no
+   later run can fix (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`,
+   `telegram_already_connected`) is also `RecordRefused(code)`d so the host does not re-send the same restore on
+   every start.
 7. **No secret in any `Debug`/`Display`/error.** `SecretValue` prints `<redacted>`, `Triple` redacts both credentials,
-   and the test formats every type of the module and greps the fixture values out of the result.
+   and both the dedicated test and the brute force grep the fixture values out of every `Debug` line.
 8. **The marker waits for every entry.** Each deletion is attempted on its own (as `secrets::forget_telegram` does) and
    the marker is written only when all three report ok.
+9. **The retry budget is bounded per run.** `RetryLater` at most `RETRY_BUDGET` (3) times, then
+   `Surface(unavailable)` and `Done`; the host cannot raise the cap by handing in a bigger budget. The engine allows 30
+   secret frames per minute per connection, and a normal run spends exactly 2 `secret_status` frames (before and after
+   the restore); the worst case with a full retry budget is 8, still inside the limit.
+10. **The restore is answered by ONE frame, and only that frame counts.** `Event::RestoreAnswered` carries the answer
+    to our own request; every other `telegram_status` arrives as `Event::TelegramState`, which may only refine the
+    read-only state (a `connected` observed while the presence question is open stops a restore the engine would
+    refuse) and NEVER advances a phase, journals or deletes anything.
 
 ### Failure matrix
 
 | situation | actions | keychain |
 |---|---|---|
-| engine unreachable | `RetryLater` | kept |
-| peer without the secret lane (Koda's own daemon) | `Surface(unavailable)` | kept |
-| no keychain entry, engine has the session | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | empty |
+| engine unreachable | `RetryLater` (≤ `RETRY_BUDGET`), then `Surface(unavailable)` | kept |
+| peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
+| no keychain entry, engine holds a session, no journal | `AskSecretStatus` → `Surface(session_conflict)` | untouched |
+| no keychain entry, engine holds OUR session (journal) | `AskSecretStatus` → delete (no-ops) → `WriteMarker` | empty |
 | no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
-| partial triple | `AskSecretStatus` → `Nothing` (`absent`/`unknown`) or → delete + marker (`present`) | kept / retired after the proof |
-| both copies exist | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
-| restore rejected | `Surface(code)` (+ `RetryLater` for `paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | kept |
-| restore accepted, presence still `absent` | `Surface(failed)` | kept |
-| restore rotated the session | `StoreRotatedSession` → `AskSecretStatus` → delete | retired after the proof |
-| rotated session cannot be stored | `Surface(failed)` | kept |
-| engine connected with a session it did not persist | `Surface(telegram_already_connected)` | kept (the only durable copy) |
-| halfway delete (one entry refuses) | `Surface(failed)`, no marker | the next run reads `Partial`, asks presence, `present` ⇒ deletes the leftovers and writes the marker |
+| partial triple, presence `absent` | `AskSecretStatus` → `Nothing` | kept (partial) |
+| partial triple, presence `present` + journal | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
+| partial triple, presence `present`, no journal | `AskSecretStatus` → `Surface(session_conflict)` | kept (partial) |
+| both copies exist (journal) | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
+| engine holds a DIFFERENT session (no journal) | `AskSecretStatus` → `Surface(session_conflict)`, no marker | kept |
+| restore answered `Ok` | `RecordRestoreAcknowledged` → `AskSecretStatus` → delete → marker | retired after the proof |
+| restore answered `Ok`, presence still `absent` | `Surface(failed)` | kept |
+| restore answered with a rotated session | `StoreRotatedSession` → `RecordRestoreAcknowledged` → `AskSecretStatus` → delete | retired after the proof |
+| rotated session cannot be stored | `Surface(failed)`, nothing journalled | kept |
+| crash between the restore and the delete | the journal is there ⇒ the next run deletes and marks | retired on the next run |
+| unsolicited `telegram_status{connected}` (awaiting restore or awaiting presence) | nothing at all: no phase moves | kept / unchanged |
+| restore refused with `bad_request` | `Surface(unavailable)` | kept |
+| restore refused, retryable (`paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | `Surface(code)` + `RetryLater` (budget) | kept |
+| restore refused, not retryable (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`, `telegram_already_connected`) | `Surface(code)` + `RecordRefused(code)` | kept |
+| engine connected with a session it did not persist (presence `absent`) | `Surface(telegram_already_connected)` | kept (the only durable copy) |
+| journal present but the store is empty | `Surface(failed)`: the two facts disagree, nothing is re-sent | kept |
+| status ask answers `rate_limited` / `unavailable` / `store_not_private` / `failed` / an unknown frame | `Unknown` → `RetryLater` (budget), never `Absent` | kept |
+| halfway delete (one entry refuses) | `Surface(failed)`, no marker | the next run reads `Partial`, asks presence, `present` + journal ⇒ deletes the leftovers and writes the marker |
 | crash between delete and marker | the next run re-deletes (no-op) and writes the marker | empty |
+
+### The seam S2b (the host) must implement
+
+Nothing of this is wired yet; this is what the host executor owes the machine, in order:
+
+1. **Before the run.** Read one JSON file per island — proposed
+   `<island>/telegram-migration.json`, 0600, written atomically (temp file in the same directory, `fsync`, `rename`,
+   `fsync` the directory) and only by the host: `{"version":1,"migrated":false,"restoreAcknowledged":false,
+   "refused":null}`. `migrated` is the marker, `restoreAcknowledged` is the ownership journal, `refused` is the last
+   non-retryable refusal. Fill `Context` from it plus the keychain (`secrets::telegram_credentials`-shaped read) and
+   the engine state. If `refused` is set, do not start the migration at all (a later slice decides how the person
+   clears it).
+2. **On every action.** Execute it, feed back ONE event:
+   - `AskSecretStatus` → send `SecretId::telegram_session().status_line()` (one request in flight per connection) and
+     feed `Event::SecretStatus(secret_status_answer(&id, reply))`. A timeout is `None` → `Unknown`.
+   - `SendRestore(triple)` → `restore_line(...)` and feed `Event::RestoreAnswered(restore_outcome(reply))` ONLY for the
+     frame that answered that request; every other `telegram_status` goes in as `Event::TelegramState`.
+   - `StoreRotatedSession(value)` → write the keychain entry `telegram-session` and feed
+     `Event::RotatedSessionStored(ok)`.
+   - `RecordRestoreAcknowledged` → set `restoreAcknowledged:true` in the file, synchronously. **If the write fails, the
+     run stops there**: the machine would otherwise ask the presence that can lead to a deletion of the only durable
+     copy of our session.
+   - `DeleteKeychainEntries` → try each of `KEYCHAIN_ENTRIES` independently (an entry already gone counts as ok) and
+     feed `Event::KeychainDeleted(DeleteReport)`; `failed_entries()` is what may be reported, never a value.
+   - `WriteMarker` → `migrated:true`, same atomic write, feed `Event::MarkerWritten(ok)`.
+   - `RecordRefused(code)` → `refused:"<code>"`, same atomic write.
+   - `Surface(code)` / `Nothing` / `RetryLater` → show the closed code (its Spanish sentence is another slice) and
+     honour the retry with a backoff; never loop without the machine asking again.
+3. **It must not**: feed an unsolicited `telegram_status` as `RestoreAnswered`, delete anything for a
+   `session_conflict`, write the marker without the deletions reporting ok, keep writing the session to the keychain at
+   login or restoring it at startup (that is the second owner this unit retires), or run the migration twice in one
+   process.
 
 ### Not verified here
 
-No real keychain, no engine and no Telegram account was touched: every test uses made-up fixtures and the existing
-in-memory `SecretStore` fake. Windows and macOS are `cargo check` only (UNVERIFIED at runtime). The host wiring (when
-the migration runs), the login path that stops writing the session to the keychain, and the Ajustes copy are later
-slices.
+No real keychain, no engine and no Telegram account was touched: every test uses made-up fixtures. Windows and macOS
+are `cargo check` only (UNVERIFIED at runtime). The host wiring (when the migration runs), the login path that stops
+writing the session to the keychain, the Ajustes copy and the Spanish sentence of `session_conflict` — including what
+the person should be offered when the engine holds a different Telegram session — are later slices.
