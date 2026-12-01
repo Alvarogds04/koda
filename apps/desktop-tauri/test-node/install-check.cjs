@@ -858,6 +858,27 @@ function mvShim(match, body) {
   fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\ncase "$*" in\n  ${match})\n${body}\n    ;;\nesac\nexec ${realMv} "$@"\n`, { mode: 0o755 });
   return bin;
 }
+const shq = s => `'${s.split("'").join(`'\\''`)}'`;
+/* K3-09 M-INST7: a glob over "$*" cannot tell the two moves apart that both carry a «.runtime.old.<pid>» argument —
+   `mv $PREFIX/runtime <about>/.runtime.old.<pid>` (the move-aside) and cleanup's `mv <about>/.runtime.old.<pid>
+   $PREFIX/runtime` (the restore). keying on "$*" also hit cleanup's own restore, so the «aside» case was ambiguous.
+   This shim matches the exact source install.sh passes for the move-aside plus a .runtime.old.<pid> destination, nothing
+   else. */
+function asideShim(prefix, body) {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\nisold=0\ncase "$2" in\n  */.runtime.old.*) isold=1 ;;\nesac\n` +
+    `if [ "$1" = ${shq(`${prefix}/runtime`)} ] && [ "$isold" = 1 ]; then\n${body}\nfi\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/* The generated menu entry is renamed with `mv -f <apps>/.new.<pid>.com.abitog.Koda.desktop
+   <apps>/com.abitog.Koda.desktop`. That basename ALSO travels through the install-files loop as
+   `<prefix>/com.abitog.Koda.desktop.new.<pid>` (the staged template), so a bare glob on "$*" hits the wrong move: this
+   shim keys on the source argument living in the applications dir. */
+function desktopRenameShim(apps, body) {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\ncase "$2" in\n  ${shq(`${apps}/.new.`)}*${shq('.com.abitog.Koda.desktop')})\n${body}\n    ;;\nesac\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
 /* The user's Ctrl-C/SIGTERM arrives on the command boundary install.sh is stuck on: the rename is already done when the
    trap runs, so the state under test does not depend on the moment dash/bash choose to run a deferred handler, and no
    child of the shim can touch the tree after the installer has exited. */
@@ -937,21 +958,111 @@ test('M-INST6: a SIGINT/SIGTERM delivered mid-install (sh = dash) aborts non-zer
   const seed = seededInstall();
   const probe = cp.spawnSync('sh', ['-c', 'command -v dash'], { encoding: 'utf8' });
   const dashPresent = probe.status === 0 && probe.stdout.trim() !== '';
+  // K3-09 M-INST7: the exit code is part of the contract (128+signal), not just «non-zero»: a trap that cleans up and
+  // then lets the script go on can still end non-zero for an unrelated reason.
   const runs = [
-    { sh: 'sh', signo: 'INT', phase: 'aside' },      // the documented window: right after the old runtime was moved aside
-    { sh: 'sh', signo: 'TERM', phase: 'move-in' },   // the new runtime already in place: the restore must replace it
+    { sh: 'sh', signo: 'INT', phase: 'aside', code: 130 },    // the documented window: right after the old runtime was moved aside
+    { sh: 'sh', signo: 'TERM', phase: 'move-in', code: 143 },  // the new runtime already in place: the restore must replace it
   ];
   // and the `dash` binary invoked by name, explicitly (on macOS /bin/sh is bash and there is no dash: the two runs above
   // are then bash's own semantics). One case each, not the full matrix: every case is a full install run and this check
   // has a wall-clock cap in run-node-checks.cjs.
-  if (dashPresent) runs.push({ sh: 'dash', signo: 'INT', phase: 'move-in' });
-  for (const { sh, signo, phase } of runs) {
+  if (dashPresent) runs.push({ sh: 'dash', signo: 'INT', phase: 'move-in', code: 130 });
+  for (const { sh, signo, phase, code } of runs) {
     const label = `${sh}: SIG${signo} on the ${phase} rename`;
     const e = copyInstall(seed);
     const before = treeBytes(path.join(e.prefix, 'runtime'));
-    const bin = phase === 'aside' ? mvShim('*.runtime.old.*', signAfterRename(signo)) : mvShim('*.runtime.new.*', signAfterRename(signo));
+    const bin = phase === 'aside' ? asideShim(e.prefix, signAfterRename(signo)) : mvShim('*.runtime.new.*', signAfterRename(signo));
     const r = runSh(sh, seed.st, e, bin);
-    assert.notEqual(r.status, 0, `${label}: the interrupted install must exit non-zero (a trap for INT/TERM alone runs the handler and the script goes on): ${r.stdout}${r.stderr}`);
+    assert.equal(r.status, code, `${label}: the interrupted install must clean up and exit ${code} = 128+SIG${signo}, not go on installing: ${r.stdout}${r.stderr}`);
+    assertRuntimeRolledBack(e, before, label);
+    assert.deepEqual(L.checkInstalledLayout(e.prefix), [], `${label}: the prefix is still a verifying layout`);
+  }
+});
+
+// K3-09 M-INST7 (verifier FAIL on M-INST6): cleanup restored with `if [ -d "$RUNTIME_OLD" ]`, so ANY directory named
+// «.runtime.old.<pid>» counted as the one THIS run had moved aside. A run killed by SIGHUP/SIGQUIT/SIGKILL (there was no
+// trap for HUP/QUIT, so closing the terminal killed it without cleanup) leaves that name behind; a later run that gets the
+// SAME pid (pid reuse) and then fails BETWEEN «the chain passed» and the swap — here the .desktop rename fails — deleted
+// the WORKING PREFIX/runtime and put the stale directory in its place. The other, older half of the same defect: the
+// move-aside `mv "$PREFIX/runtime" "$RUNTIME_OLD"` also NESTS when that name already exists, so an interrupt on the
+// move-in left runtime/{STALE, runtime/}. Ownership is now explicit (only the mv this run performed arms the restore) and
+// the swap refuses to start when the name a killed run left behind is already there.
+const STALE_BODY = 'stale from a killed run\n';
+/* What a stale «.runtime.old.<pid>» holds when nothing touched it: its one file and no nested runtime/. */
+const STALE_TREE = `/STALE ${sha(Buffer.from(STALE_BODY))}`;
+/* Runs install.sh with the stale directory ALREADY in place under the pid the installer is about to have: the wrapper
+   creates it under $$ and then `exec`s the installer, so the pid never changes (this is what pid reuse reaches). */
+function runWithStaleOld(sh, st, e, bin) {
+  const dir = `${path.dirname(e.prefix)}/.runtime.old.$$`;
+  const wrapper = `mkdir -p "${dir}" || exit 9\nprintf '%s' ${shq(STALE_BODY)} > "${dir}/STALE" || exit 9\nexec "$0" "$@"`;
+  return cp.spawnSync('sh', ['-c', wrapper, sh, SCRIPT, st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root],
+    { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: e.home } });
+}
+/* The stale directory is not ours: it must come out exactly as the killed run left it (never restored into the prefix,
+   never nested into, never removed). It is also the only dotted temp name allowed to stay beside the prefix here. */
+function assertStaleLeftAlone(e, label) {
+  const left = runtimeTempLeftovers(e);
+  assert.equal(left.length, 1, `${label}: only the stale dir a killed run left is beside the prefix (got ${left.join(', ') || 'nothing'})`);
+  assert.match(left[0], /^\.runtime\.old\.\d+$/, `${label}: the stale name is still the stale one (${left[0]})`);
+  assert.equal(treeBytes(path.join(path.dirname(e.prefix), left[0])), STALE_TREE, `${label}: the stale dir is untouched (no nested runtime/)`);
+}
+
+// M-INST7 case (a): exactly the verifier's repro (stale same-pid name + a failing .desktop rename, i.e. a failure after
+// CLEAN_OK=1 and before the swap). The ownership flag alone decides this one: the swap is never reached.
+test('M-INST7: a failure after the chain passed but before the swap never replaces the WORKING runtime with a stale «.runtime.old.<pid>» left by a killed run', () => {
+  const seed = seededInstall();
+  const e = copyInstall(seed);
+  const before = treeBytes(path.join(e.prefix, 'runtime'));
+  const r = runWithStaleOld('sh', seed.st, e, desktopRenameShim(e.apps, FAIL_BEFORE_RENAME));
+  assert.equal(r.status, 1, `the run aborted at the .desktop rename: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /cannot move: Permission denied/, 'it is the .desktop rename that failed, after the chain passed and before the swap');
+  assert.equal(treeBytes(path.join(e.prefix, 'runtime')), before, 'the working runtime/ is byte-identical: not deleted, not replaced by the stale dir');
+  assert.ok(fs.existsSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER')), 'the marker of the old runtime is still there');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'STALE')), false, 'the stale dir did not land inside runtime/');
+  assertStaleLeftAlone(e, 'stale + .desktop failure');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), [], 'the prefix still holds a verifying install');
+  // a stale name carrying ANOTHER pid is never ours: a plain run installs normally and leaves it exactly where it is
+  const again = install(seed.st, e);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER')), false, 'the new runtime is installed');
+  assertStaleLeftAlone(e, 'stale (another pid) + a plain run');
+});
+
+// M-INST7 case (b): the nesting half. Before the fix this run moved PREFIX/runtime INTO the existing stale dir and, with
+// the interrupt on the move-in, restored the two of them over the prefix (runtime/{STALE, runtime/}).
+test('M-INST7: with the stale name in place the swap refuses to start, so an interrupt on the move-in rename can never nest a runtime inside runtime/', () => {
+  const seed = seededInstall();
+  const e = copyInstall(seed);
+  const before = treeBytes(path.join(e.prefix, 'runtime'));
+  const r = runWithStaleOld('sh', seed.st, e, mvShim('*.runtime.new.*', signAfterRename('INT')));
+  assert.equal(r.status, 1, `refused before anything was moved: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /already exists/, 'the refusal names the stale directory');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'runtime')), false, 'no runtime nested inside runtime/');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'STALE')), false, 'the stale dir was not restored over the working runtime');
+  assert.equal(treeBytes(path.join(e.prefix, 'runtime')), before, 'the working runtime/ is byte-identical');
+  assertStaleLeftAlone(e, 'stale + SIGINT on the move-in');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), [], 'the prefix still holds a verifying install');
+});
+
+// M-INST7 case (c): closing the terminal (SIGHUP) or SIGHUP's cousin SIGQUIT killed the installer without cleanup — that
+// is exactly how a stale «.runtime.old.<pid>» appears. Both signals now clean up and exit 128+signal.
+test('M-INST7: SIGHUP and SIGQUIT mid-swap (dash) clean up and exit 129/131, putting the old runtime back', () => {
+  const seed = seededInstall();
+  const probe = cp.spawnSync('sh', ['-c', 'command -v dash'], { encoding: 'utf8' });
+  const dashPresent = probe.status === 0 && probe.stdout.trim() !== '';
+  const sh = dashPresent ? 'dash' : 'sh'; // on macOS /bin/sh is bash and there is no dash: bash's own semantics then
+  const runs = [
+    { signo: 'HUP', phase: 'aside', code: 129 },
+    { signo: 'QUIT', phase: 'move-in', code: 131 },
+  ];
+  for (const { signo, phase, code } of runs) {
+    const label = `${sh}: SIG${signo} on the ${phase} rename`;
+    const e = copyInstall(seed);
+    const before = treeBytes(path.join(e.prefix, 'runtime'));
+    const bin = phase === 'aside' ? asideShim(e.prefix, signAfterRename(signo)) : mvShim('*.runtime.new.*', signAfterRename(signo));
+    const r = runSh(sh, seed.st, e, bin);
+    assert.equal(r.status, code, `${label}: must clean up and exit ${code} = 128+SIG${signo}: ${r.stdout}${r.stderr}`);
     assertRuntimeRolledBack(e, before, label);
     assert.deepEqual(L.checkInstalledLayout(e.prefix), [], `${label}: the prefix is still a verifying layout`);
   }

@@ -149,18 +149,24 @@ RUNTIME_OLD="$TMPBASE/.runtime.old.$$"
 #   1: the chain passed → the temp files and the old runtime are ours to remove or put back
 CLEAN_OK=0
 RUNTIME_TMP_OWNED=0
+# K3-09 M-INST7 (verifier FAIL on M-INST6): RUNTIME_OLD is named after THIS run's pid, but that name is not proof of
+# ownership: a run killed with SIGHUP/SIGQUIT/SIGKILL (or a power cut) leaves `$RUNTIME_OLD` behind, and a later run that
+# happens to get the same pid would have restored THAT directory over the working runtime. Only the `mv` this run performs
+# arms the restore below.
+RUNTIME_OLD_OWNED=0
 cleanup() {
-  trap - EXIT INT TERM
+  trap - EXIT INT TERM HUP QUIT
   if [ "$RUNTIME_TMP_OWNED" -eq 1 ] && [ -d "$RUNTIME_TMP" ]; then rm -rf "$RUNTIME_TMP"; fi
   [ "$CLEAN_OK" -eq 1 ] || return 0
   # a crash after the old runtime was moved aside but before the new one moved in:
-  # put the old one back, nothing is lost.
+  # put the old one back, nothing is lost. Only a directory THIS run moved aside is ours: a stale
+  # `.runtime.old.<pid>` from a killed run is never touched (see RUNTIME_OLD_OWNED).
   # K3-09 M-INST6 (verifier finding on M-INST5): the new runtime may already be renamed into
   # PREFIX/runtime (the interrupt landed on that very rename), so the restore REPLACES it: an
   # `mv` into an existing directory NESTS it (runtime/.runtime.old.$$) and leaves a broken
   # runtime and a stale leftover behind. The aborted run keeps the OLD runtime, byte for byte,
   # and removes what it had just put in its place.
-  if [ -d "$RUNTIME_OLD" ]; then
+  if [ "$RUNTIME_OLD_OWNED" -eq 1 ] && [ -d "$RUNTIME_OLD" ]; then
     if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ]; then rm -rf "$PREFIX/runtime"; fi
     mv "$RUNTIME_OLD" "$PREFIX/runtime" 2>/dev/null || true
   fi
@@ -173,9 +179,14 @@ cleanup() {
 # on installing (and exited 0) instead of stopping. EXIT keeps cleanup as the last thing a normal failure runs; INT and
 # TERM clean up AND leave with the shell's conventional status (130, 143). cleanup drops every trap on its first line,
 # so the `exit` inside those handlers cannot run it a second time.
+# K3-09 M-INST7 (verifier FAIL on M-INST6): HUP and QUIT were not trapped at all, so closing the terminal killed the
+# installer without cleanup — exactly how a `.runtime.old.<pid>` left beside PREFIX appears. They clean up and exit
+# 129/131 like the others.
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 131' QUIT
 
 # ---- uninstall ------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
@@ -432,8 +443,23 @@ fi
 refresh_desktop_db
 
 # the runtime: atomic rename into place (an old runtime is moved aside, then removed)
+# K3-09 M-INST7 (verifier FAIL on M-INST6): the move-aside name is `$RUNTIME_OLD`, i.e. `.runtime.old.<pid>`. A run killed
+# with SIGHUP/SIGQUIT/SIGKILL (or a power cut) leaves that exact name behind, and a later run that happens to get the SAME
+# pid would `mv` its runtime INTO that existing directory — `mv` nests, it does not fail — and cleanup would then restore
+# the stale directory over the working runtime. So the swap REFUSES to start while that name exists: nothing is moved, the
+# working runtime stays as it is (the new files are already in place and the layout still verifies), and the user is told
+# the one thing to remove. RUNTIME_OLD_OWNED marks the name as ours from the moment this run is the only one that can
+# create it.
+if [ -e "$RUNTIME_OLD" ] || [ -L "$RUNTIME_OLD" ]; then
+  die "$RUNTIME_OLD already exists: a previous run was interrupted before it could put the old runtime back. Remove that directory and run the installer again (the old $PREFIX/runtime was left untouched)"
+fi
 if [ -e "$PREFIX/runtime" ] || [ -L "$PREFIX/runtime" ]; then
   if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ]; then
+    # Armed BEFORE the mv, not after: a trap for INT/TERM/HUP/QUIT runs as soon as the interrupted command returns, i.e.
+    # before the following line could set the flag, and an interrupt landing exactly on this rename must still put the old
+    # runtime back (M-INST6). The name was just proven free and this run is the only one that can create it from here, so
+    # «armed» and «created by this run» are the same thing. cleanup's own `-d` check covers an mv that did not happen.
+    RUNTIME_OLD_OWNED=1
     mv "$PREFIX/runtime" "$RUNTIME_OLD" || die "cannot move the old $PREFIX/runtime aside"
   else
     die "$PREFIX/runtime exists and is not a real directory; refusing to replace it"
