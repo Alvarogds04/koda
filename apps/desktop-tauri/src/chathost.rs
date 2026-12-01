@@ -111,7 +111,14 @@ fn try_reconnect(route: &ChatRoute, gap: Duration) {
 pub fn start_conn(app: &AppHandle) {
     let emitter = app.clone();
     let feed = chatclient::ChatFeed::new(move |projection| publish_projection(&emitter, projection));
-    let conn = Arc::new(ChatConn::new(chatclient::ChatFeed::reader_callback(&feed)));
+    // K3-09 M5e: this is also the lane that carries the engine's NON-blocking agent notices (`notice` /
+    // `notice_cleared`, AC-07d). The hook folds them into the island's own list and republishes the snapshot; the chat
+    // connection is the one Koda keeps up through its keeper, so a reconnect replays instead of holding a stale list.
+    let notifier = app.clone();
+    let notice_hook: koda_island::enginenotices::Hook = Arc::new(move |event| {
+        crate::apply_engine_notice_event(&notifier, event);
+    });
+    let conn = Arc::new(ChatConn::with_notice_hook(chatclient::ChatFeed::reader_callback(&feed), notice_hook));
     let link: Arc<dyn chatclient::ChatLink + Send + Sync> = conn.clone();
     feed.bind(Arc::downgrade(&link));
     app.manage(ChatRoute {

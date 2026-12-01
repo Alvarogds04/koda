@@ -13,8 +13,9 @@
 //!   pipe handle serialises ReadFile and WriteFile, so a blocked read would deadlock
 //!   every command write.
 //! Everything fails closed.
-use crate::agentclient::{parse_ui_command, ClientState, CommandError, FrameBuffer, Reason, Session, UiCommand};
+use crate::agentclient::{parse_ui_command, ClientState, CommandError, FrameBuffer, Reason, Session, UiCommand, CAP_NOTICES};
 use crate::chatclient::{ChatCommand, ChatState, CommandError as ChatCommandError};
+use crate::enginenotices::{self, Hook};
 use crate::winpolicy;
 use serde_json::Value;
 use std::fs::File;
@@ -403,6 +404,12 @@ impl Drop for AgentConn {
 /// `ChatConn` (keep in sync), folding frames into [`ChatState`] through its OWN
 /// callback and sending only the closed chat command set ([`ChatCommand`],
 /// window-gated at parse time).
+/// The frames the engine sends on the negotiated notice lane (AC-07d): routed to the island's own fold, and still handed
+/// to the chat fold, which ignores every type it does not know. Keep in sync with the unix `agentconn.rs`.
+fn is_notice_frame(frame: &Value) -> bool {
+    matches!(frame.get("type").and_then(Value::as_str), Some("notice" | "notice_cleared"))
+}
+
 pub struct ChatConn {
     state: Arc<Mutex<ChatState>>,
     writer: Arc<Mutex<Option<Arc<Pipe>>>>,
@@ -412,16 +419,26 @@ pub struct ChatConn {
     /// Monotone connection generation: an old reader can never touch a newer connection.
     epoch: Arc<AtomicU64>,
     changed: Arc<dyn Fn(Value) + Send + Sync>,
+    /// K3-09 M5e: where the engine's non-blocking notices go (the island's own fold). A no-op by default. Keep in sync
+    /// with the unix `agentconn.rs`.
+    notice_hook: Hook,
 }
 
 impl ChatConn {
     pub fn new(changed: impl Fn(Value) + Send + Sync + 'static) -> ChatConn {
+        ChatConn::with_notice_hook(changed, Arc::new(|_| {}))
+    }
+
+    /// K3-09 M5e: the same chat connection, plus the engine's NON-blocking agent notices (`notice` / `notice_cleared`,
+    /// AC-07d). Same reasoning as the unix twin: the lane rides the connection the keeper keeps up.
+    pub fn with_notice_hook(changed: impl Fn(Value) + Send + Sync + 'static, notice_hook: Hook) -> ChatConn {
         ChatConn {
             state: Arc::new(Mutex::new(ChatState::disconnected(Reason::NoDaemon))),
             writer: Arc::new(Mutex::new(None)),
             stop: Mutex::new(Arc::new(AtomicBool::new(false))),
             epoch: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(changed),
+            notice_hook,
         }
     }
 
@@ -449,7 +466,9 @@ impl ChatConn {
             Ok(p) => Arc::new(p),
             Err(reason) => return self.set(ChatState::disconnected(reason)),
         };
-        if pipe.write_all(session.hello().as_bytes()).is_err() {
+        // K3-09 M5e: the chat connection asks for the engine's non-blocking notices (`hello.caps`, AC-07d). An engine
+        // without the feature ignores the key and answers exactly what it always answered.
+        if pipe.write_all(session.hello_with_caps(&[CAP_NOTICES]).as_bytes()).is_err() {
             crate::failure::report("island", "agent-refused", crate::failure::Reason::AgentRefused, None);
             return self.set(ChatState::disconnected(Reason::Refused));
         }
@@ -486,6 +505,10 @@ impl ChatConn {
         *self.stop.lock().expect("chat stop lock") = stop.clone();
         let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         *self.writer.lock().expect("chat writer lock") = Some(pipe.clone());
+        // K3-09 M5e: the negotiation FIRST (`ready.features.notices`), then the new connection, BEFORE the handshake
+        // burst reaches the fold (keep in sync with the unix `agentconn.rs`).
+        (self.notice_hook)(enginenotices::Event::Ready(&after_ready[0]));
+        (self.notice_hook)(enginenotices::Event::Connected);
         self.set(ChatState::connected());
         self.spawn_reader(pipe, buf, after_ready, stop, self.epoch.clone(), epoch);
         // the late client asks for the newest history page and the agent status once
@@ -495,11 +518,15 @@ impl ChatConn {
     }
 
     fn spawn_reader(&self, reader: Arc<Pipe>, mut buf: FrameBuffer, pending: Vec<Value>, stop: Arc<AtomicBool>, epochs: Arc<AtomicU64>, epoch: u64) {
-        let (state, changed, writer) = (self.state.clone(), self.changed.clone(), self.writer.clone());
+        let (state, changed, writer, notices) = (self.state.clone(), self.changed.clone(), self.writer.clone(), self.notice_hook.clone());
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             // the handshake burst: frames that arrived in the same read as `ready`
             if !pending.is_empty() {
+                // K3-09 M5e: the Koda-only lane first (an engine notice is the island's, never the chat's)
+                for frame in pending.iter().filter(|frame| is_notice_frame(frame)) {
+                    notices(enginenotices::Event::Frame(frame));
+                }
                 // L3 (U2 re-verify): the fold bumps `ChatState::revision` only when the view
                 // changed, so the emit decision is one integer comparison — the whole chat
                 // state is serialized at most once per read, never twice. Keep in sync with
@@ -529,6 +556,10 @@ impl ChatConn {
                         }
                         if frames.is_empty() {
                             continue;
+                        }
+                        // K3-09 M5e: the engine's notices go to the island's own lane (the chat fold ignores them)
+                        for frame in frames.iter().filter(|frame| is_notice_frame(frame)) {
+                            notices(enginenotices::Event::Frame(frame));
                         }
                         // emit the view only when at least one complete frame CHANGED the
                         // state — bursts coalesce into one emission, idle reads into none.

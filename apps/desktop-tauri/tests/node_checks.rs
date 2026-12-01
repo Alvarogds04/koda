@@ -150,6 +150,17 @@ mod frontend_engine_states {
     }
 }
 
+/// K3-09 M5e: what the island shows for the engine's NON-blocking agent notices (`test-node/engine-notices-check.cjs`)
+/// under plain `node` (no npm, no network). Fails when node is absent.
+mod frontend_engine_notices {
+    use super::check;
+
+    #[test]
+    fn engine_notices_checks_pass() {
+        check("test-node/engine-notices-check.cjs", "passed");
+    }
+}
+
 /// #313: the sound wiring checks (`test-node/sound-wiring-check.cjs`) under plain `node` (no npm, no network). Fails
 /// when node is absent.
 mod frontend_sound {
