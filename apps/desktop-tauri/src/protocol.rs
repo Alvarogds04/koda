@@ -149,6 +149,13 @@ pub fn project_name_ok(value: &str) -> bool {
         && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b' ' | b'-'))
 }
 
+/// A display character that could reorder or hide what the human reads (zero width, bidi controls, invisible
+/// separators, the BOM). ONE source for every notice text rule: the legacy wire (`notice_text_ok`) and the engine's
+/// AC-07d notices (`enginenotices`).
+pub fn format_char(c: char) -> bool {
+    matches!(c as u32, 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x2069 | 0xFEFF)
+}
+
 /// S4/T2: the text of an `attention` notice is ONE visible line of plain text — bounded, non-blank and free of control
 /// characters (C0/C1, tab, newline) and of the bidi/format characters that could reorder what the human reads. Markup is
 /// not a special case: the island writes every notice field with `textContent` only, so `<b>` is just text.
@@ -157,11 +164,17 @@ pub fn notice_text_ok(value: &str, max: usize) -> bool {
     count > 0
         && count <= max
         && !value.trim().is_empty()
-        && value.chars().all(|c| {
-            !c.is_control()
-                && !matches!(c as u32,
-                    0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x2069 | 0xFEFF)
-        })
+        && value.chars().all(|c| !c.is_control() && !format_char(c))
+}
+
+/// The island's wording for a `settled` notice, by producing agent: one source for the legacy lane
+/// (`NoticeStore::accept`) and the engine's own notices (`enginenotices`).
+pub fn settled_title(agent: Option<&str>) -> &'static str {
+    match agent {
+        Some("claude-code") => "Claude Code terminó",
+        Some("codex") => "Codex terminó",
+        _ => NOTICE_TITLE,
+    }
 }
 
 /// The handshake a connection proved: afterwards every frame must match this
@@ -675,11 +688,7 @@ impl NoticeStore {
                 project: Some(event.project.clone()),
                 at: event.at,
                 expires_at: event.at.saturating_add(EXPIRY_MS as i64),
-                title: Cow::Borrowed(match event.agent.as_deref() {
-                    Some("claude-code") => "Claude Code terminó",
-                    Some("codex") => "Codex terminó",
-                    _ => NOTICE_TITLE,
-                }),
+                title: Cow::Borrowed(settled_title(event.agent.as_deref())),
                 detail: Cow::Borrowed(NOTICE_DETAIL),
                 emotion: NOTICE_EMOTION,
                 // GD032: a wire settled completion is informational; existing
