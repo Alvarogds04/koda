@@ -16,6 +16,8 @@ const API_ID: &str = "20405128";
 const HASH: &str = "8f3c1d9ae2b74c05d61fa8b3c0e7d294";
 const SESSION: &str = "AQAAAAAabcdef0123456789+/base64sessionstring==";
 const ROTATED: &str = "AQAAAAArotated0123456789+/base64sessionstring==";
+/// A session another writer stores while our restore is in flight (a re-authorisation, the person's).
+const REPLACEMENT: &str = "AQAAAAAreplacement0123456789+/base64sessionstring==";
 /// Derived OUTSIDE this crate (`sha256sum`) from `abito.telegram.stored/v1\0 20405128 \0 <HASH> \0 <SESSION>`, first 16
 /// bytes. The known-answer test in `tests/agentclient_frames.rs` pins the same vector.
 const OUR_FP: &str = "6b19abc974aedf269c0d3c57ec1bce89";
@@ -35,6 +37,9 @@ struct FakeKeychain {
     fail_read: bool,
     fail_write: bool,
     written: RefCell<Vec<String>>,
+    /// A writer racing us: on this 1-based read of `telegram-session` the entry BECOMES this value.
+    replace_session_on_read: Option<(usize, &'static str)>,
+    session_reads: RefCell<usize>,
 }
 
 impl FakeKeychain {
@@ -45,7 +50,7 @@ impl FakeKeychain {
             entries.insert(secrets::TELEGRAM_API_HASH, hash.to_owned());
             entries.insert(secrets::TELEGRAM_SESSION, session.to_owned());
         }
-        FakeKeychain { entries: RefCell::new(entries), fail_delete: None, fail_read: false, fail_write: false, written: RefCell::new(Vec::new()) }
+        FakeKeychain { entries: RefCell::new(entries), fail_delete: None, fail_read: false, fail_write: false, written: RefCell::new(Vec::new()), replace_session_on_read: None, session_reads: RefCell::new(0) }
     }
     fn complete() -> FakeKeychain {
         FakeKeychain::new(Some((API_ID, HASH, SESSION)))
@@ -55,6 +60,10 @@ impl FakeKeychain {
     }
     fn entries(&self) -> usize {
         self.entries.borrow().len()
+    }
+    fn replacing_session_on_read(mut self, at: usize, replacement: &'static str) -> FakeKeychain {
+        self.replace_session_on_read = Some((at, replacement));
+        self
     }
     fn failing_delete(mut self, key: &'static str) -> FakeKeychain {
         self.fail_delete = Some(key);
@@ -71,6 +80,14 @@ impl SecretStore for FakeKeychain {
     fn read(&self, key: &str) -> Result<Option<String>, StoreError> {
         if self.fail_read {
             return Err(StoreError::Unavailable);
+        }
+        if key == secrets::TELEGRAM_SESSION {
+            let mut reads = self.session_reads.borrow_mut();
+            *reads += 1;
+            if self.replace_session_on_read.is_some_and(|(at, _)| *reads == at) {
+                let (_, replacement) = self.replace_session_on_read.expect("checked just above");
+                self.entries.borrow_mut().insert(secrets::TELEGRAM_SESSION, replacement.to_owned());
+            }
         }
         Ok(self.entries.borrow().get(key).cloned())
     }
@@ -385,6 +402,33 @@ fn a_rotated_session_is_stored_first_and_compared_by_its_own_fingerprint() {
     );
     assert_eq!(keychain.entries(), 0, "and then the whole triple was retired");
     assert!(journal_state(&journal).migrated);
+}
+
+#[test]
+fn a_replacement_that_appears_during_the_restore_is_never_overwritten() {
+    // A writer re-authorises the session while our restore is in flight, so by the time the engine answers with a rotated
+    // session the entry is not the one we sent. The rotated write is compare-before-write: nothing is written, nothing is
+    // journalled, nothing is deleted, no marker, `failed`, and the replacement is untouched.
+    let keychain = FakeKeychain::complete().replacing_session_on_read(2, REPLACEMENT);
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[json!({ "type": "telegram_session", "session": ROTATED })])]);
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::Failed));
+    assert_eq!((keychain.written.borrow().len(), keychain.entries()), (0, 3), "the replacement is the person's");
+    assert_eq!(keychain.read(secrets::TELEGRAM_SESSION).unwrap().as_deref(), Some(REPLACEMENT));
+    assert_eq!((journal.saves, journal.state.is_some()), (0, false), "no journal, so no proof and no deletion ever");
+    assert_eq!(engine.asks.len(), 2, "nothing is asked after the failed store");
+}
+
+#[test]
+fn a_replacement_that_appears_between_the_check_and_a_delete_stops_the_loop() {
+    // The all-or-nothing pre-check passed, then the session is replaced right before its own delete. The loop stops: the
+    // two entries already deleted stay deleted, the replacement is kept, no marker, `failed`.
+    let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
+    let keychain = FakeKeychain::complete().replacing_session_on_read(3, REPLACEMENT);
+    let mut journal = FakeJournal::with(journalled);
+    assert_eq!(run(&keychain, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut journal), Outcome::Surface(Code::Failed));
+    assert_eq!((keychain.entries(), journal_state(&journal).migrated), (1, false), "the replacement is kept, no marker");
+    assert_eq!(keychain.read(secrets::TELEGRAM_SESSION).unwrap().as_deref(), Some(REPLACEMENT));
 }
 
 #[test]
@@ -917,6 +961,16 @@ fn an_unconfirmed_first_journal_is_removed_and_a_previous_state_stays() {
     assert_eq!(file.save(&MigrationState { retry_budget: 1, ..previous.clone() }), Err(StateError));
     assert_eq!(FileState::new(&dir).load().map(|state| state.is_some_and(|state| state.retry_budget == 1)), Ok(true), "kept, not unlinked");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_marked_island_answers_nothing_before_reading_the_keychain() {
+    // R3-002: the marker is honoured BEFORE the keychain, so a marked island whose keychain cannot be read is done.
+    let keychain = FakeKeychain { fail_read: true, ..FakeKeychain::complete() };
+    let mut journal = FakeJournal::with(MigrationState { migrated: true, ..MigrationState::default() });
+    let mut engine = FakeEngine::scripted(Vec::new());
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Nothing);
+    assert!(engine.asks.is_empty(), "nothing is asked");
 }
 
 #[test]

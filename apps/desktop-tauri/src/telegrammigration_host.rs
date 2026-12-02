@@ -43,6 +43,9 @@
 //!    can touch a port. It is injected so the test can prove it.
 //! 6. **No credential in any `Debug`.** The session only travels inside [`secrets::SecretStore`] calls and the restore
 //!    line; nothing in [`Outcome`], [`MigrationState`] or this module's log-less path prints it.
+//! 7. **The keychain is only touched while it is still ours.** The rotated session is written COMPARE-BEFORE-WRITE against
+//!    the triple WE sent, and every retirement re-reads its entry immediately before deleting it (the snapshot is a first
+//!    gate, never the last word): a replacement that lands meanwhile is kept, and the run fails with nothing deleted.
 //!
 //! ## The state file
 //!
@@ -468,6 +471,11 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
     if let Some(code) = state.refused {
         return Outcome::Refused(code);
     }
+    // A marker already written means there is nothing left to do: answer BEFORE touching the keychain, so a marked
+    // island whose keychain cannot be read is `Nothing`, never `unavailable`.
+    if state.migrated {
+        return Outcome::Nothing;
+    }
     let keychain = match keychain_state(ports.keychain) {
         Ok(keychain) => keychain,
         // No keychain, no migration: the credential stays wherever it is and nothing is invented for it.
@@ -528,7 +536,11 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                     events.extend(send_restore(ports, &mut gate, triple));
                 }
                 Action::StoreRotatedSession(session) => {
-                    let ok = ports.keychain.write(secrets::TELEGRAM_SESSION, session.reveal()).is_ok();
+                    // COMPARE BEFORE WRITE: another writer may have re-authorised the session while our restore was in
+                    // flight. Store the rotated session only while the entries are still the triple WE SENT; otherwise
+                    // the replacement is the person's: no write, no journal, no deletion, no marker, `failed`.
+                    let ours = matches!(keychain_entries(ports.keychain), Ok(current) if still_ours(&current, sent.as_ref()));
+                    let ok = ours && ports.keychain.write(secrets::TELEGRAM_SESSION, session.reveal()).is_ok();
                     if ok {
                         // The journal must describe what the ENGINE will hold: the rotated session, not the old one.
                         if let Some(triple) = &sent {
@@ -620,11 +632,32 @@ fn delete_journalled(store: &dyn SecretStore, ours: Option<&[String; 3]>) -> Del
     }
     let mut results = [true; 3];
     for (index, key) in KEYCHAIN_ENTRIES.iter().enumerate() {
-        if current[index].is_some() {
-            results[index] = store.delete(key).is_ok();
+        if current[index].is_none() {
+            continue;
         }
+        // SECOND GATE, immediately before THIS delete: the snapshot above can be stale by now.
+        let verified = store.read(key).ok().flatten().is_some_and(|value| entry_digest(["apiId", "apiHash", "session"][index], &value) == ours[index]);
+        if !verified {
+            for slot in results.iter_mut().skip(index) {
+                *slot = false;
+            }
+            return DeleteReport { api_id: results[0], api_hash: results[1], session: results[2] };
+        }
+        results[index] = store.delete(key).is_ok();
     }
     DeleteReport { api_id: results[0], api_hash: results[1], session: results[2] }
+}
+
+/// The three Telegram entries as they are NOW, in [`KEYCHAIN_ENTRIES`] order.
+fn keychain_entries(store: &dyn SecretStore) -> Result<[Option<String>; 3], StoreError> {
+    Ok([store.read(KEYCHAIN_ENTRIES[0])?, store.read(KEYCHAIN_ENTRIES[1])?, store.read(KEYCHAIN_ENTRIES[2])?])
+}
+
+/// Whether every entry is still the triple WE sent to the engine (the comparison the rotated write is gated on).
+fn still_ours(current: &[Option<String>; 3], sent: Option<&Triple>) -> bool {
+    let Some(sent) = sent else { return false };
+    let ours = [entry_digest("apiId", &sent.api_id().to_string()), entry_digest("apiHash", sent.api_hash().reveal()), entry_digest("session", sent.session().reveal())];
+    current.iter().zip(["apiId", "apiHash", "session"]).zip(ours).all(|((value, name), digest)| value.as_deref().is_some_and(|value| entry_digest(name, value) == digest))
 }
 
 /// The one presence question of a run: one request, one burst, one answer. Frames of the burst that are not the answer

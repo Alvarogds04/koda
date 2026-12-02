@@ -403,7 +403,7 @@ impl RestoreAnswerGate {
     /// therefore proves only «the engine answered something connected», NEVER that the session the engine stores is
     /// OURS: it opens a journal write and a fresh presence question and nothing else (the migration never deletes
     /// without `StatusAnswer::Present { proved }`, and that proof is the host's comparison of R28's `stored.fp` with the
-    /// keychain triple). Within ONE burst it can do better
+    /// fingerprint it JOURNALLED, never with the keychain). Within ONE burst it can do better
     /// without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
     /// `connected` status, which the engine also broadcasts.
     pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {

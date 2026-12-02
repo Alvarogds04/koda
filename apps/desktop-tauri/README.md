@@ -2056,6 +2056,12 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
    the same values, in the SAME save. Before deleting, the journal is RE-CONFIRMED durable (its file `fsync` plus the
    island directory `fsync`, on every run including one that loaded the journal) and ALL present entries must match a
    digest: one that differs keeps every entry untouched and surfaces `failed` (a person clears it, DEUDA-0.3).
+   The rotated session Telegram answers with is written COMPARE-BEFORE-WRITE: only while the three entries are still the
+   triple we sent, so a re-authorisation that lands during the restore is never overwritten (the run fails and journals
+   nothing). The honest residual: the OS keychain has no compare-and-delete, so a replacement written between a per-entry
+   read and its delete cannot be excluded — Koda is the only writer of these entries, and the login path stops writing
+   them in S2b-2b (item 5 below). This executor and `FileState` are UNIX-ONLY for now: the directory `fsync` opens a
+   directory, Windows cannot, and the Windows durability story is M6d — do not wire this there until then.
    **Who owns the retry counter: the HOST, not the machine.** `Context::retry_budget` is the number of attempts the
    run still has, and the host stores `Migration::retries_left()` after every attempt that answered `RetryLater`
    (success, a refusal, an `unknown` presence: all spend the same counter). A refusal or an unreachable engine makes
