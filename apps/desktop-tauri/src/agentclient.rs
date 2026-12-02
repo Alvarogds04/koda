@@ -228,6 +228,12 @@ pub fn parse_secret_status(frame: &Value, expected: &SecretId) -> Option<SecretS
 /// - everything else — no frame at all (a timeout), any other closed error (`rate_limited`, `unavailable`,
 ///   `store_not_private`, `failed`), an unknown code, a malformed frame, or a reply about ANOTHER secret — is
 ///   `Unknown`. A lost or unreadable answer is never `Absent`: `Absent` is a claim about the engine's store.
+///
+/// `proved` is ALWAYS `false` from here, and deliberately so: the frame layer can map PRESENCE, but the ownership proof
+/// is not in the frame's shape — it is the host's comparison of R28's `stored.fp` with the fingerprint it journalled
+/// when it acknowledged the restore ([`crate::telegrammigration_host::presence_proved`], called only on the FRESH
+/// answer). A host that feeds `Event::SecretStatus` without that step can never delete anything: the migration answers
+/// `Nothing` (copy-only), which is the safe default when the engine proves nothing.
 pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate::telegrammigration::StatusAnswer {
     use crate::telegrammigration::StatusAnswer;
     let Some(frame) = reply else {

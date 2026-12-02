@@ -587,10 +587,10 @@ impl Migration {
                 // exists», never «it is ours» (R1-001: another client's `connected` can be taken as our answer).
                 // Copy-only unless THIS answer carries the engine's proof that the stored session is ours: nothing is
                 // deleted, no marker is written, and a later run converges once an answer proves ownership.
+                // (d'') ownership established and proved: the keychain copy is redundant.
                 if !proved {
                     return vec![Action::Nothing];
                 }
-                // (d'') ownership established and proved: the keychain copy is redundant.
                 self.phase = Phase::AwaitingDelete;
                 vec![Action::DeleteKeychainEntries]
             }

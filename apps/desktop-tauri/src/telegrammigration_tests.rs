@@ -2,6 +2,12 @@
 //!
 //! Everything here is a fake: no keychain, no socket, no clock, no engine. The fixtures are made-up credentials that
 //! exist only in this file, so a failure can never print (or point at) a real account.
+//!
+//! These are MACHINE-level tests: `StatusAnswer::Present { proved }` is an INPUT, and «proved» is the HOST's
+//! construction (R28 `stored.fp` == the journalled `restoreFingerprint`, see `telegrammigration_host::presence_proved`).
+//! Injecting `proved:true` here proves a transition, not that the host can reach it: the end-to-end rows (a partial or
+//! EMPTY keychain converging after a halfway delete or a crash) are proved with the real construction in
+//! `telagrammigration_host_tests` — named `..._converges_on_the_next_run...`.
 use crate::agentclient::SecretValue;
 use crate::telegrammigration::{
     Action, Code, Context, DeleteReport, EngineState, Event, KeychainState, Migration, RestoreOutcome, StatusAnswer,
@@ -172,6 +178,9 @@ fn a_presence_with_the_ownership_journal_deletes_and_marks() {
 
 #[test]
 fn a_present_with_the_journal_but_no_engine_proof_only_copies() {
+    // MACHINE-level: `proved:false` is the host's answer when the fresh reply carries no `stored.fp` that matches the
+    // journalled fingerprint (today's engine: R28 not shipped). The host proves this end to end in
+    // `telegrammigration_host_tests::without_a_stored_fingerprint_the_run_only_copies`.
     // R1-001: a fresh `present:true` proves «a session exists in the engine», never «it is ours» — another client's
     // `connected` broadcast can be taken as our restore answer, so even the journal may describe a session we never put
     // there. Without the engine's OWN fingerprint in the answer (Jesscore R28, not shipped yet) the run only COPIES:
@@ -196,7 +205,10 @@ fn a_present_with_the_journal_but_no_engine_proof_only_copies() {
 }
 
 #[test]
-fn a_halfway_delete_converges_through_a_partial_keychain() {
+fn a_partial_keychain_with_a_journal_and_a_proved_answer_reaches_the_marker_machine_level() {
+    // MACHINE-level transition. The real convergence (a PARTIAL keychain, `proved` built from the JOURNALLED
+    // fingerprint, no re-restore) is proved end to end by
+    // `telegrammigration_host_tests::a_halfway_delete_converges_on_the_next_run_with_the_journalled_fingerprint`.
     // First run: ownership was established (the restore was journalled), presence proved, one of the three deletions
     // refused, so no marker was written.
     let mut first = at_delete();
@@ -217,6 +229,8 @@ fn a_keychain_with_nothing_to_migrate_deletes_nothing_and_claims_nothing() {
     assert_eq!(actions, vec![Action::AskSecretStatus], "one read-only question, nothing sent");
     assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::Surface(Code::SessionConflict)]);
     // With the journal, the same run converges: deleting an absent entry is a no-op and the marker closes the move.
+    // MACHINE-level: with an EMPTY keychain `proved` can only come from the journalled fingerprint, and the host proves
+    // that end to end in `telegrammigration_host_tests::a_crash_between_the_deletions_and_the_marker_converges_on_the_next_run`.
     let (mut owned, actions) = start(&journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
     assert_eq!(owned.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
@@ -227,7 +241,9 @@ fn a_keychain_with_nothing_to_migrate_deletes_nothing_and_claims_nothing() {
 }
 
 #[test]
-fn a_crash_between_the_deletions_and_the_marker_converges() {
+fn a_marker_retry_on_a_proved_answer_reaches_the_marker_machine_level() {
+    // MACHINE-level transition; the end-to-end crash row is
+    // `telegrammigration_host_tests::a_crash_between_the_deletions_and_the_marker_converges_on_the_next_run`.
     // First run: the keychain is retired, and the marker never got written (the journal did, by then).
     let mut first = at_delete();
     assert_eq!(first.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
@@ -790,7 +806,9 @@ fn brute_force_check(ctx: &Context, m: &Migration, actions: &[Action], path: &Pa
     assert!(surfaces <= 1, "two `Surface` actions in one decision: {actions:?}");
     // (a)/(m) a deletion needs all three facts: a fresh `present:true` answering the open question, the ownership
     // journal, and the ENGINE's proof of ownership travelling in that very answer (R1-001: a fresh presence proves «a
-    // session exists», never «it is ours»).
+    // session exists», never «it is ours»). `proved` is the HOST's construction (journalled `restoreFingerprint` ==
+    // `stored.fp`), so this walk covers the machine's transitions; the host's ability to reach them is proved end to end
+    // in `telegrammigration_host_tests`.
     assert!(!deletes || path.answer == Some(present()), "a deletion without a freshly proved `present` answer: {actions:?}");
     assert!(!deletes || owned, "a deletion without a durable ownership journal: {actions:?}");
     // (m) the proof is part of the answer, so there is no plan-time flag a caller could set on its own: the walk above
