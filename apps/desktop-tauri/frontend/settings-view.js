@@ -107,24 +107,23 @@
   const PI_SECTIONS = Object.freeze({ 'accounts:agentes': 'connections-agents', 'accounts:motor': 'daemon-restart', 'accounts:proveedores': 'provider-list' });
   const connected = state => !!state && state.connection === 'connected';
 
-  // ---- #390 GD027: the manual restart of the island agent daemon (Ajustes → Conexiones) --------
-  // Closed shape and OUR words only: the engine never writes this panel (and #305's
-  // `portal_rejected` wording belongs to that worker — nothing here ever renders it).
-  // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is one card row —
-  // «Motor local» with the «Último estado conocido» sub (the honest read: the chip shows the last
-  // known state) — and the design's own «Reiniciar» button word.
+  // ---- Ajustes → Conexiones: the Motor row (closed shape, OUR words only) --------------------
+  // The engine never writes this panel (and #305's `portal_rejected` wording belongs to that worker — nothing here ever
+  // renders it). K3-09 M6a (human/coordinator decision): Koda no longer starts, stops or restarts the engine — it is a
+  // service of its own. The row keeps the honest last-known state and the ONE action that exists, «Reintentar». The
+  // `restart` command the vendored hub still sends now only DROPS the stale client and RECONNECTS, so its answer can say
+  // «conectado» or «no está» and never a restart that did not happen.
   const DAEMON_RESTART = Object.freeze({
     title: 'Motor',
     rowTitle: 'Motor local',
     rowSub: 'Último estado conocido',
     label: 'Reiniciar',
     busyLabel: 'Reiniciando…',
-    ok: 'Motor reiniciado.',
-    refused: 'Hay un motor ajeno en uso; no lo puedo reiniciar desde acá.',
-    late: 'El motor no respondió a tiempo; volvé a probar en un momento.',
-    failed: 'No se pudo reiniciar el motor.',
+    ok: 'Motor conectado.',
+    late: 'El motor no está; probá «Reintentar» cuando jesscore esté en marcha.',
+    failed: 'No se pudo hablar con el motor.',
   });
-  // `busy` is the page's own in-flight flag: the button disables ITSELF while a restart runs.
+  // `busy` is the page's own in-flight flag: the button disables ITSELF while the attempt runs.
   function daemonRestartView(busy) {
     return {
       title: DAEMON_RESTART.title,
@@ -134,14 +133,11 @@
         aria: 'Reiniciar el motor del agente' },
     };
   }
-  // Success only for the closed `outcome` of the restart: `restarted` is the ONLY success,
-  // `refused` names a foreign motor that we never touch (GD029), `timeout` is a timeout —
-  // never a success. A reply without the closed outcome falls back to the connection truth.
+  // K3-09 M6a: the answer is the ENGINE STATE (`{action, ready, connection}`) — there is no `outcome` any more, because
+  // there is no child of ours whose fate it could describe. `ready` is the connection truth, so success is only ever
+  // «está conectado».
   function daemonRestartOutcome(result, error) {
     if (!result || error) return { tone: 'red', icon: 'triangle', say: DAEMON_RESTART.failed };
-    if (result.outcome === 'restarted') return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
-    if (result.outcome === 'refused') return { tone: 'sun', icon: 'info', say: DAEMON_RESTART.refused };
-    if (result.outcome === 'timeout') return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
     if (result.ready === true) return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
     return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
   }

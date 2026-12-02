@@ -1,12 +1,13 @@
-//! App-owned island host. No host restart loop; only the daemon supervises Pi.
-//! Linux has kernel parent-death protection (PR_SET_PDEATHSIG); Windows has a
-//! Job Object with KILL_ON_JOB_CLOSE (`daemonhost_win.rs`). Other platforms fail
-//! closed until an equivalent, independently verified lifetime mechanism exists.
+//! Island runtime lookups for the ONE child process Koda still runs: the engine's `agents-direct.cjs` job, contained on
+//! Windows by a kill-on-close Job Object (`daemonhost_win.rs`), plus the Node/Pi lookup that finds it.
+//!
+//! K3-09 M6a (human/coordinator decision): Koda no longer starts a daemon of its own. There is no `Host`, no host slot,
+//! no spawn and no lifetime sentinel any more; the engine (jesscore) is a service, and without it the app says
+//! «Sin motor» and offers «Reintentar» — never a fallback daemon. The vendored `desktop-daemon/**` tree stays installed
+//! and idle (rollback = revert): Koda just does not start it.
 #[cfg(windows)]
 #[path = "daemonhost_win.rs"]
 mod win;
-#[cfg(windows)]
-pub use win::Host;
 #[cfg(windows)]
 pub(crate) use win::spawn_in_job;
 // Windows runtime lookups (T2/S4): re-exported for the integration tests.
@@ -14,16 +15,10 @@ pub(crate) use win::spawn_in_job;
 pub use win::{discover_node, discover_pi};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-
-/// Bounded cadence of the runtime reap poll (#390): short enough that a dead
-/// daemon is never a zombie for long, long enough to cost nothing.
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-const REAP_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// `BundledRuntimeInvalid` (K2-02 S2): Koda's own runtime folder exists beside the executable but fails validation
-/// (broken install): startup fails closed instead of silently using a system Node or Pi.
+/// The closed code of a host that could NOT be started. K3-09 M6a: nothing spawns the vendored daemon any more, so nothing
+/// in the app produces these codes and no view paints one. The type stays because `AgentConn::startup_failed` and
+/// `ClientState::note_startup_failure` (`agentconn*`, `agentclient`) still name it.
 pub enum StartupFailure { NodeMissing, PiMissing, BundledRuntimeInvalid, HostMissing, SpawnFailed, Unsupported }
 impl StartupFailure {
     pub fn code(self) -> &'static str {
@@ -33,124 +28,6 @@ impl StartupFailure {
             Self::HostMissing => "host_missing", Self::SpawnFailed => "host_spawn_failed",
             Self::Unsupported => "host_platform_unsupported",
         }
-    }
-}
-
-#[derive(Default)]
-pub struct HostSlot {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    child: Arc<Mutex<Option<Host>>>,
-    failure: Mutex<Option<StartupFailure>>,
-    /// #390: the exit status of a host child that died ON ITS OWN while the app lived.
-    exited: Arc<Mutex<Option<std::process::ExitStatus>>>,
-}
-/// AC-08/K-G: Koda must not start its OWN daemon on an island root where an engine (jesscore) already runs: that
-/// daemon would validate the engine's config (`invalid config: link`) and exit. Pure decision: `Some(pid)` of a live
-/// session means skip, cleanly and with one clear line; it is not a failure (the chat and settings connections read
-/// the engine's `session.json` themselves).
-pub fn skip_own_daemon(engine_pid: Option<u32>) -> Option<String> {
-    engine_pid.map(|pid| format!("island host: an engine already runs on this island directory (pid {pid}); Koda uses it and does not start its own daemon"))
-}
-
-impl HostSlot {
-    pub fn start(&self) {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        {
-            let root = crate::agentconn::island_root_now();
-            if let Some(line) = skip_own_daemon(root.and_then(|r| crate::agentconn::engine_session_pid(&r))) {
-                eprintln!("{line}");
-                return;
-            }
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        self.start_with(start);
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        self.start_with(|| Err(StartupFailure::Unsupported));
-    }
-    /// `start`, with the launch supplied so a test can drive both outcomes. HU-046: a SUCCESSFUL start forgets the failure of an
-    /// earlier one (Pi installed after «Falta Pi»): `agent_action` answers `startup_failed` for as long as `failure()` is set.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub fn start_with(&self, launch: impl FnOnce() -> Result<Host, StartupFailure>) {
-        match launch() {
-            Ok(child) => { *self.failure.lock().expect("host failure lock") = None; self.adopt(child) }
-            Err(reason) => self.note_failure(reason),
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    pub fn start_with(&self, launch: impl FnOnce() -> Result<(), StartupFailure>) {
-        match launch() {
-            Ok(()) => { *self.failure.lock().expect("host failure lock") = None; }
-            Err(reason) => self.note_failure(reason),
-        }
-    }
-    fn note_failure(&self, reason: StartupFailure) {
-        for line in failure_lines(reason, crate::nodefinder::Os::current()) { eprintln!("{line}") }
-        crate::failure::report("daemon", "daemon-start", crate::failure::Reason::DaemonStartFailed, None);
-        *self.failure.lock().expect("host failure lock") = Some(reason);
-    }
-    pub fn failure(&self) -> Option<StartupFailure> { *self.failure.lock().expect("host failure lock") }
-    /// Exit status of a host child that died by itself (early exit, crash, external kill);
-    /// `None` while it lives or after a normal `stop()`.
-    pub fn exit_status(&self) -> Option<std::process::ExitStatus> { *self.exited.lock().expect("host exit lock") }
-    /// The pid of the CURRENT app-owned child, or `None` when the spawn failed or the
-    /// runtime reap already took a child that died. Read only for the restart verdict
-    /// (#390 fix); it is never exposed to the page.
-    pub fn pid(&self) -> Option<u32> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let pid = self.child.lock().expect("host child lock").as_ref().map(Host::pid);
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let pid = None;
-        pid
-    }
-    /// Take ownership of a spawned host and reap it at runtime if it exits by itself:
-    /// a bounded `try_wait` poll (no unbounded `wait`), so a dead daemon is never left
-    /// as a zombie and its early exit becomes visible via [`exit_status`].
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    pub fn adopt(&self, host: Host) {
-        *self.child.lock().expect("host child lock") = Some(host);
-        let (child, exited) = (Arc::clone(&self.child), Arc::clone(&self.exited));
-        std::thread::spawn(move || loop {
-            std::thread::sleep(REAP_POLL);
-            let Ok(mut slot) = child.lock() else { return };
-            let Some(host) = slot.as_mut() else { return }; // stopped: nothing left to watch
-            if let Ok(Some(status)) = host.try_wait() {
-                eprintln!("island host: daemon exited by itself ({status}); reaped");
-                crate::failure::report("daemon", "daemon-exited", crate::failure::Reason::DaemonExited, status.code().map(i64::from));
-                if let Ok(mut out) = exited.lock() { *out = Some(status); }
-                *slot = None; // Drop sees the child already reaped: no signal to a reused pid
-                return;
-            }
-        });
-    }
-    pub fn stop(&self) {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        drop(self.child.lock().expect("host child lock").take());
-    }
-}
-
-/// K2-02 D1 (human decision «2a»): what a person reads when Koda's own runtime folder is present but broken.
-/// Koda never falls back to a system Node or Pi in that case: reinstalling Koda is the fix.
-pub const BUNDLED_RUNTIME_INVALID_SENTENCE: &str = "La instalación de Koda está dañada: volvé a instalar Koda.";
-
-/// The exact stderr lines for a startup failure: the code line, then its sentence when it has one. The same on
-/// Linux, macOS and Windows (K2-02 D1 parity); `_os` keeps the per-OS seam explicit for the tests.
-pub fn failure_lines(reason: StartupFailure, _os: crate::nodefinder::Os) -> Vec<String> {
-    let mut lines = vec![format!("island host: no_daemon ({})", reason.code())];
-    if let Some(sentence) = failure_sentence(reason) { lines.push(sentence.to_owned()) }
-    lines
-}
-
-/// The sentence printed for a startup failure, if it has one.
-pub fn failure_sentence(reason: StartupFailure) -> Option<&'static str> {
-    match reason {
-        // K2-05 (T2): the daemon's engine is the bundled Gentle Shell, so with the bundled runtime this is a
-        // DEV-BUILD-ONLY path (a release install always has the runtime folder beside the executable). Without
-        // it the installation is incomplete: Koda's own engine is missing, and Koda never asks for npm installs
-        // (K2-02 removed «Instalar Pi») — reinstalling Koda is the fix.
-        StartupFailure::NodeMissing => Some("Falta Node.js: instalalo desde nodejs.org."),
-        StartupFailure::PiMissing => Some("La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda."),
-        StartupFailure::BundledRuntimeInvalid => Some(BUNDLED_RUNTIME_INVALID_SENTENCE),
-        _ => None,
     }
 }
 
@@ -243,152 +120,10 @@ fn executable(path: &Path) -> bool {
     #[cfg(not(unix))]
     { meta.is_file() }
 }
-
-/// Use the same absolute-only PATH search for Pi/SDK subprocesses as discovery.
-/// Keeping a relative entry here would undo discover()'s no-CWD-execution rule.
-pub fn runtime_path(path: Option<&OsStr>, node: &Path, pi: &Path) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
-    runtime_path_with(path, node, pi, None)
-}
-/// [`runtime_path`] with an optional directory forced to the FRONT: when the bundled runtime is in use, its folder
-/// shadows any same-named binary on the session PATH (K2-02 S2), so a child's bare `node`/`pi` resolves to Koda's own.
-pub fn runtime_path_with(path: Option<&OsStr>, node: &Path, pi: &Path, first: Option<&Path>) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
-    let mut dirs: Vec<PathBuf> = path.map(std::env::split_paths).into_iter().flatten()
-        .filter(|p| p.is_absolute()).collect();
-    if let Some(dir) = first.filter(|d| d.is_absolute()) { if !dirs.iter().any(|d| d == dir) { dirs.insert(0, dir.to_path_buf()); } }
-    for runtime in [node, pi] {
-        if let Some(dir) = runtime.parent() { if !dirs.iter().any(|d| d == dir) { dirs.push(dir.to_owned()); } }
-    }
-    std::env::join_paths(dirs)
-}
-
-/// Release layout: Tauri puts resources beside MacOS/, not beside the binary.
-/// Other platforms retain their adjacent desktop-daemon layout.
-pub fn installed_daemon_cli(exe: &Path) -> Option<PathBuf> {
-    let directory = exe.parent()?;
-    #[cfg(target_os = "macos")]
-    let directory = directory.parent()?.join("Resources");
-    Some(directory.join("desktop-daemon/src/cli.cjs"))
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
-/// The `pi` the daemon child needs on its PATH (K2-05 T2). The daemon's engine is the bundled
-/// Gentle Shell, which the daemon resolves itself from the runtime next to the Node it runs on
-/// (apps/desktop-daemon/src/runtime.cjs bundledGentleShell) — read-only: the island never spawns
-/// it. So a VALID bundled runtime answers with its own `pi` and the island no longer refuses to
-/// start the daemon because `pi` is missing on PATH; only without a bundled runtime (dev builds,
-/// `cargo run`) is Pi still required, and there a missing Pi is an incomplete installation, not
-/// an npm request. A present-but-broken runtime stays [`StartupFailure::BundledRuntimeInvalid`].
-fn resolve_pi(
-    bundled: Option<&crate::nodefinder::Bundled>,
-    path: Option<&OsStr>, home: Option<&OsStr>, finder: &crate::nodefinder::Env, exe: Option<&Path>,
-) -> Result<PathBuf, StartupFailure> {
-    if let Some(crate::nodefinder::Bundled::Valid(rt)) = bundled { return Ok(rt.pi.clone()) }
-    discover_with_runtime("pi", path, home, finder, exe).map_err(|reason| match reason {
-        DiscoverError::BundledRuntimeInvalid => StartupFailure::BundledRuntimeInvalid,
-        DiscoverError::Missing(_) => StartupFailure::PiMissing,
-    })
-}
-
-fn start() -> Result<Host, StartupFailure> {
-    let path = std::env::var_os("PATH");
-    #[cfg(windows)]
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    #[cfg(not(windows))]
-    let home = std::env::var_os("HOME");
-    let exe = running_executable();
-    let bundled = exe.as_deref().map(|exe| crate::nodefinder::bundled_runtime(exe, crate::nodefinder::Os::current(), crate::nodefinder::current_runtime_target()));
-    let finder = crate::nodefinder::Env::from_process();
-    let failure = |missing: StartupFailure| move |reason: DiscoverError| match reason {
-        DiscoverError::BundledRuntimeInvalid => StartupFailure::BundledRuntimeInvalid,
-        DiscoverError::Missing(_) => missing,
-    };
-    let node = discover_with_runtime("node", path.as_deref(), home.as_deref(), &finder, exe.as_deref()).map_err(failure(StartupFailure::NodeMissing))?;
-    let pi = resolve_pi(bundled.as_ref(), path.as_deref(), home.as_deref(), &finder, exe.as_deref())?;
-    let exe = std::env::current_exe().map_err(|_| StartupFailure::HostMissing)?;
-    let mut cli = installed_daemon_cli(&exe).ok_or(StartupFailure::HostMissing)?;
-    #[cfg(debug_assertions)]
-    if !cli.is_file() { cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop-daemon/src/cli.cjs"); }
-    if !cli.is_file() { return Err(StartupFailure::HostMissing) }
-    // The bundled runtime folder leads the child PATH (K2-02 S2): a child's bare `node`/`pi` resolves to Koda's own.
-    // K2-05 (T2): the engine is not a PATH lookup — the daemon resolves the bundled Gentle Shell itself
-    // (runtime.cjs bundledGentleShell) from the runtime next to the Node we spawn it on.
-    let first = match &bundled { Some(crate::nodefinder::Bundled::Valid(rt)) => Some(rt.dir.as_path()), _ => None };
-    let child_path = runtime_path_with(path.as_deref(), &node, &pi, first).map_err(|_| StartupFailure::SpawnFailed)?;
-    let mut command = std::process::Command::new(node);
-    command.arg(cli).args(["run", "--app-owned"]).env("PATH", child_path);
-    // K2-06: the capture endpoint (loopback URL + per-launch bearer) for the daemon's private mcp.json; empty when it did not start.
-    for (name, value) in crate::windowcapture::host::daemon_env() { command.env(name, value); }
-    Host::spawn_command(command).map_err(|_| StartupFailure::SpawnFailed)
-}
-
-#[cfg(target_os = "macos")]
-#[path = "daemonhost_mac.rs"]
-mod mac;
-#[cfg(target_os = "macos")]
-pub use mac::{sentinel_main, Host, SENTINEL_FLAG};
-
-#[cfg(target_os = "linux")]
-pub struct Host { child: std::process::Child }
-#[cfg(target_os = "linux")]
-impl Host {
-    /// Private process group for owned cleanup, plus kernel death signal. No shell.
-    pub fn spawn_command(mut command: std::process::Command) -> std::io::Result<Self> {
-        use std::os::unix::process::CommandExt;
-        let parent = std::process::id() as libc::pid_t;
-        command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::inherit());
-        unsafe {
-            command.pre_exec(move || {
-                if libc::setpgid(0, 0) != 0 { return Err(std::io::Error::last_os_error()) }
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 { return Err(std::io::Error::last_os_error()) }
-                // Parent may have died between fork and prctl. Never escape that race.
-                if libc::getppid() != parent { return Err(std::io::Error::other("app exited before host spawn")) }
-                Ok(())
-            });
-        }
-        command.spawn().map(|child| Self { child })
-    }
-    pub fn pid(&self) -> u32 { self.child.id() }
-    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> { self.child.try_wait() }
-}
-#[cfg(target_os = "linux")]
-impl Drop for Host {
-    fn drop(&mut self) {
-        // Never signal a reused process/group id after the child was already reaped.
-        if self.child.try_wait().ok().flatten().is_some() { return }
-        drop(self.child.stdin.take()); // EOF lease allows graceful shutdown
-        let pid = self.child.id() as libc::pid_t;
-        unsafe { libc::kill(-pid, libc::SIGTERM); }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            if self.child.try_wait().ok().flatten().is_some() { return }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        unsafe { libc::kill(-pid, libc::SIGKILL); }
-        // A child can move out of its original group. Target our unreaped
-        // direct child as well; its PID cannot be reused while we still own it.
-        let _ = self.child.kill();
-        let reap_deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while std::time::Instant::now() < reap_deadline {
-            if self.child.try_wait().ok().flatten().is_some() { return }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        // Never block app exit in wait(). In an uninterruptible kernel wait,
-        // PDEATHSIG remains the final backstop when this app process exits.
-        eprintln!("island host: bounded reap expired; kernel parent-death protection remains active");
-    }
-}
-
+/// The engine's `session.json` is read by `agentconn` (the host never owns an island any more, so K-G's "skip our own
+/// daemon" decision died with the spawn); these pin the validator the survivor still uses.
 #[cfg(test)]
-mod engine_owns_island_tests {
-    use super::*;
-
-    #[test]
-    fn a_live_engine_session_skips_our_own_daemon_with_one_clear_line() {
-        let line = skip_own_daemon(Some(4242)).expect("an engine runs: skip");
-        assert!(line.contains("4242") && line.contains("already runs") && line.contains("does not start its own daemon"), "{line}");
-        assert!(skip_own_daemon(None).is_none(), "no engine: Koda starts its own daemon as before");
-    }
-
+mod island_session_tests {
     #[cfg(unix)]
     #[test]
     fn engine_session_pid_reads_a_live_private_session_and_ignores_stale_unsafe_or_missing_ones() {
@@ -462,56 +197,6 @@ mod engine_owns_island_tests {
         assert_eq!(write(session(None)), Some(me), "without a recorded start the alive-is-owner rule stays");
         let _ = std::fs::remove_dir_all(&root);
     }
-
-    /// K3-09 M5b (human decision, 26 Nov): Koda's island is the ENGINE's, so Koda's own daemon and the engine share
-    /// `<home>/.abito` by default. K-G has to hold THERE: a healthy engine `session.json` (a live pid, the engine's own
-    /// shape with `ppid`/`link`) stops Koda's own daemon, and a stale, unsafe or unreadable one never blocks it. The
-    /// legacy `~/.koda` is never derived nor created.
-    #[cfg(unix)]
-    #[test]
-    fn k_g_holds_on_the_default_island_and_the_legacy_dot_koda_is_never_derived() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = std::env::temp_dir().join(format!("abito-kg-default-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let home_s = home.to_str().expect("a utf-8 temp home");
-        // No override: the default island is the engine's `~/.abito`.
-        let root = crate::agentconn::island_root(None, None, Some(home_s)).expect("a default island under HOME");
-        assert_eq!(root, home.join(".abito"), "the default island is the engine's, not the legacy ~/.koda");
-        assert!(!home.join(".koda").exists(), "deriving the island never creates the legacy directory");
-        let runtime = root.join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        let file = runtime.join("session.json");
-        // The engine's own session shape (`engine/src/daemon.cjs`): extra keys Koda's parser tolerates.
-        // `procStart` carries THIS process's real start time (K3-09 M-INST6 finding 4): a live pid with a wrong
-        // one is a recycled pid, covered by its own test above.
-        let start = crate::handoff::proc_start(std::process::id()).expect("this platform reports our own start time");
-        let engine_session = |pid: u32| {
-            format!(
-                "{{\"protocol\":\"island-agent/1\",\"endpoint\":\"{}/p-abc123/s\",\"token\":\"{}\",\"pid\":{pid},\"procStart\":\"{start}\",\"startedAt\":1,\"ppid\":1,\"link\":null}}",
-                runtime.display(),
-                "x".repeat(43)
-            )
-        };
-        let write = |body: &str, mode: u32| {
-            std::fs::write(&file, body).unwrap();
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-            skip_own_daemon(crate::agentconn::engine_session_pid(&root))
-        };
-        // A healthy engine session (live pid, owner-only): Koda does NOT start its own daemon on the shared island.
-        let skipped = write(&engine_session(std::process::id()), 0o600).expect("a live engine owns ~/.abito");
-        assert!(skipped.contains("already runs") && skipped.contains("does not start its own daemon"), "{skipped}");
-        // A dead pid: stale file, not an owner — Koda may start its own daemon.
-        assert!(write(&engine_session(4_194_999), 0o600).is_none(), "a stale session never blocks Koda");
-        // Group/world readable: not trusted, never an owner.
-        assert!(write(&engine_session(std::process::id()), 0o644).is_none(), "an unsafe session never blocks Koda");
-        // Unreadable / malformed: never an owner.
-        assert!(write("not json", 0o600).is_none(), "an unreadable session never blocks Koda");
-        std::fs::remove_file(&file).unwrap();
-        assert!(skip_own_daemon(crate::agentconn::engine_session_pid(&root)).is_none(), "no session: Koda starts its own");
-        assert!(!home.join(".koda").exists(), "the whole guard ran without creating the legacy directory");
-        let _ = std::fs::remove_dir_all(&home);
-    }
 }
 
 /// HU-069 T3 / rule 12: the chat host must work when the app is started from Finder / Explorer / a desktop launcher,
@@ -555,9 +240,6 @@ mod gui_launch_tests {
         assert_eq!(std::fs::canonicalize(&found).unwrap(), std::fs::canonicalize(&node).unwrap());
         // K2-02 (S4): the old «Instalar Pi» npm-install half of this test is gone with piinstall/nodeinstall:
         // Koda ships its own Node and Pi; the app never runs npm.
-        // the daemon would be started with that absolute Node first on its PATH
-        let child_path = runtime_path(Some(empty_path.as_os_str()), &found, &found).unwrap();
-        assert_eq!(std::env::split_paths(&child_path).last().unwrap(), found.parent().unwrap());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
@@ -770,37 +452,8 @@ mod bundled_runtime_tests {
     }
 
     #[test]
-    fn the_daemon_child_path_puts_the_bundled_runtime_dir_first() {
-        // Absolute on THIS OS (RDD advisory 4): `/koda/runtime` has no drive letter, so on Windows it is NOT absolute and
-        // `runtime_path_with` rightly ignores it; the fixture must be a real absolute path of the platform under test.
-        let abs = |p: &str| if cfg!(windows) { PathBuf::from(format!("C:\\{}", p.replace('/', "\\"))) } else { PathBuf::from(format!("/{p}")) };
-        let session = abs("session/bin");
-        let runtime = abs("koda/runtime");
-        assert!(session.is_absolute() && runtime.is_absolute(), "fixtures are absolute on this OS");
-        let node = runtime.join("node");
-        let dirs = std::env::split_paths(
-            runtime_path_with(Some(session.as_os_str()), &node, &runtime.join("pi"), Some(&runtime)).unwrap().as_os_str(),
-        )
-        .collect::<Vec<_>>();
-        assert_eq!(dirs.first().unwrap(), &runtime, "the bundled runtime shadows every same-named binary");
-        assert!(dirs.contains(&session), "the session PATH dirs are kept behind it");
-        assert_eq!(dirs.iter().filter(|d| **d == runtime).count(), 1, "no duplicate runtime entry");
-        // Without a bundled runtime, the historical shape: runtime dirs appended at the end.
-        let appended = std::env::split_paths(runtime_path(Some(session.as_os_str()), &node, &runtime.join("pi")).unwrap().as_os_str())
-            .collect::<Vec<_>>();
-        assert_eq!(appended.last().unwrap(), &runtime);
-        assert_eq!(appended.first().unwrap(), &session);
-        // A relative "first" dir is never put on the child PATH (no working-directory execution, on any OS).
-        let relative = std::env::split_paths(
-            runtime_path_with(Some(session.as_os_str()), &node, &runtime.join("pi"), Some(Path::new("relative/runtime"))).unwrap().as_os_str(),
-        )
-        .collect::<Vec<_>>();
-        assert!(!relative.iter().any(|d| d == Path::new("relative/runtime")));
-    }
-
-    #[test]
-    fn with_the_bundled_runtime_the_daemon_starts_even_without_any_pi_on_the_path() {
-        // K2-05 (T2): the engine is the bundled Gentle Shell, resolved by the daemon itself —
+    fn the_bundled_runtime_answers_pi_even_without_any_pi_on_the_path() {
+        // K2-05 (T2): the engine is the bundled Gentle Shell, resolved from the runtime next to the Node it runs on —
         // a valid runtime answers `pi` even when NOTHING named pi exists on the session PATH.
         let (_root, exe, rival) = bundled_with_rival("no-pi-path");
         let rival_pi = rival.join("pi");
@@ -815,150 +468,72 @@ mod bundled_runtime_tests {
     }
 
     #[test]
-    fn without_a_bundled_runtime_a_missing_pi_is_an_incomplete_install_not_an_npm_request() {
-        // K2-05 (T2): K2-02 removed «Instalar Pi». With no runtime folder beside the exe (dev
-        // build) and no pi anywhere, the failure says Koda's own engine is missing and the
-        // installation is incomplete — never an npm install advice.
-        let root = Rt::new("no-runtime-no-pi");
-        let exe = root.exe("app/bin");
-        root.dir("app/bin");
-        let empty = root.dir("empty");
-        let path = std::env::join_paths([&empty]).unwrap();
-        match discover_with_runtime("pi", Some(path.as_os_str()), None, &env_without_home(), Some(&exe)) {
-            Err(DiscoverError::Missing(message)) => {
-                assert!(!message.contains("npm install"), "no npm advice: {message}");
-            }
-            // The runner may legitimately carry a canonical pi (/usr/bin, Homebrew): the
-            // historical fallback answer stands, the sentence below is what changed.
-            Ok(found) => {
-                let canonical = [
-                    Path::new("/usr/local/bin/pi"), Path::new("/usr/bin/pi"), Path::new("/opt/homebrew/bin/pi"),
-                ];
-                assert!(canonical.contains(&found.as_path()), "only the canonical fallback may answer, got {found:?}");
-            }
-            Err(other) => panic!("previous behaviour: missing stays missing, got {other:?}"),
-        }
-        let sentence = failure_sentence(StartupFailure::PiMissing).unwrap();
-        assert!(sentence.contains("La instalación de Koda está incompleta"), "{sentence}");
-        assert!(sentence.contains("falta el motor propio de Koda"), "{sentence}");
-        assert!(!sentence.contains("npm"), "no npm install advice: {sentence}");
-    }
-
-    #[test]
-    fn resolve_pi_takes_the_bundled_pi_without_reading_the_path_and_requires_pi_without_a_runtime() {
-        let finder = env_without_home();
-        // With a VALID runtime, the answer comes from the runtime itself, whatever the PATH holds.
-        let (_root, exe, rival) = bundled_with_rival("resolve-bundled");
-        let path = std::env::join_paths([&rival]).unwrap();
-        let rt = match crate::nodefinder::bundled_runtime(&exe, crate::nodefinder::Os::current(), crate::nodefinder::current_runtime_target()) {
-            crate::nodefinder::Bundled::Valid(rt) => rt,
-            _ => panic!("the runtime we just wrote must validate"),
-        };
-        assert_eq!(
-            resolve_pi(Some(&crate::nodefinder::Bundled::Valid(rt.clone())), Some(path.as_os_str()), None, &finder, Some(&exe)),
-            Ok(rt.pi)
-        );
-        // Without any runtime folder, a dev build still finds Pi the way each OS installs it.
-        let root = Rt::new("resolve-path");
-        let exe = root.exe("app/bin");
-        let bin = root.dir("bin");
-        // Unix: `pi` on the session PATH answers.
-        #[cfg(unix)]
-        let expected = {
-            let file = bin.join("pi");
-            fs::write(&file, b"#!/bin/sh\n").unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-            file
-        };
-        // Windows has no bare `pi` lookup (daemonhost_win.rs discover_pi): Pi is the npm package's
-        // validated CLI JS under the prefix of the `node.exe` found on the session PATH.
-        #[cfg(windows)]
-        let expected = {
-            fs::write(bin.join("node.exe"), b"").unwrap();
-            let package = bin.join("node_modules").join("@earendil-works").join("pi-coding-agent");
-            fs::create_dir_all(package.join("dist")).unwrap();
-            fs::write(package.join("package.json"), r#"{"bin":{"pi":"dist/pi.js"}}"#).unwrap();
-            fs::write(package.join("dist").join("pi.js"), b"").unwrap();
-            package.join("dist").join("pi.js")
-        };
-        let path = std::env::join_paths([&bin]).unwrap();
-        assert_eq!(
-            resolve_pi(None, Some(path.as_os_str()), None, &finder, Some(&exe)),
-            Ok(expected)
-        );
-        // And with neither, the failure is the incomplete-install startup failure.
-        let empty = root.dir("empty");
-        let path = std::env::join_paths([&empty]).unwrap();
-        match resolve_pi(None, Some(path.as_os_str()), None, &finder, Some(&exe)) {
-            Err(StartupFailure::PiMissing) => {}
-            // A canonical pi on this machine would legitimately answer (see the sentence test above).
-            Ok(found) => {
-                let canonical = [
-                    Path::new("/usr/local/bin/pi"), Path::new("/usr/bin/pi"), Path::new("/opt/homebrew/bin/pi"),
-                ];
-                assert!(canonical.contains(&found.as_path()), "got {found:?}");
-            }
-            Err(other) => panic!("PiMissing expected, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn the_broken_runtime_is_its_own_startup_failure_code() {
         assert_eq!(
             StartupFailure::BundledRuntimeInvalid.code(),
             "bundled_runtime_invalid"
         );
     }
+}
 
+/// K3-09 M6a (human/coordinator decision): Koda NEVER starts a daemon of its own any more. The engine (jesscore) is a
+/// service; without it the app says «Sin motor» and offers «Reintentar», and nothing is spawned in its place. These are
+/// SOURCE guards: the compiler already breaks every caller of the deleted `start()`, and these catch the one thing a
+/// signature cannot — a NEW hand-written spawn of the vendored daemon written inline.
+#[cfg(test)]
+mod no_own_spawn_tests {
+    /// CODE only: a comment may name what it documents, a statement may not. Without this the guard would match the very
+    /// doc comments that explain WHY the spawn is gone.
+    fn code_of(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("{name} must be readable"))
+            .lines()
+            .filter(|line| { let text = line.trim_start(); !(text.starts_with("//") || text.starts_with('*')) })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    /// Assembled at run time on purpose: written whole, these literals would make this module fail its own guard.
+    fn needle(parts: &[&str]) -> String { parts.concat() }
+
+    /// The four files the spawn lived in. Anything that names the vendored daemon, its CLI, the slot that kept the child
+    /// or the spawn-failure channel it reported on means the fallback came back (M6a mutation: a new inline
+    /// `Command::new(node)` with the daemon's CLI compiles perfectly).
     #[test]
-    fn the_broken_runtime_prints_the_reinstall_sentence_and_the_two_missing_sentences_are_unchanged(
-    ) {
-        // K2-02 D1 (human decision «2a»): the exact sentence note_failure prints for bundled_runtime_invalid.
-        assert_eq!(
-            failure_sentence(StartupFailure::BundledRuntimeInvalid),
-            Some("La instalación de Koda está dañada: volvé a instalar Koda.")
-        );
-        // The exact lines note_failure prints, the same on all three OS (K2-02 D1 parity: Linux too).
-        use crate::nodefinder::Os;
-        for os in [Os::Linux, Os::Mac, Os::Windows] {
-            assert_eq!(
-                failure_lines(StartupFailure::BundledRuntimeInvalid, os),
-                vec![
-                    "island host: no_daemon (bundled_runtime_invalid)".to_owned(),
-                    "La instalación de Koda está dañada: volvé a instalar Koda.".to_owned()
-                ]
-            );
-            assert_eq!(
-                failure_lines(StartupFailure::PiMissing, os),
-                vec![
-                    "island host: no_daemon (pi_missing)".to_owned(),
-                    "La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda."
-                        .to_owned()
-                ]
-            );
-            assert_eq!(
-                failure_lines(StartupFailure::HostMissing, os),
-                vec![format!(
-                    "island host: no_daemon ({})",
-                    StartupFailure::HostMissing.code()
-                )]
-            );
+    fn nothing_in_the_host_starts_the_vendored_daemon() {
+        let needles = [
+            needle(&["desktop", "-daemon"]),
+            needle(&["cli", ".cjs"]),
+            needle(&["Host", "Slot"]),
+            needle(&["installed_daemon", "_cli"]),
+            needle(&["startup", "_failed("]),
+            needle(&["skip_own", "_daemon"]),
+            needle(&["SENTINEL", "_FLAG"]),
+            needle(&["host", "-sentinel"]),
+        ];
+        for name in ["main.rs", "settingshost.rs", "daemonhost.rs", "phonehost.rs"] {
+            let text = code_of(name);
+            for needle in &needles {
+                assert!(!text.contains(needle.as_str()), "{name} still carries {needle}: Koda must never start its own daemon (M6a)");
+            }
         }
-
-        assert_eq!(
-            failure_sentence(StartupFailure::NodeMissing),
-            Some("Falta Node.js: instalalo desde nodejs.org.")
-        );
-        assert_eq!(
-            failure_sentence(StartupFailure::PiMissing),
-            Some("La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda.")
-        );
-        for other in [
-            StartupFailure::HostMissing,
-            StartupFailure::SpawnFailed,
-            StartupFailure::Unsupported,
-        ] {
-            assert_eq!(failure_sentence(other), None);
+    }
+    /// A spawn failure used to reach the page as `last_error.code` (`pi_missing`, `node_missing`, …). With no spawn there is
+    /// nothing to fail: the only honest state left is the engine-absent one the connection reports. The TYPE survives
+    /// (`AgentConn::startup_failed` / `ClientState::note_startup_failure` still name it, in files M6a does not touch) but NO
+    /// caller may paint a failure any more, so a previously-spawn-failure fixture can only land on «Sin motor».
+    #[test]
+    fn a_previous_spawn_failure_can_no_longer_reach_the_view() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = Vec::new();
+        for entry in std::fs::read_dir(dir).expect("src dir") {
+            let path = entry.expect("entry").path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+            if !name.ends_with(".rs") { continue }
+            let text = std::fs::read_to_string(&path).expect("read");
+            let code: String = text.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+            if code.contains(needle(&[".startup", "_failed("]).as_str()) { offenders.push(name) }
         }
+        assert!(offenders.is_empty(), "nothing may paint a spawn failure any more, found in: {offenders:?}");
     }
 }

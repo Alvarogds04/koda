@@ -1,7 +1,12 @@
-//! Starts the capture endpoint once per launch and hands its address to the daemon (T1).
+//! Starts the capture endpoint once per launch (T1).
 //!
 //! The endpoint and its bearer token live in memory here and, through the environment of the
 //! daemon child, in the daemon's private 0600 `mcp.json` projection. They are never logged.
+//!
+//! M6c-window: since K3-09 M6a no child is spawned, so nobody receives `daemon_env()` any more — the server keeps
+//! running (unchanged, and the user's own on/off switch still governs it) and the engine, a service of its own, gets
+//! nothing until M6c publishes a stable-token `window-mcp.json` (0600) that it reads at ITS start. Window capture is a
+//! known, named regression until then (README «Known gaps after M6a»).
 use super::mcp::{self, Desktop, Dialogs, Helper};
 use super::server;
 use std::sync::{Arc, OnceLock};
@@ -34,7 +39,9 @@ pub fn start(
     }
 }
 
-/// What the daemon child gets in its environment; empty until `start` succeeded.
+/// The two variables a child of ours WOULD get; empty until `start` succeeded. K3-09 M6a: no child of ours exists any
+/// more, so this is unreachable from the app (see the `M6c-window` note above) — kept because `host_tests.rs` pins the
+/// endpoint/token contract the M6c `window-mcp.json` will carry.
 pub fn daemon_env() -> Vec<(&'static str, String)> {
     match ENDPOINT.get() {
         Some((url, token)) => vec![(ENV_URL, url.clone()), (ENV_TOKEN, token.clone())],

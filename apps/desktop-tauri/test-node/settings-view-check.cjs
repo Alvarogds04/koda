@@ -1492,11 +1492,12 @@ test('T7.2 controls: theme thumbnails and service actions keep a 44px hit area; 
   assert.match(rule('.switch'), /height: 44px/);
 });
 
-// ---- #390 GD027: the manual restart of the island agent daemon (Ajustes → Conexiones) --------
-test('#390 GD027: the restart control is one closed neutral label with honest outcomes', () => {
+// ---- Ajustes → Conexiones: the Motor row (K3-09 M6a: no restart of our own) -------------------
+test('#390 GD027 + K3-09 M6a: the Motor row keeps its closed labels and never claims a restart', () => {
   const idle = S.daemonRestartView();
   // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is «Motor local» with the
-  // «Último estado conocido» sub line; the button word is the design's own «Reiniciar». Was: 'Reiniciar motor'.
+  // «Último estado conocido» sub line. The button word stays the design's own; what changed in M6a is that the command
+  // behind it only RECONNECTS (Koda does not start, stop or relaunch the engine).
   assert.equal(idle.title, 'Motor');
   assert.equal(idle.rowTitle, 'Motor local');
   assert.equal(idle.rowSub, 'Último estado conocido');
@@ -1506,13 +1507,13 @@ test('#390 GD027: the restart control is one closed neutral label with honest ou
   assert.ok(!('hint' in idle), 'the design gives the Motor row a sub line, not a hint paragraph');
   const busy = S.daemonRestartView(true);
   assert.equal(busy.action.label, 'Reiniciando…');
-  assert.equal(busy.action.disabled, true, 'one restart at a time, from the button itself');
+  assert.equal(busy.action.disabled, true, 'one attempt at a time, from the button itself');
   const ok = S.daemonRestartOutcome({ action: 'restart', ready: true });
   assert.deepEqual([ok.tone, ok.icon], ['go', 'check']);
-  assert.match(ok.say, /reiniciado/i);
+  assert.equal(ok.say, 'Motor conectado.', 'connected is the only success there is');
   const late = S.daemonRestartOutcome({ action: 'restart', ready: false });
   assert.equal(late.tone, 'sun');
-  assert.ok(late.say.length > 5, 'a timeout is said out loud, never as success');
+  assert.match(late.say, /Reintentar/, 'an absent engine points at the one action that exists');
   const failed = S.daemonRestartOutcome(null, { code: 'host_spawn_failed' });
   assert.equal(failed.tone, 'red');
   assert.ok(!failed.say.includes('host_spawn_failed'), 'no host text leaks into Ajustes');
@@ -1523,24 +1524,26 @@ test('#390 GD027: the restart control is one closed neutral label with honest ou
   assert.ok(!all.includes('token') && !all.includes('sk-'));
 });
 
-// ---- #390 fix: the closed `outcome` drives the sentence ----------------------------------------
-test('#390 GD027 fix: outcome drives the sentence — restarted/refused/timeout, closed and ours', () => {
-  const restarted = S.daemonRestartOutcome({ action: 'restart', ready: true, connection: 'connected', outcome: 'restarted' });
-  assert.deepEqual([restarted.tone, restarted.icon, restarted.say], ['go', 'check', 'Motor reiniciado.']);
-  // the coordinator's verbatim sentence, no engine text
-  const refused = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon', outcome: 'refused' });
-  assert.equal(refused.say, 'Hay un motor ajeno en uso; no lo puedo reiniciar desde acá.');
-  const timeout = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon', outcome: 'timeout' });
-  assert.equal(timeout.say, 'El motor no respondió a tiempo; volvé a probar en un momento.');
-  assert.equal(timeout.tone, 'sun');
-  // refused and timeout are distinct states, never success
-  assert.notEqual(refused.say, restarted.say);
-  assert.ok(refused.tone !== 'go', 'a refused restart never reads as success');
-  // the previous contract (a reply without the closed outcome) keeps its meaning
-  assert.deepEqual([S.daemonRestartOutcome({ action: 'restart', ready: true }).say, S.daemonRestartOutcome({ action: 'restart', ready: false }).tone], ['Motor reiniciado.', 'sun']);
+test('#390 GD027 + K3-09 M6a: no restart verdict survives the spawn — the answer IS the engine state', () => {
+  // `daemon_action` answers `{action, ready, connection}`; there is no `outcome` any more and no child of ours whose fate
+  // it could describe, so no reply may ever read «reiniciado».
+  const connected = S.daemonRestartOutcome({ action: 'restart', ready: true, connection: 'connected' });
+  assert.deepEqual([connected.tone, connected.icon, connected.say], ['go', 'check', 'Motor conectado.']);
+  const absent = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon' });
+  assert.equal(absent.tone, 'sun');
+  assert.notEqual(absent.say, connected.say, 'an absent engine is never a success sentence');
+  // a legacy verdict field is ignored: even the old codes cannot resurrect «reiniciado» or a refusal of a foreign motor
+  for (const outcome of ['restarted', 'refused', 'timeout']) {
+    const view = S.daemonRestartOutcome({ action: 'restart', ready: false, outcome });
+    assert.equal(view.tone, 'sun', outcome);
+    assert.doesNotMatch(view.say, /reiniciad|ajeno/, outcome);
+  }
+  const legacy = S.daemonRestartOutcome({ action: 'restart', ready: true, outcome: 'refused' });
+  assert.equal(legacy.say, 'Motor conectado.', 'only the connection decides, never a stored verdict');
   assert.equal(S.daemonRestartOutcome(null, { code: 'host_spawn_failed' }).tone, 'red');
-  const all = JSON.stringify([restarted, refused, timeout]);
+  const all = JSON.stringify([connected, absent]);
   assert.ok(!all.includes('portal') && !all.includes('token') && !all.includes('sk-'), 'no foreign wording');
+  assert.ok(!/reiniciad/i.test(all), 'Koda never says it restarted something it does not own');
 });
 
 // ---- #336 F003/F004: island inactivity interaction -------------------------------------------------

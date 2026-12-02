@@ -2267,3 +2267,36 @@ later slices, and so is the retirement of the keychain copy (it needs R28 AND a 
 writers; until then the host only copies). **Accepted debt:** nothing clears the ownership journal, so a `session_lost`
 is terminal for that island until a person deletes the migration file by hand; DEUDA-0.3 owns a person-initiated way to
 clear it (and only that clears it — the island never re-restores over a journal on its own).
+
+### M6a: no own daemon
+
+**What stopped.** The one spawn is gone. `main.rs` no longer starts a host child at setup; `daemonhost.rs` has no
+`start()`, no `Host`, no reap, no PDEATHSIG/process group and no host slot, `daemonhost_mac.rs` (the `--host-sentinel`
+lifetime sentinel) is deleted, `daemonhost_win.rs` lost its `Host` (its Job Object helper and the Node/Pi lookup stay —
+`agents_direct::run_bounded` still contains the engine's `agents-direct.cjs` with them), and `installed_daemon_cli` is
+gone. `settingshost.rs` no longer reads a start failure (no `startup_failed`, no HU-046 install-then-start, no keeper
+standing aside), `phonehost.rs` no longer paints one, and `daemon_action`'s closed payload (`status`|`restart`) never
+stops, spawns or signals anything: `restart` drops the stale client and reconnects, answering `{action, ready,
+connection}` — no `outcome`, because no child of ours exists whose fate it could describe.
+
+**The three decisions (human/coordinator).** (1) Without a running engine Koda shows «Sin motor» + «Reintentar» and
+nothing else — there is no fallback daemon. (2) The manual restart of the engine is not Koda's business: the Ajustes
+Motor row keeps the last-known state and the one action that exists, «Reintentar» (the closed `refresh`); restarting the
+service belongs to the service. (3) The vendored daemon stays installed and idle: `apps/desktop-daemon/**` and every
+packaging receipt are untouched (M6a changes no file in `packaging/**`), so rollback is a revert.
+
+**Honest regressions.** No engine ⇒ no chat, no accounts, no providers: Koda is a front and says so. Window capture is
+**not delivered** to the engine until M6c publishes its stable-token `window-mcp.json` 0600 (`windowcapture::host` keeps
+the loopback server running, `daemon_env()` now has no recipient; see the `M6c-window` notes). HU-046's
+«install then start without restarting the app» no longer exists. Nobody restarts the engine from Koda.
+
+**Not done here (needs files outside this unit's surface, M6a-2).** The «Reiniciar» button of the **vendored** Ajustes
+hub (`frontend/vendor/coucou/hub/accounts.js`) and the install-failure copy of `connectionView`
+(`node_missing`/`pi_missing`/`bundled_runtime_invalid`) still exist and are still pinned by
+`test-node/settings-{accounts,designs-accounts,layout}-check.cjs`, `settings-hub-check.cjs` and
+`island-notices-check.cjs`; with nothing spawning they are unreachable. They collapse into «Sin motor» in M6a-2.
+
+**UNVERIFIED.** Windows and macOS: `cargo check --lib --tests` only (the deleted Windows/macOS arms are exactly the
+untested part; the Job Object helper is unchanged and keeps its Windows tests). No real engine, island, keychain or
+release installer was touched: `apps/desktop-daemon/src/cli.cjs` still runs only from the integration tests
+(`agent_daemon`, `chat_daemon`) as a fixture.

@@ -22,14 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-/// #390 GD027: how long a `restart` waits for the fresh daemon to answer `ready`.
-/// K2-05 boot order = Gentle Dot (daemon.ts:470-481): the daemon now publishes its session and
-/// answers `ready` as soon as its server listens — BEFORE its engine starts (the engine's own
-/// boot, up to minutes while it reopens a long conversation, is reported live as
-/// `starting`/`restarting`). So this bound covers only the daemon's pre-listen work (private
-/// memory probe, the optional connector host's 10 s start bound) and is Gentle Dot's
-/// DAEMON_START_TIMEOUT (shell.rs:52, 20 s); past it the answer is honestly `ready:false`, never a
-/// success. Polling is cheap (a missing session.json fails in one stat) and bounded.
+/// #390 GD027: how long `daemon_action restart` waits for an answer from whoever owns the island.
+/// K3-09 M6a: the wait is unchanged (it is Gentle Dot's DAEMON_START_TIMEOUT, shell.rs:52, 20 s), but it no longer
+/// covers OUR child's boot — the engine's `session.json` is either there and servable or it is not. Past the bound the
+/// answer is honestly `ready:false`, never a success. Polling is cheap (a missing session.json fails in one stat).
 const RESTART_WAIT: Duration = Duration::from_secs(20);
 const RESTART_POLL: Duration = Duration::from_millis(200);
 
@@ -919,13 +915,6 @@ pub async fn agent_action(
             .is_some_and(|a| a == "view" || a == "refresh");
         let connected = conn.view().get("connection").and_then(Value::as_str) == Some("connected");
         if !connected && is_view_or_refresh {
-            if let Some(reason) = handle
-                .state::<koda_island::daemonhost::HostSlot>()
-                .failure()
-            {
-                conn.startup_failed(reason);
-                return Ok(conn.view());
-            }
             let root = island_root_now();
             match root {
                 Some(root) => {
@@ -1085,10 +1074,11 @@ fn retry_in() -> Option<u64> {
 /// K3-09 M5a: ONE background keeper for the settings/agents connection. Before it, a lost `AgentConn` came back only on
 /// the next page action (or the one 600 ms startup attempt). The policy (2, 4, 8, 15, 30 s backoff) lives in
 /// `koda_island::agentkeeper` and is tested there; this thread owns the backoff and feeds it the real connection. It
-/// never runs while the app quits and stands aside while a start failure of OUR OWN daemon is shown (that state is the
-/// page's to explain). It takes the agent slot with `try_lock` (a page action in flight wins and the keeper tries on its
-/// next tick); the slot is held for the connect itself (≤ the 3 s handshake), during which a page action waits for it. While
-/// the connection is down it publishes the countdown (`retry_in`) so the page can say «Reconectando… (3 s)».
+/// never runs while the app quits. K3-09 M6a: it no longer stands aside for anything — with no spawn of ours there is no
+/// start failure to show, and the engine's absence is exactly what it retries towards. It takes the agent slot with
+/// `try_lock` (a page action in flight wins and the keeper tries on its next tick); the slot is held for the connect
+/// itself (≤ the 3 s handshake), during which a page action waits for it. While the connection is down it publishes the
+/// countdown (`retry_in`) so the page can say «Reconectando… (3 s)».
 pub(crate) fn start_agent_keeper(handle: &AppHandle) {
     let handle = handle.clone();
     std::thread::spawn(move || {
@@ -1098,9 +1088,6 @@ pub(crate) fn start_agent_keeper(handle: &AppHandle) {
             std::thread::sleep(Duration::from_millis(500));
             if crate::quitting() {
                 break;
-            }
-            if handle.state::<koda_island::daemonhost::HostSlot>().failure().is_some() {
-                continue;
             }
             let Some(root) = island_root_now() else { continue };
             let state = handle.state::<AppState>();
@@ -1131,25 +1118,24 @@ pub(crate) fn start_agent_keeper(handle: &AppHandle) {
     });
 }
 
-/// The truth of the daemon is the CONNECTION: lazily create the client (like
-/// `agent_action view`), connect when it is not connected, and — when `wait` is
-/// given — keep trying until it answers `ready`, OUR OWN child dies, or the bound
-/// expires. Holds the agent slot (the same rule as `agent_action`): the state
-/// callback only emits, it never re-locks. Returns `(connection, own_child_gone)`
-/// for the restart verdict; the page only ever sees `{action, ready, connection, outcome}`.
+/// The truth of the engine is the CONNECTION: lazily create the client (like `agent_action view`), connect when it is not
+/// connected, and — when `wait` is given — keep trying until it answers `ready`, `abort` says stop, or the bound expires.
+/// Holds the agent slot (the same rule as `agent_action`): the state callback only emits, it never re-locks. Returns
+/// `(connection, aborted)`. K3-09 M6a: `abort` used to be "our own child died", which no longer exists; it is now the
+/// caller's own reason to stop early (the restart wait passes «the app is quitting»).
 pub(crate) fn daemon_connect(
     handle: &AppHandle,
     state: &AppState,
     root: &std::path::Path,
     wait: Option<Duration>,
-    watch: Option<&koda_island::daemonhost::HostSlot>,
+    abort: Option<&dyn Fn() -> bool>,
 ) -> (String, bool) {
     let mut guard = state.settings.agent.lock().expect("agent lock");
     let conn = guard.get_or_insert_with(|| agent_conn(handle));
     let connected =
         |c: &AgentConn| c.view().get("connection").and_then(Value::as_str) == Some("connected");
     let deadline = wait.map(|w| Instant::now() + w);
-    let mut own_gone = false;
+    let mut aborted = false;
     loop {
         // Try the connection FIRST: a stale `connected` must be refreshed honestly.
         if !connected(conn) {
@@ -1158,9 +1144,9 @@ pub(crate) fn daemon_connect(
         if connected(conn) {
             break;
         }
-        // A watched child that died without serving must not burn the whole bound.
-        if watch.is_some_and(|w| w.pid().is_none()) {
-            own_gone = true;
+        // A caller that no longer needs the answer must not burn the whole bound.
+        if abort.is_some_and(|stop| stop()) {
+            aborted = true;
             break;
         }
         match deadline {
@@ -1174,68 +1160,20 @@ pub(crate) fn daemon_connect(
         .and_then(Value::as_str)
         .unwrap_or("no_daemon")
         .to_string();
-    (connection, own_gone)
+    (connection, aborted)
 }
 
-/// HU-046: Pi was just installed. Start the chat host WITHOUT restarting the app: the same sequence as `daemon_action restart`
-/// (old client first, bounded stop, fresh start, connect with a bounded wait). `HostSlot::start` now forgets the earlier
-/// «pi_missing» failure on success. Returns whether the host is running.
-pub(crate) fn start_host_after_install(handle: &AppHandle) -> bool {
-    let state = handle.state::<AppState>();
-    let Some(root) = island_root_now() else { return false };
-    let old = state.settings.agent.lock().expect("agent lock").take();
-    drop(old);
-    let slot = handle.state::<koda_island::daemonhost::HostSlot>();
-    slot.stop();
-    slot.start();
-    daemon_connect(handle, &state, &root, Some(RESTART_WAIT), Some(&*slot));
-    slot.failure().is_none() && slot.pid().is_some()
+/// The ONE answer of `daemon_action`: exactly `{action, ready, connection}` — the engine state as the connection sees it.
+/// No token, no pid, no path and, since K3-09 M6a, no `outcome`: there is no child of ours whose fate an outcome could
+/// describe. A `restart` that is answered here NEVER succeeds or fails on its own: `ready` is the connection's truth.
+pub(crate) fn engine_answer(action: &str, connection: &str) -> Value {
+    json!({ "action": action, "ready": connection == "connected", "connection": connection })
 }
 
-/// The pid in `<root>/runtime/session.json`, read ONLY to compare it with our own
-/// child inside Rust (#390 fix). It never crosses to the page.
-fn session_pid(root: &std::path::Path) -> Option<u32> {
-    let text = std::fs::read_to_string(koda_island::agentconn::session_path(root)).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
-    value.get("pid")?.as_u64()?.try_into().ok()
-}
-
-/// #390 fix — the closed verdict of a `restart`, decided ONLY from our own child:
-/// `restarted` (our child serves the session it published), `refused` (our child never
-/// spawned, GD029 rejected it and it died, or the session belongs to someone else — a
-/// foreign motor we never touch), `timeout` (our child was still booting at the bound).
-/// Never a pid.
-pub(crate) fn restart_outcome(
-    own: Option<u32>,
-    session_pid: Option<u32>,
-    own_alive: bool,
-    connected: bool,
-) -> &'static str {
-    let Some(own) = own else { return "refused" };
-    if connected {
-        return if session_pid == Some(own) {
-            "restarted"
-        } else {
-            "refused"
-        };
-    }
-    if !own_alive {
-        return "refused";
-    }
-    "timeout"
-}
-
-/// The restart answer: exactly `{action, ready, connection, outcome}` — no token, no pid, no path.
-pub(crate) fn restart_response(action: &str, connection: &str, outcome: &'static str) -> Value {
-    json!({ "action": action, "ready": connection == "connected", "connection": connection, "outcome": outcome })
-}
-
-/// #390 GD027 — the closed daemon lifecycle command behind the Ajustes button.
-/// `status` reports the current state once (the fast path, unchanged). `restart` drops
-/// the old client, stops the app-owned host child (bounded TERM/KILL/reap in
-/// `daemonhost`), spawns it again and answers the CLOSED `outcome` — `restarted` |
-/// `refused` | `timeout` — decided from our own child's pid vs `session.json`, never
-/// exposed. `{action, ready, connection, outcome}`: no token, no pid, no path.
+/// #390 GD027 — the closed engine command behind the Ajustes Motor row, kept closed and spawn-free (K3-09 M6a).
+/// `status` reports the current state once (one honest attempt). `restart` drops the old client — and with it a stale
+/// `connected` — and reconnects in the SAME attempt: the engine is a service of its own, so «reiniciar» can only ever
+/// mean «reconectar ahora», and the page says exactly that. Neither action starts, stops or signals any process.
 #[tauri::command]
 pub async fn daemon_action(
     app: AppHandle,
@@ -1256,27 +1194,18 @@ pub async fn daemon_action(
         let state = handle.state::<AppState>();
         let root = island_root_now().ok_or_else(|| err("no_island_root"))?;
         if action == "restart" {
-            // K2-05 (L51, copy Gentle Dot): like its tray «Restart assistant» (shell.rs:743-745 →
-            // restart_daemon), «Reiniciar» always restarts, even while the engine is starting; the
-            // saved conversation is safe because a failed or cut reopen never writes state.json.
-            // The old client (and its reader) go BEFORE its daemon; the fresh one below
-            // starts from `no_daemon`, never from a stale `connected`.
+            // K3-09 M6a: the old client (and its reader) go, so the fresh one starts from `no_daemon` instead of a stale
+            // `connected`; then ONE bounded attempt against whoever owns the island. Nothing is stopped, spawned or
+            // signalled: the engine is a service Koda does not own.
             let old = state.settings.agent.lock().expect("agent lock").take();
             drop(old);
-            // Bounded stop (daemonhost Drop: TERM group, KILL, reap) then a fresh spawn.
-            let slot = handle.state::<koda_island::daemonhost::HostSlot>();
-            slot.stop();
-            slot.start();
-            let own = slot.pid();
-            let (connection, own_gone) = daemon_connect(&handle, &state, &root, Some(RESTART_WAIT), Some(&*slot));
-            let connected = connection == "connected";
-            let own_alive = !own_gone && slot.pid().is_some();
-            let outcome = restart_outcome(own, session_pid(&root), own_alive, connected);
-            return Ok(restart_response(action, &connection, outcome));
+            // A quit during the wait ends it at once; nothing of ours is left to signal afterwards either way.
+            let (connection, _) = daemon_connect(&handle, &state, &root, Some(RESTART_WAIT), Some(&|| crate::quitting()));
+            return Ok(engine_answer(action, &connection));
         }
         // status: the fast path — one honest attempt, same shape as before
         let (connection, _) = daemon_connect(&handle, &state, &root, None, None);
-        Ok(json!({ "action": action, "ready": connection == "connected", "connection": connection }))
+        Ok(engine_answer(action, &connection))
     })
     .await
     .map_err(|_| err("daemon_aborted"))?
@@ -1786,10 +1715,9 @@ mod telegram_session_flag_tests {
 
 #[cfg(test)]
 mod settings_view_tests {
+    use super::engine_answer;
     use super::parse_daemon_action;
     use super::parse_settings_view;
-    use super::restart_outcome;
-    use super::restart_response;
     use super::view_prefs;
     use serde_json::json;
 
@@ -1810,63 +1738,27 @@ mod settings_view_tests {
         }
     }
 
-    /// #390 fix: the verdict comes from OUR OWN child — a closed vocabulary, never a pid.
+    /// #390 GD027 + K3-09 M6a: the ONE answer of `daemon_action` carries exactly its three keys — the engine state as the
+    /// connection sees it, and nothing else. It cannot claim a restart: there is no child of ours left to restart.
     #[test]
-    fn restart_outcome_is_a_closed_vocabulary_from_the_own_child_verdict() {
-        // the coordinator's fake: our child never spawned and nobody answers → refused (ready false)
-        assert_eq!(restart_outcome(None, None, false, false), "refused");
-        // no child of ours, but a foreign daemon answers session.json
-        assert_eq!(restart_outcome(None, Some(1234), false, true), "refused");
-        // our own child published the session and serves it
-        assert_eq!(
-            restart_outcome(Some(100), Some(100), true, true),
-            "restarted"
-        );
-        // connected, but the session belongs to someone else (ours never published)
-        assert_eq!(restart_outcome(Some(100), Some(200), true, true), "refused");
-        // our spawn was rejected (GD029) and the child died without serving
-        assert_eq!(
-            restart_outcome(Some(100), Some(200), false, false),
-            "refused"
-        );
-        assert_eq!(restart_outcome(Some(100), None, false, false), "refused");
-        // still booting when the bound expired: honestly a timeout
-        assert_eq!(restart_outcome(Some(100), None, true, false), "timeout");
-        assert_eq!(
-            restart_outcome(Some(100), Some(100), true, false),
-            "timeout"
-        );
-        for verdict in [
-            restart_outcome(None, None, false, false),
-            restart_outcome(Some(100), Some(100), true, true),
-            restart_outcome(Some(100), None, true, false),
-        ] {
-            assert!(
-                matches!(verdict, "restarted" | "refused" | "timeout"),
-                "{verdict}"
-            );
-        }
-    }
-
-    /// K2-05 boot order: the restart wait is Gentle Dot's DAEMON_START_TIMEOUT (shell.rs:52).
-    #[test]
-    fn the_restart_wait_is_gentle_dots_daemon_start_timeout() {
-        assert_eq!(super::RESTART_WAIT, std::time::Duration::from_secs(20), "Gentle Dot's DAEMON_START_TIMEOUT");
-    }
-
-    /// #390 fix: the restart answer carries exactly its four keys — no token, pid or path.
-    #[test]
-    fn restart_response_never_carries_a_token_pid_or_path() {
-        let text =
-            serde_json::to_string(&restart_response("restart", "connected", "restarted")).unwrap();
+    fn engine_answer_is_the_connection_and_nothing_else() {
+        let text = serde_json::to_string(&engine_answer("restart", "connected")).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
         keys.sort();
-        assert_eq!(keys, ["action", "connection", "outcome", "ready"]);
+        assert_eq!(keys, ["action", "connection", "ready"], "no outcome, no token, no pid, no path: {text}");
         assert_eq!(value["ready"], json!(true));
-        let late = restart_response("restart", "no_daemon", "timeout");
-        assert_eq!(late["ready"], json!(false));
-        assert_eq!(late["outcome"], json!("timeout"));
+        assert_eq!(value["connection"], json!("connected"));
+        // the engine is absent (exactly what a previously-spawn-failure fixture looks like now): never ready, never a verdict
+        let absent = engine_answer("restart", "no_daemon");
+        assert_eq!(absent["ready"], json!(false));
+        assert_eq!(absent["connection"], json!("no_daemon"));
+        assert!(absent.get("outcome").is_none(), "no spawn verdict may survive the spawn: {absent}");
+        for action in ["status", "restart"] {
+            let answer = engine_answer(action, "lost");
+            assert_eq!(answer["action"], json!(action));
+            assert_eq!(answer["ready"], json!(false));
+        }
         for banned in ["token", "pid", "endpoint", "procStart", "/home/", "/proc/"] {
             assert!(!text.contains(banned), "{banned} leaked: {text}");
         }
@@ -2041,7 +1933,8 @@ mod settings_view_tests {
         assert_eq!(view_prefs(&hostile)["customBlobs"], json!(null));
     }
 
-    /// #390 GD027: `daemon_action` is closed — exactly {"action":"status"|"restart"}.
+    /// #390 GD027: `daemon_action` is closed — exactly {"action":"status"|"restart"}. K3-09 M6a keeps both words (the page
+    /// and the vendored hub still send `restart`) but the command no longer starts anything: it only reconnects.
     #[test]
     fn daemon_action_is_a_closed_two_action_payload() {
         assert_eq!(
