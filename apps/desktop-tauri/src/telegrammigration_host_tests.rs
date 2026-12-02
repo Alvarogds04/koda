@@ -795,11 +795,13 @@ fn a_failed_write_keeps_the_previous_state_untouched() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// C1: the executor is COPY-ONLY, and the type is not the only guard — this reads the module's own production half and
-/// refuses any call that could mutate a credential. The needles are assembled at run time so this test's own text can
-/// never satisfy them (a positive `contains` on a literal that the assertion also carries is vacuous).
+/// C1/R2-001: what a source scan CAN prove, and no more — the executor module names no direct `SecretStore` mutation
+/// (`write`/`delete`) and no store-side helper that would mutate one. The structural barrier is elsewhere and stronger:
+/// the `Keychain` port is READ-ONLY by type, so the executor has no write or delete to call. The needles are assembled at
+/// run time so this test's own text can never satisfy them (a positive `contains` on a literal the assertion also
+/// carries proves nothing).
 #[test]
-fn the_executor_module_cannot_write_or_delete_a_credential() {
+fn no_direct_secret_store_mutation_names_in_the_executor_module() {
     let needle = |parts: &[&str]| parts.concat();
     // The tests live in their own file, so this module's own source IS its production half (plus two `#[cfg(test)]`
     // seams that carry none of these needles).
@@ -816,4 +818,69 @@ fn the_executor_module_cannot_write_or_delete_a_credential() {
         assert!(!source.contains(&needle(parts)), "the executor must not mutate a credential: {}", needle(parts));
     }
     assert!(source.contains(&needle(&["fn read(&self, key: &str)"])), "and it still reads the one key it needs");
+}
+
+/// R4-001: a peer that answers the restore ONLY with a generic `error{failed}` never makes a run loop. One start is one
+/// presence ask plus ONE restore — the foreign refusal is a BROADCAST (V1 item 3), so the restore ask times out on its
+/// short deadline — and it spends exactly ONE unit of the persisted budget. Once the budget is spent the run ends with
+/// `Surface(unavailable)`: no `RetryLater`, no recorded refusal, no keychain mutation. A later start still asks once and
+/// gives up the same way: the budget bounds the RETRIES, and there is nothing left to retry (that is the machine's own
+/// behaviour, asserted here rather than corrected).
+#[test]
+fn a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_recorded() {
+    use crate::telegrammigration_wire::ConnEngine;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let dir = fresh_dir("foreign-refusal");
+    let mut journal = FileState::new(&dir);
+    let keychain = FakeKeychain::complete();
+    let untouched = keychain.snapshot();
+    let mut outcomes = Vec::new();
+    let mut budgets = Vec::new();
+    let mut asks: Vec<Vec<String>> = Vec::new();
+    for _ in 0..(RETRY_BUDGET as usize + 2) {
+        // A NEW process each time: its own `Once`, its own connection and its own channel.
+        let (tx, rx) = mpsc::channel();
+        let sent = std::cell::RefCell::new(Vec::new());
+        let reply = tx.clone();
+        let outcome;
+        {
+            let mut engine = ConnEngine::new(
+                Box::new(|line: &str| {
+                    sent.borrow_mut().push(line.to_owned());
+                    // the presence question IS answered (the engine holds nothing); the restore gets a generic refusal
+                    // and nothing else, so it is never an answer to that request
+                    let frame = if line.contains("secret_status") { status(false) } else { error("failed") };
+                    reply.send(vec![frame]).is_ok()
+                }),
+                rx,
+                Duration::from_millis(2),
+            );
+            let mut ports = Ports { keychain: &keychain, engine: &mut engine, journal: &mut journal, once: &Once::new() };
+            outcome = run_once(&mut ports, RunInput { engine: EngineState::Reachable, telegram: TelegramState::Disconnected });
+            assert!(keychain.mutations.borrow().is_empty(), "a start mutated the keychain: {:?}", keychain.mutations.borrow());
+        }
+        outcomes.push(outcome);
+        budgets.push(journal.load().expect("a readable state").expect("the run persisted one").retry_budget);
+        asks.push(sent.into_inner());
+    }
+    // ONE presence ask and ONE restore per start: a foreign refusal never makes the run ask again inside a start
+    for lines in &asks {
+        assert_eq!(lines.len(), 2, "one presence ask + one restore per start: {lines:?}");
+        assert_eq!(lines.iter().filter(|l| l.contains("secret_status")).count(), 1, "{lines:?}");
+        assert_eq!(lines.iter().filter(|l| l.contains("telegram_session_restore")).count(), 1, "{lines:?}");
+    }
+    // the budget is SPENT one unit per start, strictly decreasing, and it stops at zero
+    assert_eq!(budgets, vec![2, 1, 0, 0, 0], "RETRY_BUDGET is {} and the file must show it being spent", RETRY_BUDGET);
+    for (start, left) in [2u8, 1, 0].into_iter().enumerate() {
+        assert_eq!(outcomes[start], Outcome::RetryLater { retries_left: left, code: Some(Code::Unavailable) }, "start {}", start + 1);
+    }
+    // once it is spent the run ENDS with the closed code: no retry is promised inside the process
+    assert_eq!(outcomes[3], Outcome::Surface(Code::Unavailable), "budget 0: the run gives up instead of retrying");
+    assert_eq!(outcomes[4], Outcome::Surface(Code::Unavailable), "a later start asks once and gives up the same way");
+    // and the foreign refusal is NEVER recorded as a permanent one: that is the irreversible hazard this protects
+    assert_eq!(journal.load().expect("a readable state").and_then(|s| s.refused), None, "a foreign `error{{failed}}` is not our refusal");
+    // no start touched the keychain, not even the session it was asked to carry
+    assert_eq!(keychain.snapshot(), untouched);
+    let _ = std::fs::remove_dir_all(dir);
 }

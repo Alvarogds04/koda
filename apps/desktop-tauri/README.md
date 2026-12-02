@@ -2171,6 +2171,17 @@ persisted — so the worst a misattributed answer causes is a wrongly judged att
 is added, a permanent refusal recorded off another request's error would disable the retirement for ever. The real fix
 is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
 
+**The price of that choice, paid openly (R4-001):** narrowing by code means a GENUINE refusal that arrives as a
+`failed`/`bad_request`/`unavailable` is not taken as the answer either, so the run waits its ask timeout (3 s, once per
+start) and reports the retryable `unavailable` instead of a definite refusal. That is bounded by the machine's own
+budget: each start spends ONE unit of the persisted `retry_budget` (3 → 2 → 1 → 0), the budget never goes below zero,
+one start sends at most one presence ask and one restore, and once it is spent the run ends with `Surface(unavailable)` —
+no `RetryLater`, no recorded refusal, no keychain mutation. A later start still asks once and gives up the same way (the
+budget bounds the retries; there is nothing left to retry) until the person clears the state file (DEUDA-0.3). We pay
+budgeted retries rather than accept an irreversible refusal produced by somebody else's frame: the opposite mistake
+cannot be undone by the app. Pinned by
+`telegrammigration_host::tests::a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_recorded`.
+
 ### S2b-2b-U2: wiring
 
 The one-time move runs from the **command path**, inside `agent_action`'s blocking body: after `conn.command`, while the

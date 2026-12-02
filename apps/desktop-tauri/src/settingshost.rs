@@ -1510,7 +1510,12 @@ mod telegram_migration_tests {
         let fold = agentconn.find("for f in &frames {").expect("the reader folds the burst");
         assert!(tap < fold, "a tap after the fold would lose the `telegram_session` the sink consumes");
         // V1 items 2 + 8: the OS and the engine's own announcement gate the run, and they are read BEFORE the claim
-        assert!(source.contains(&needle(&["cfg!", "(unix)"])), "the executor is wired on unix only");
+        // the needle names the FUNCTION, not just `cfg!(unix)`: the platform-aware assertion above carries that spelling
+        // too, and a bare needle would be satisfied by this test's own text (the vacuity trap this guard exists to avoid)
+        assert!(
+            source.contains(&needle(&["fn migration_supported", "() -> bool {\n    cfg!(unix)"])),
+            "the executor is wired on unix only"
+        );
         assert!(
             source.contains(&needle(&["migration_may_run()", ", &TELEGRAM_MIGRATION_CLAIMED"])),
             "the run reads both prerequisites before claiming"
@@ -1584,7 +1589,8 @@ mod telegram_migration_tests {
     /// engine without the lane turns the gate back off; nothing else can turn it on.
     #[test]
     fn the_engine_gate_follows_the_last_handshake() {
-        assert!(migration_supported(), "this suite runs where the executor is wired");
+        // R3-001: the executor is wired on unix only, so this assertion is platform-aware, not a unix assumption
+        assert_eq!(migration_supported(), cfg!(unix), "the executor is wired exactly where the state file's directory fsync exists");
         TELEGRAM_ENGINE_STORE.store(0, Ordering::SeqCst);
         assert!(!migration_engine_ready(), "nothing heard yet: no store, no run");
         note_engine_store(&[json!({"type": "ready", "features": {"secrets": true}})]);
