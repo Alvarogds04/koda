@@ -23,21 +23,23 @@
 //!
 //! ## Rules this module enforces (each one has a test and a mutation)
 //!
-//! 1. **The journal is on disk before the question that follows it.** [`Action::RecordRestoreAcknowledged`] writes the
-//!    state file synchronously and only then feeds [`Event::JournalWritten(true)`]; a failed (or unconfirmed) write is
-//!    `false` and the machine ends the run with `failed`. The in-memory state is not updated on a failed write, so a
-//!    later `RetryLater`/`RecordRefused` save cannot carry an unconfirmed flag to disk.
-//! 2. **A `present:true` is never a proof here.** [`StatusAnswer::Present`] is fed with `proved:false` ALWAYS: under a
-//!    durable journal the run COPIES — the keychain is kept, nothing is written and no marker exists. The keychain is
-//!    never written, deleted or replaced, and the rotated session belongs to the engine (it persisted it itself).
+//! 1. **There is NO ownership journal in this slice.** [`Action::RecordRestoreAcknowledged`] is answered
+//!    [`Event::JournalWritten(true)`] WITHOUT persisting anything: nothing to remember, and the next action is the
+//!    presence question whose `proved:false` answer copies. It comes back WITH the retirement slice (R28 + keychain
+//!    writer serialization); the deletion path also needs a proof this host never builds.
+//! 2. **A `present:true` is never a proof here.** [`StatusAnswer::Present`] is fed with `proved:false` ALWAYS: the run
+//!    COPIES — the keychain is kept, nothing is written and no marker exists. The keychain is never written, deleted or
+//!    replaced, and the rotated session belongs to the engine (it persisted it itself). A presence with no ownership
+//!    journal is a `session_conflict` (the closed code of «a session we cannot claim»).
 //! 3. **The answer gate is armed by the send.** The restore line is written, [`RestoreAnswerGate::arm`] is called, and
 //!    only the index it names becomes [`Event::RestoreAnswered`]; every other `telegram_status` of the burst is fed as
 //!    [`Event::TelegramState`], which never advances a phase. A read that names no answer is a LOST answer
 //!    (`restore_outcome(None)` = retryable `unavailable`), never a proof and never a recorded refusal.
-//! 4. **One journal write failure stops the run.** A corrupt or unreadable state file stops it BEFORE anything is
-//!    sent (`Surface(failed)`, nothing touched); a write that fails feeds `false` and the machine ends it, and a save is
-//!    confirmed only when the directory step of the rename succeeded (a failed first one is unlinked, never left to be
-//!    trusted).
+//! 4. **One state write failure stops the run.** A corrupt or unreadable state file stops it BEFORE anything is sent
+//!    (`Surface(failed)`, nothing touched); a failed save of the budget or of a refusal ends the run as `failed` (never
+//!    a `RetryLater` promising a retry it could not remember), and a save is confirmed only when the directory step of
+//!    the rename succeeded. A stale readable file after a failed directory step is HARMLESS here: it holds only a
+//!    budget at worst one decrement behind, or a refusal already surfaced.
 //! 5. **Never twice in one process.** [`Once`] is the guard: the second call answers [`Outcome::AlreadyRan`] before it
 //!    can touch a port. It is injected so the test can prove it, and because it lives for the process' life a
 //!    `RetryLater` is retried by the NEXT start of the app (or an explicit new guard owned by S2b-2b), never inside the
@@ -52,14 +54,15 @@
 //! `<island>/telegram-migration.json`, 0600, written atomically (temp in the same directory, `sync_all`, `rename`,
 //! and the directory `sync_all`), at most [`STATE_MAX_BYTES`]:
 //!
-//! `{"version":1,"migrated":false,"restoreAcknowledged":false,"refused":null,"retryBudget":3}`
+//! `{"version":1,"migrated":false,"retryBudget":3,"refused":null}`
 //!
-//! `restoreAcknowledged` means a restore of OUR triple was sent and the engine answered; `migrated` is the marker of a
-//! finished retirement and is NOT written by this slice (the field stays for the later one). Parsing is STRICT: an
-//! unknown key, a missing key, another version, a bad type, a `refused` that is not a non-retryable code the engine can
-//! send, a `retryBudget` outside `0..=3`, a non-regular file, a symlink, a group/world-accessible file or an unreadable
-//! one are all a FAILED read — never «migrated», never a guess. A failed read stops the run with `Surface(failed)` and
-//! nothing is touched (and the unreadable file is never overwritten).
+//! FOUR keys and no ownership: `migrated` is READ only (the retirement marker; never written `true` here),
+//! `retryBudget` is the counter of the next attempt and `refused` the last non-retryable refusal. Parsing is STRICT and
+//! hand-checked: the text must be an OBJECT with every key exactly ONCE (a positional array, a duplicate key and a
+//! missing `refused` are all refused), with no unknown key (not even the older `restoreAcknowledged`/
+//! `restoreFingerprint`/`restoreEntries`), and no other version, bad type, `refused` that is not a non-retryable engine
+//! code, `retryBudget` outside `0..=3`, non-regular file, symlink, group/world-accessible file or unreadable one. A
+//! failed read stops the run with `Surface(failed)`, nothing is touched and the unreadable file is never overwritten.
 //!
 //! POSIX enforces 0600 and the no-symlink/no-`O_NOFOLLOW` rules; on Windows there is no mode bit, so owner-only is the
 //! profile ACL and the symlink/`create_new` checks are the only ones that apply (UNVERIFIED there: the permission and
@@ -101,21 +104,20 @@ impl Keychain for crate::secrets::Keychain {
     }
 }
 
-/// The persisted state of the one-time move for one island. `refused` is a refusal a later run cannot fix; while it is
-/// set the migration does not start (a later slice decides how a person clears it). `restore_acknowledged` is the
-/// ownership journal of a restore the engine answered, and `migrated` is the marker of a finished retirement (not
-/// written by this slice).
+/// The persisted state of the one-time move for one island: the retry budget and a refusal a later run cannot fix
+/// (while it is set the migration does not start; a later slice decides how a person clears it). `migrated` is READ from
+/// the file — the marker of a finished retirement, never written `true` by this slice — and there is NO ownership
+/// journal: without a deletion nothing consumes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationState {
     pub migrated: bool,
-    pub restore_acknowledged: bool,
     pub refused: Option<Code>,
     pub retry_budget: u8,
 }
 
 impl Default for MigrationState {
     fn default() -> MigrationState {
-        MigrationState { migrated: false, restore_acknowledged: false, refused: None, retry_budget: RETRY_BUDGET }
+        MigrationState { migrated: false, refused: None, retry_budget: RETRY_BUDGET }
     }
 }
 
@@ -186,10 +188,8 @@ impl FileState {
     /// created here). A state nobody can read is NEVER replaced (the run that found it stops first; this is the second
     /// lock, the same rule the specialists store follows).
     pub fn save(&mut self, state: &MigrationState) -> Result<(), StateError> {
-        // Whether a state already existed decides what an UNCONFIRMED save may do (see the unix branch below), and the
-        // bytes it held are what a failed directory step must put back: the state file is ≤ [`STATE_MAX_BYTES`].
-        #[cfg_attr(not(unix), allow(unused_variables))]
-        let previous = self.load()?.is_some().then(|| std::fs::read(self.path()).ok()).flatten();
+        // A state nobody can read is never replaced: `load` refuses it here, before anything is written.
+        self.load()?;
         let text = state_text(state);
         if text.len() > STATE_MAX_BYTES {
             return Err(StateError);
@@ -233,17 +233,8 @@ impl FileState {
             #[cfg(not(test))]
             let dir_failure = 0u8;
             if sync_directory(&self.dir, dir_failure).is_err() {
-                // An UNCONFIRMED save never leaves a journal a later run would trust: the PREVIOUS bytes go back through
-                // the same atomic path, and with no previous state the file is removed. Only a CONFIRMED journal may
-                // establish ownership, so a `restoreAcknowledged:true` nobody confirmed must not survive the failure.
-                match &previous {
-                    Some(bytes) => {
-                        let _ = restore_previous(&self.dir, bytes);
-                    }
-                    None => {
-                        let _ = std::fs::remove_file(self.path());
-                    }
-                }
+                // Not durable, so not confirmed: `Err` and nothing is trusted. A stale readable file is HARMLESS here
+                // (it holds only a budget or a refusal), which is why nothing is rolled back.
                 return Err(StateError);
             }
             Ok(())
@@ -268,27 +259,6 @@ impl FileState {
     }
 }
 
-/// Put back the bytes of the state a failed directory step replaced. BEST EFFORT, and deliberately without the failure
-/// seam: this repairs a failure already reported, it does not confirm a new write.
-fn restore_previous(dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let tmp = dir.join(format!(".{STATE_FILE}.{}.restore", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    let mut file = options.open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file); // Windows cannot rename a file that is still open
-    std::fs::rename(&tmp, dir.join(STATE_FILE))?;
-    let _ = sync_directory(dir, 0);
-    Ok(())
-}
-
 /// Open the directory and `sync_all` it, so the rename is durable (`injected` is the test seam: 1 = open, 2 = sync).
 fn sync_directory(dir: &std::path::Path, injected: u8) -> std::io::Result<()> {
     if injected == 1 {
@@ -301,54 +271,85 @@ fn sync_directory(dir: &std::path::Path, injected: u8) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The exact persisted text: the closed shape, five keys, nothing else.
+/// The exact persisted text: the closed shape, four keys, nothing else.
 fn state_text(state: &MigrationState) -> String {
     format!(
-        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"refused\":{},\"retryBudget\":{}}}",
+        "{{\"version\":1,\"migrated\":{},\"retryBudget\":{},\"refused\":{}}}",
         state.migrated,
-        state.restore_acknowledged,
+        state.retry_budget,
         match state.refused {
             Some(code) => format!("\"{}\"", code.as_str()),
             None => "null".to_owned(),
-        },
-        state.retry_budget
+        }
     )
 }
 
-/// STRICT parse: every deviation is an error, never a default and never «migrated».
-/// The file's closed shape, so `serde` enforces it: `deny_unknown_fields` refuses an unknown key, a missing one and a
-/// wrong type, and serde's generated visitor refuses a DUPLICATE key (a `serde_json::Value` would silently keep the last
-/// one, so `{"migrated":false,"migrated":true}` could read as «migrated»).
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawState {
-    version: u64,
-    migrated: bool,
-    #[serde(rename = "restoreAcknowledged")]
-    restore_acknowledged: bool,
-    refused: Option<String>,
-    #[serde(rename = "retryBudget")]
-    retry_budget: u64,
+/// The file, deserialised by the hand-written visitor below: an OBJECT with all four keys, each exactly ONCE, and the
+/// closed readings (`version` 1, `retryBudget` in `0..=3`, `refused` a non-retryable engine code or null).
+impl<'de> serde::Deserialize<'de> for MigrationState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<MigrationState, D::Error> {
+        deserializer.deserialize_map(RawVisitor)
+    }
 }
 
-fn parse_state(text: &str) -> Result<MigrationState, StateError> {
-    let raw: RawState = serde_json::from_str(text).map_err(|_| StateError)?;
-    if raw.version != 1 || raw.retry_budget > RETRY_BUDGET as u64 {
-        return Err(StateError);
+/// `visit_map` only: a POSITIONAL ARRAY cannot map to the fields (a derived visitor accepts a sequence, which is how
+/// `[1,false,3,null]` could be read as a state). Inside the map an unknown key, a REPEATED key and a missing one are all
+/// errors — `refused` included, because serde would default a missing `Option` to `None`.
+struct RawVisitor;
+
+impl<'de> serde::de::Visitor<'de> for RawVisitor {
+    type Value = MigrationState;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the migration state object")
     }
-    let refused = match raw.refused {
-        None => None,
-        Some(wire) => {
-            let code = Code::from_wire(&wire).ok_or(StateError)?;
-            // Only what `RecordRefused` may ever write: a code the ENGINE sends and no later run can fix. A retryable
-            // code or the island's own readings there would mean the file was not written by this host.
-            if !code.engine_sent() || code.retryable() {
-                return Err(StateError);
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<MigrationState, A::Error> {
+        use serde::de::Error as _;
+        let (mut version, mut migrated, mut retry_budget, mut refused, mut seen) = (None, None, None, None, 0u8);
+        while let Some(key) = map.next_key::<String>()? {
+            let bit = match key.as_str() {
+                "version" => 1,
+                "migrated" => 2,
+                "retryBudget" => 4,
+                "refused" => 8,
+                _ => return Err(A::Error::custom("unknown key")),
+            };
+            let repeated = seen & bit != 0;
+            seen |= bit;
+            if repeated {
+                return Err(A::Error::custom("duplicate key"));
             }
-            Some(code)
+            match bit {
+                1 => version = Some(map.next_value::<u64>()?),
+                2 => migrated = Some(map.next_value::<bool>()?),
+                4 => retry_budget = Some(map.next_value::<u64>()?),
+                _ => refused = Some(map.next_value::<Option<String>>()?),
+            }
         }
-    };
-    Ok(MigrationState { migrated: raw.migrated, restore_acknowledged: raw.restore_acknowledged, refused, retry_budget: raw.retry_budget as u8 })
+        let (Some(version), Some(migrated), Some(retry_budget), Some(refused)) = (version, migrated, retry_budget, refused) else {
+            return Err(A::Error::custom("missing key"));
+        };
+        if version != 1 || retry_budget > RETRY_BUDGET as u64 {
+            return Err(A::Error::custom("not a state this host wrote"));
+        }
+        let refused = match refused {
+            None => None,
+            Some(wire) => {
+                let code = Code::from_wire(&wire).ok_or_else(|| A::Error::custom("unknown refusal"))?;
+                // Only what `RecordRefused` may ever write: a code the ENGINE sends and no later run can fix. A
+                // retryable code or one of the island's own readings would mean the file was not written by this host.
+                if !code.engine_sent() || code.retryable() {
+                    return Err(A::Error::custom("not a refusal"));
+                }
+                Some(code)
+            }
+        };
+        Ok(MigrationState { migrated, refused, retry_budget: retry_budget as u8 })
+    }
+}
+
+/// STRICT parse: every deviation is an error, never a default and never «migrated».
+fn parse_state(text: &str) -> Result<MigrationState, StateError> {
+    serde_json::from_str(text).map_err(|_| StateError)
 }
 
 /// The journal port: the state file, or a fake in tests. A `save` is SYNCHRONOUS and `Ok` IS the confirmation the machine
@@ -451,7 +452,8 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
         engine,
         telegram: TelegramState::Disconnected,
         marker: state.migrated,
-        restore_acknowledged: state.restore_acknowledged,
+        // No ownership journal exists in this slice: the machine always starts ownerless.
+        restore_acknowledged: false,
         retry_budget: state.retry_budget,
     };
     let mut migration = Migration::new();
@@ -501,14 +503,10 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                     events.push(Event::RotatedSessionStored(true));
                 }
                 Action::RecordRestoreAcknowledged => {
-                    // PERSIST, then ack; adoption only on success, so a failed write cannot be carried to disk by a
-                    // later save of the same run.
-                    let next = MigrationState { restore_acknowledged: true, ..state.clone() };
-                    let ok = ports.journal.save(&next).is_ok();
-                    if ok {
-                        state = next;
-                    }
-                    events.push(Event::JournalWritten(ok));
+                    // Nothing is persisted: no ownership journal in this slice (the retirement slice brings it back).
+                    // `true` is honest for what follows — the presence question, whose `proved:false` answer copies —
+                    // and the deletion it could open needs a proof this host never builds.
+                    events.push(Event::JournalWritten(true));
                 }
                 // DEFENSIVE: with `proved:false` the machine never asks for either of these, and the keychain is
                 // READ-ONLY here. If it ever asks, the request is answered as not done and the machine ends the run

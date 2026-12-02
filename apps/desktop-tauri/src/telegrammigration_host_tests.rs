@@ -192,67 +192,35 @@ fn journal_state(journal: &FakeJournal) -> MigrationState {
 }
 
 /// A journal that recorded a restore of OUR triple: the executor never builds a proof on top of it.
-fn acknowledged() -> MigrationState {
-    MigrationState { restore_acknowledged: true, ..MigrationState::default() }
-}
-
 // ---- the copy-only core -------------------------------------------------------------------------------------------
 
 #[test]
-fn without_a_stored_fingerprint_the_run_only_copies() {
-    // Today's engine: R28 is not shipped, so no reply carries `stored`. The migration COPIES: keychain intact, no
-    // marker, no write, and the outcome says so.
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
-    let outcome = run(&keychain, &mut engine, &mut journal);
-
-    assert_eq!(outcome, Outcome::CopyOnly, "a presence without the engine's proof is not a deletion");
-    assert_eq!(keychain.entries(), 3, "the only durable copy of our session is kept");
-    let saved = journal_state(&journal);
-    assert!(saved.restore_acknowledged);
-    assert!(!saved.migrated, "copy-only never writes the marker");
-    assert_eq!(journal.saves, 1, "the acknowledgement is the only write of the run");
-    assert_eq!(engine.asks.len(), 3, "one presence question, the restore, the fresh presence question");
-}
-
-#[test]
-fn the_journal_is_on_disk_before_the_fresh_presence_question() {
-    // Rule 1: the machine asks for the journal write and waits. The executor persists it synchronously and only then
-    // feeds the ack that opens the fresh question; the fake journal records the order.
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
-    assert_eq!(journal.saves, 1, "one journal write and nothing else");
-    assert!(journal.state.as_ref().is_some_and(|s| s.restore_acknowledged && !s.migrated));
-}
-
-#[test]
-fn a_stored_fingerprint_that_matches_ours_still_only_copies() {
-    // The proof machinery exists in the machine and in `agentclient`, but this executor claims NO proof: even with a
-    // journal, an engine that says «present» and a `stored.fp` that is exactly ours, the run only copies. The machine
-    // answers `Action::Nothing`; the host reports `CopyOnly`; the keychain is untouched and no marker exists.
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::with(acknowledged());
-    let mut engine = FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
-    assert_eq!(keychain.entries(), 3, "a matching fingerprint buys nothing here: retirement is a later slice");
-    assert_eq!(journal.saves, 0, "nothing is written either");
-    assert!(!journal_state(&journal).migrated, "and no marker");
-    assert_eq!(engine.asks.len(), 1, "one presence question, no restore");
-}
-
-#[test]
-fn a_different_or_malformed_stored_fingerprint_never_changes_anything() {
-    for frame in [status_stored(true, FOREIGN_FP), status_malformed_fp()] {
+fn every_presence_only_copies_and_nothing_is_persisted() {
+    // Today's engine (no `stored.fp`), an answer carrying OUR fingerprint, one carrying a foreign one and a malformed
+    // one all read the same here: the executor claims no proof, so the run COPIES — keychain intact, no marker, and
+    // nothing written (the state file only ever holds a budget or a refusal).
+    for frame in [status(true), status_stored(true, OUR_FP), status_stored(true, FOREIGN_FP), status_malformed_fp()] {
         let keychain = FakeKeychain::complete();
-        let mut journal = FakeJournal::with(acknowledged());
-        let mut engine = FakeEngine::scripted(vec![burst(&[frame.clone()])]);
+        let mut journal = FakeJournal::default();
+        let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[frame.clone()])]);
         assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly, "{frame}");
-        assert_eq!(keychain.entries(), 3, "{frame}");
-        assert!(!journal_state(&journal).migrated, "{frame}");
+        assert_eq!(keychain.entries(), 3, "the only durable copy of our session is kept: {frame}");
+        assert_eq!(journal.saves, 0, "nothing is persisted on a copy-only run: {frame}");
+        assert!(journal.state.is_none(), "{frame}");
+        assert_eq!(engine.asks.len(), 3, "presence, the restore, the fresh presence: {frame}");
     }
+}
+
+#[test]
+fn the_acknowledgement_is_answered_without_writing_anything() {
+    // Rule 1: this slice has NO ownership journal. The machine asks for the acknowledgement and the host answers `true`
+    // without persisting anything (there is nothing to confirm), and the next action is the presence question.
+    let keychain = FakeKeychain::complete();
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
+    assert_eq!(journal.saves, 0, "the acknowledgement is answered, never written");
+    assert!(journal.state.is_none(), "nothing to confirm and nothing to trust");
 }
 
 #[test]
@@ -286,9 +254,7 @@ fn a_broadcast_taken_by_the_gate_still_never_touches_the_keychain() {
 
     assert_eq!(outcome, Outcome::CopyOnly);
     assert_eq!(keychain.entries(), 3, "the keychain was the only copy of OUR session all along");
-    let saved = journal_state(&journal);
-    assert!(saved.restore_acknowledged, "the false ownership bought a journal write and a question, nothing else");
-    assert!(!saved.migrated);
+    assert_eq!(journal.saves, 0, "the false ownership bought a question and nothing else");
 }
 
 #[test]
@@ -304,9 +270,8 @@ fn a_rotated_session_is_the_engines_and_the_keychain_is_never_written() {
         burst(&[status(true)]),
     ]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
-    assert_eq!(journal.saves, 1, "the acknowledgement only");
-    assert!(journal_state(&journal).restore_acknowledged);
-    assert!(!journal_state(&journal).migrated);
+    assert_eq!(journal.saves, 0, "nothing is written for a rotated session either");
+    assert!(journal.state.is_none());
     assert_eq!(keychain.snapshot().get(secrets::TELEGRAM_SESSION).map(String::as_str), Some(SESSION), "the keychain copy is untouched");
     assert_eq!(keychain.entries(), 3);
     assert_eq!(engine.asks.len(), 3);
@@ -326,19 +291,6 @@ fn within_one_burst_the_refusal_wins_over_a_broadcast() {
 }
 
 // ---- the journal write is the gate -------------------------------------------------------------------------------
-
-#[test]
-fn a_journal_write_that_fails_stops_the_run() {
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal { fail_save: true, ..FakeJournal::default() };
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
-    let outcome = run(&keychain, &mut engine, &mut journal);
-
-    assert_eq!(outcome, Outcome::Surface(Code::Failed));
-    assert_eq!(keychain.entries(), 3, "nothing is touched on a journal that is not on disk");
-    assert!(journal.state.is_none(), "the unconfirmed journal is not trusted in memory either");
-    assert_eq!(engine.asks.len(), 2, "the fresh presence question is never asked");
-}
 
 // ---- the retry budget is the host's ------------------------------------------------------------------------------
 
@@ -401,17 +353,6 @@ fn a_session_conflict_touches_nothing_and_returns_the_code() {
     assert_eq!(keychain.entries(), 3, "no journal, no restore, no write, no marker");
     assert!(journal.state.is_none(), "nothing is persisted for a conflict");
     assert_eq!(engine.asks.len(), 1);
-}
-
-#[test]
-fn a_journalled_ownership_with_an_empty_store_is_session_lost() {
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::with(acknowledged());
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::SessionLost));
-    assert_eq!(keychain.entries(), 3, "the only durable copy stays");
-    assert!(!journal_state(&journal).migrated);
-    assert_eq!(engine.asks.len(), 1, "nothing is re-sent");
 }
 
 // ---- the file decides ----------------------------------------------------------------------------------------------
@@ -565,7 +506,7 @@ fn no_credential_reaches_a_debug_line_or_an_outcome() {
         Outcome::Refused(Code::TelegramSessionInvalid),
         Outcome::AlreadyRan,
     ];
-    let state = MigrationState { migrated: true, restore_acknowledged: true, refused: Some(Code::Failed), retry_budget: 0 };
+    let state = MigrationState { migrated: true, refused: Some(Code::Failed), retry_budget: 0 };
     let printed: Vec<String> = outcomes.iter().map(|o| format!("{o:?}")).chain([format!("{state:?}"), format!("{:?}", FileState::new("/nowhere"))]).collect();
     for line in printed {
         for secret in [HASH, SESSION, ROTATED] {
@@ -592,14 +533,13 @@ fn fresh_dir(tag: &str) -> PathBuf {
 
 fn state_text(state: &MigrationState) -> String {
     format!(
-        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"refused\":{},\"retryBudget\":{}}}",
+        "{{\"version\":1,\"migrated\":{},\"retryBudget\":{},\"refused\":{}}}",
         state.migrated,
-        state.restore_acknowledged,
+        state.retry_budget,
         match state.refused {
             Some(code) => format!("\"{}\"", code.as_str()),
             None => "null".to_owned(),
-        },
-        state.retry_budget
+        }
     )
 }
 
@@ -609,12 +549,14 @@ fn the_state_file_round_trips_private_and_atomically() {
     let mut file = FileState::new(&dir);
     assert_eq!(FileState::load(&file), Ok(None), "an absent file is not an error: a first run starts from defaults");
     assert_eq!(file.load(), Ok(None));
-    let state = MigrationState { migrated: false, restore_acknowledged: true, refused: None, retry_budget: 2 };
+    let state = MigrationState { migrated: false, refused: None, retry_budget: 2 };
     file.save(&state).expect("the state file is written");
     assert_eq!(std::fs::read_to_string(dir.join(STATE_FILE)).unwrap(), state_text(&state), "the persisted shape is the contract");
     assert_eq!(file.load(), Ok(Some(state)));
     // The marker and the refusal persist their own shapes, and only the file is left behind (no temp file).
-    let marked = MigrationState { migrated: true, restore_acknowledged: true, refused: Some(Code::TelegramSessionInvalid), retry_budget: 0 };
+    // `migrated:true` is the retirement marker: this slice READS it, so the format must round-trip it even though the
+    // copy-only host never writes it.
+    let marked = MigrationState { migrated: true, refused: Some(Code::TelegramSessionInvalid), retry_budget: 0 };
     file.save(&marked).expect("the marker is written");
     assert_eq!(file.load(), Ok(Some(marked)));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the temp file is renamed, never left behind");
@@ -675,31 +617,37 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
     let dir = fresh_dir("shapes");
     let path = dir.join(STATE_FILE);
     let file = FileState::new(&dir);
+    let state = "{\"version\":1,\"migrated\":false,\"retryBudget\":3,\"refused\":null}";
     for text in [
         "",
         "{not json",
         "[]",
         "{}",
-        // Version 2 is not ours.
-        "{\"version\":2,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
-        // The SEVEN-key shape this branch wrote before the simplification, and the SIX-key one: no compatibility path
-        // exists, because the only writer of that shape is this unmerged branch itself (README, REG-001).
+        // A POSITIONAL ARRAY is not a state: the visitor only knows a map (field order must never become the format).
+        "[1,false,3,null]",
+        "[1,false,null,3]",
+        // A MISSING key is refused, `refused` included: a defaulted `Option` would accept a file this host never wrote.
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3}",
+        "{\"version\":1,\"retryBudget\":3,\"refused\":null}",
+        "{\"migrated\":false,\"retryBudget\":3,\"refused\":null}",
+        // A DUPLICATE key is refused (the last one would silently win).
+        "{\"version\":1,\"migrated\":false,\"migrated\":true,\"retryBudget\":3,\"refused\":null}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3,\"retryBudget\":2,\"refused\":null}",
+        // An UNKNOWN key is refused, including every older shape of this still-unmerged branch (README, REG-001).
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"retryBudget\":3,\"refused\":null}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"restoreEntries\":null,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"refused\":null,\"retryBudget\":3}",
-        // An extra key is a file this host never writes.
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3,\"extra\":true}",
-        "{\"version\":1,\"migrated\":\"yes\",\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":0,\"refused\":null,\"retryBudget\":3}",
-        // A DUPLICATE key is refused: a `Value` would keep the last one and read the first of these as «migrated».
-        "{\"version\":1,\"migrated\":false,\"migrated\":true,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreAcknowledged\":true,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":7,\"retryBudget\":3}",
-        // A retryable code, or one only the island can read, is not a refusal the host writes.
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":\"rate_limited\",\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":\"session_conflict\",\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":4}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":-1}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3.5}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3,\"refused\":null,\"extra\":true}",
+        // Wrong types, another version, a budget outside `0..=3`.
+        "{\"version\":1,\"migrated\":\"yes\",\"retryBudget\":3,\"refused\":null}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":\"3\",\"refused\":null}",
+        "{\"version\":2,\"migrated\":false,\"retryBudget\":3,\"refused\":null}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":4,\"refused\":null}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":-1,\"refused\":null}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3.5,\"refused\":null}",
+        // A refusal must be a code the ENGINE sends and no later run can fix.
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3,\"refused\":7}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3,\"refused\":\"rate_limited\"}",
+        "{\"version\":1,\"migrated\":false,\"retryBudget\":3,\"refused\":\"session_conflict\"}",
     ] {
         std::fs::write(&path, text).unwrap();
         // A real state file is 0600: without this the MODE would refuse every shape and the parser would never be
@@ -710,6 +658,20 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert_eq!(file.load(), Err(StateError), "{text:?} must never be read as a state (never as «migrated»)");
+    }
+    // The valid shape (four keys, in the canonical order) reads back, and it is what `save` writes.
+    std::fs::write(&path, state).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert_eq!(file.load(), Ok(Some(MigrationState { migrated: false, refused: None, retry_budget: 3 })), "the canonical shape reads");
+    std::fs::write(&path, "{not json").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     // A file nobody could read is NEVER replaced by a save of this host either.
     let mut writable = FileState::new(&dir);
@@ -724,11 +686,14 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
 
 #[test]
 fn a_failed_directory_step_is_never_a_confirmation() {
-    // The three call sites of a journal save (ack, refusal, budget): a failed directory step is an error at each.
+    // The two call sites of a state save (a refusal and the budget): a failed directory step is an error at each, and
+    // the run ends as `failed` — a budget nobody could confirm is never reported as a retry.
+    // `written` is TRUE in both rows on purpose: the rename happened and only the directory step failed, so the file
+    // lingers with a budget at worst one decrement behind, or a refusal the run already surfaced. That stale state is
+    // HARMLESS here because nothing about ownership is ever read from it.
     for (tag, kind, bursts, engine, expected, written, kept) in [
-        ("dirs-ack", 1, vec![burst(&[status(false)]), burst(&[connected()])], EngineState::Reachable, Outcome::Surface(Code::Failed), false, 3),
-        ("dirs-refusal", 1, vec![burst(&[status(false)]), burst(&[error("telegram_session_invalid")])], EngineState::Reachable, Outcome::Surface(Code::Failed), false, 3),
-        ("dirs-budget", 2, Vec::new(), EngineState::Unreachable, Outcome::Surface(Code::Failed), false, 3),
+        ("dirs-refusal", 1, vec![burst(&[status(false)]), burst(&[error("telegram_session_invalid")])], EngineState::Reachable, Outcome::Surface(Code::Failed), true, 3),
+        ("dirs-budget", 2, Vec::new(), EngineState::Unreachable, Outcome::Surface(Code::Failed), true, 3),
     ] {
         let dir = fresh_dir(tag);
         let mut file = FileState::new(&dir);
@@ -737,42 +702,6 @@ fn a_failed_directory_step_is_never_a_confirmation() {
         assert_eq!((run_with(&keychain, &mut scripted, &mut file, &Once::new(), engine), file.load().unwrap().is_some(), keychain.entries()), (expected, written, kept), "{tag}");
         let _ = std::fs::remove_dir_all(dir);
     }
-}
-
-#[test]
-fn an_unconfirmed_first_journal_is_removed_and_a_previous_state_stays() {
-    let dir = fresh_dir("unconfirmed-first");
-    let previous = MigrationState { retry_budget: 2, ..MigrationState::default() };
-    let mut file = FileState::new(&dir);
-    fail_dir(2);
-    assert_eq!(file.save(&previous), Err(StateError));
-    assert!(!dir.join(STATE_FILE).exists(), "an unconfirmed FIRST journal never lingers");
-    file.save(&previous).expect("the first confirmed save");
-    fail_dir(2);
-    assert_eq!(file.save(&MigrationState { retry_budget: 1, ..previous.clone() }), Err(StateError));
-    assert_eq!(FileState::new(&dir).load().map(|state| state.is_some_and(|state| state.retry_budget == 2)), Ok(true), "the PREVIOUS bytes are back, never the unconfirmed new state");
-    let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn an_unconfirmed_acknowledgement_never_survives_a_failed_directory_step() {
-    // R1-001: a budget-only state exists, the restore is acknowledged and the DIRECTORY step of that save fails. The
-    // previous bytes go back, so the next start sees no acknowledgement nobody confirmed: it restores again instead of
-    // trusting the engine's store (copy-only) or declaring our session lost.
-    let dir = fresh_dir("unconfirmed-ack");
-    let budget_only = MigrationState { retry_budget: 2, ..MigrationState::default() };
-    FileState::new(&dir).save(&budget_only).expect("the budget-only state");
-    let keychain = FakeKeychain::complete();
-    fail_dir(1);
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()])]);
-    assert_eq!(run(&keychain, &mut engine, &mut FileState::new(&dir)), Outcome::Surface(Code::Failed));
-    assert_eq!(FileState::new(&dir).load(), Ok(Some(budget_only)), "the unconfirmed acknowledgement is gone");
-    assert_eq!(keychain.entries(), 3);
-    // A fresh process (fresh guard, fresh FileState): presence, restore, presence. Three asks = the restore happened.
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut FileState::new(&dir)), Outcome::CopyOnly);
-    assert_eq!(engine.asks.len(), 3, "the restore is attempted again: no unconfirmed ownership");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -819,7 +748,7 @@ fn a_group_or_world_writable_directory_is_never_written() {
 fn a_failed_write_keeps_the_previous_state_untouched() {
     let dir = fresh_dir("failed-write");
     let mut file = FileState::new(&dir);
-    let first = MigrationState { restore_acknowledged: true, ..MigrationState::default() };
+    let first = MigrationState { retry_budget: 2, ..MigrationState::default() };
     file.save(&first).unwrap();
     let before = std::fs::read(dir.join(STATE_FILE)).unwrap();
     // A leftover temp file under OUR name makes the next create_new fail: the write is refused and the old file stays.
