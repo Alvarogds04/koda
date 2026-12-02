@@ -2008,7 +2008,7 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
 | the retry budget of the attempt is already 0 (unreachable, `unknown` presence, retryable refusal) | ONE `Surface` + `Done`: `unavailable` for the first two, the refusal's own code for the third | kept |
 | no keychain entry, engine holds a session, no journal | `AskSecretStatus` → `Surface(session_conflict)` | untouched |
-| the keychain holds a REPLACEMENT triple (another account, a re-authorised session) while we hold the journal | the fresh `stored.fp` proves the ENGINE, the journalled per-entry digests prove the KEYCHAIN: an entry whose digest differs is kept | the replacement is never deleted |
+| the keychain holds a REPLACEMENT triple (another account, a re-authorised session) while we hold the journal | ALL-OR-NOTHING: the journal is re-confirmed durable, then every PRESENT entry is compared with its journalled digest | untouched, no marker, `failed` |
 | no keychain entry, engine holds OUR session (journal + a fresh `stored.fp` == `restoreFingerprint`) | `AskSecretStatus` → delete (no-ops) → `WriteMarker` | empty |
 | no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
 | partial triple, presence `absent` | `AskSecretStatus` → `Nothing` | kept (partial) |
@@ -2049,9 +2049,13 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
    acknowledgement. `refused` is the last non-retryable refusal, `retryBudget` is the counter of the next attempt. Fill
    `Context` from it plus the keychain (`secrets::telegram_credentials`-shaped read) and the engine state. If `refused`
    is set, do not start the migration at all (a later slice decides how the person clears it).
-   `restoreEntries` is `null` with it and then one digest per entry (`apiId`, `apiHash`, `session`; 32 lowercase hex) of the
-   same values, in the SAME save: the deletion re-reads each entry and retires only the one whose digest still matches (a
-   replacement triple is never deleted), and a save counts only once the directory `fsync` of the rename succeeded.
+   A SIX-key file from the pre-`1b2afdc` build is REFUSED, not migrated: that writer exists only in this feature branch
+   (first added in `cea4bb5`, never merged into `release/0.2`, never pushed), `git grep` finds no production caller of
+   `run_once`/`FileState`, and S1/S2a/S2b-1 are pure machine code — nothing outside this branch ever wrote one.
+   `restoreEntries` is `null` with it and then one digest per entry (`apiId`, `apiHash`, `session`; 32 lowercase hex) of
+   the same values, in the SAME save. Before deleting, the journal is RE-CONFIRMED durable (its file `fsync` plus the
+   island directory `fsync`, on every run including one that loaded the journal) and ALL present entries must match a
+   digest: one that differs keeps every entry untouched and surfaces `failed` (a person clears it, DEUDA-0.3).
    **Who owns the retry counter: the HOST, not the machine.** `Context::retry_budget` is the number of attempts the
    run still has, and the host stores `Migration::retries_left()` after every attempt that answered `RetryLater`
    (success, a refusal, an `unknown` presence: all spend the same counter). A refusal or an unreachable engine makes

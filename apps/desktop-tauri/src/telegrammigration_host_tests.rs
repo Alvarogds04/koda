@@ -104,6 +104,9 @@ struct FakeJournal {
     fail_save_at: Option<usize>,
     corrupt: bool,
     saves: usize,
+    /// The durability re-confirmation fails (a journal that is visible but not on disk).
+    fail_confirm: bool,
+    confirms: usize,
 }
 
 impl FakeJournal {
@@ -125,6 +128,13 @@ impl Journal for FakeJournal {
             return Err(JournalError);
         }
         self.state = Some(state.clone());
+        Ok(())
+    }
+    fn confirm_durable(&mut self) -> Result<(), JournalError> {
+        self.confirms += 1;
+        if self.fail_confirm {
+            return Err(JournalError);
+        }
         Ok(())
     }
 }
@@ -585,6 +595,7 @@ fn a_crash_between_the_deletions_and_the_marker_converges_on_the_next_run() {
     // idempotent deletions are re-issued (all missing = ok) and the marker is written.
     let mut second = FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]);
     assert_eq!(run(&keychain, &mut second, &mut journal), Outcome::Nothing);
+    assert_eq!(journal.confirms, 2, "EVERY run that deletes re-confirms, including the one that loads the journal");
     assert!(journal_state(&journal).migrated, "the marker closes the move");
     assert_eq!(second.asks.len(), 1, "one fresh presence question, and no restore is re-sent");
 }
@@ -592,20 +603,41 @@ fn a_crash_between_the_deletions_and_the_marker_converges_on_the_next_run() {
 #[test]
 fn a_replacement_triple_in_the_keychain_is_never_deleted() {
     let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
-    // Another account's triple (all three differ): nothing here is ours, so nothing is deleted (the marker still closes).
+    let stored = |keychain: &FakeKeychain, journal: &mut FakeJournal| run(keychain, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), journal);
+    // ALL-OR-NOTHING: another account's triple (all three differ) ⇒ nothing deleted, no marker, the run surfaces failed.
     let other = FakeKeychain::new(Some(("20405129", "9f3c1d9ae2b74c05d61fa8b3c0e7d294", ROTATED)));
-    assert_eq!(run(&other, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut FakeJournal::with(journalled.clone())), Outcome::Nothing);
-    assert_eq!(other.entries(), 3, "the replacement is the person's: untouched");
-    // Only the session was replaced: the two entries that ARE ours go, the re-authorised session stays.
+    let mut journal = FakeJournal::with(journalled.clone());
+    assert_eq!(stored(&other, &mut journal), Outcome::Surface(Code::Failed));
+    assert_eq!((other.entries(), journal_state(&journal).migrated), (3, false), "the replacement is the person's");
     let ours = FakeKeychain::complete();
     ours.write(secrets::TELEGRAM_SESSION, ROTATED).unwrap();
+    let mut journal = FakeJournal::with(journalled.clone());
+    assert_eq!(stored(&ours, &mut journal), Outcome::Surface(Code::Failed));
+    assert_eq!((ours.entries(), journal_state(&journal).migrated), (3, false), "one different present entry keeps them all");
+    let partial = FakeKeychain::new(Some((API_ID, HASH, ROTATED)));
+    partial.write(secrets::TELEGRAM_SESSION, SESSION).unwrap();
+    partial.delete(secrets::TELEGRAM_API_ID).unwrap();
+    let mut journal = FakeJournal::with(journalled.clone());
+    assert_eq!(stored(&partial, &mut journal), Outcome::Nothing);
+    assert_eq!((partial.entries(), journal_state(&journal).migrated), (0, true), "the remaining entries were ours");
+    // One REMAINING entry replaced after a partial delete: nothing is deleted, no marker.
+    let partial = FakeKeychain::new(Some((API_ID, HASH, ROTATED)));
+    partial.delete(secrets::TELEGRAM_API_HASH).unwrap();
     let mut journal = FakeJournal::with(journalled);
-    assert_eq!(run(&ours, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut journal), Outcome::Nothing);
-    assert_eq!((ours.entries(), ours.read(secrets::TELEGRAM_SESSION).unwrap().as_deref()), (1, Some(ROTATED)), "the re-authorised session is kept");
-    assert!(journal_state(&journal).migrated);
+    assert_eq!(stored(&partial, &mut journal), Outcome::Surface(Code::Failed));
+    assert_eq!((partial.entries(), journal_state(&journal).migrated), (2, false), "the api id and the replaced session stay");
 }
 
-// ---- (m) a refusal nobody can fix is recorded and never re-sent ---------------------------------------------------
+// ---- (m) a refusal nobody can fix is recorded and never re-sent ---
+
+#[test]
+fn a_deletion_needs_the_journal_reconfirmed_as_durable() {
+    let keychain = FakeKeychain::complete();
+    let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
+    let mut journal = FakeJournal { fail_confirm: true, ..FakeJournal::with(journalled) };
+    assert_eq!(run(&keychain, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut journal), Outcome::Surface(Code::Failed));
+    assert_eq!((keychain.entries(), journal.confirms, journal_state(&journal).migrated), (3, 1, false), "an unconfirmed journal deletes nothing");
+}
 
 #[test]
 fn a_recorded_refusal_is_never_resent() {
@@ -857,6 +889,34 @@ fn a_failed_directory_step_is_never_a_confirmation() {
         assert_eq!((run_with(&keychain, &mut scripted, &mut file, &Once::new(), engine), keychain.entries()), (expected, kept), "{tag}");
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn confirm_durable_propagates_every_sync_error() {
+    let dir = fresh_dir("confirm-durable");
+    let mut file = FileState::new(&dir);
+    file.save(&MigrationState::default()).expect("the journal is written");
+    assert_eq!(FileState::confirm_durable(&mut FileState::new(&dir)), Ok(()), "a durable journal confirms");
+    for kind in [3, 4, 5] {
+        fail_dir(kind);
+        assert_eq!(FileState::confirm_durable(&mut FileState::new(&dir)), Err(StateError), "kind {kind}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unconfirmed_first_journal_is_removed_and_a_previous_state_stays() {
+    let dir = fresh_dir("unconfirmed-first");
+    let previous = MigrationState { retry_budget: 2, ..MigrationState::default() };
+    let mut file = FileState::new(&dir);
+    fail_dir(2);
+    assert_eq!(file.save(&previous), Err(StateError));
+    assert!(!dir.join(STATE_FILE).exists(), "an unconfirmed FIRST journal never lingers");
+    file.save(&previous).expect("the first confirmed save");
+    fail_dir(2);
+    assert_eq!(file.save(&MigrationState { retry_budget: 1, ..previous.clone() }), Err(StateError));
+    assert_eq!(FileState::new(&dir).load().map(|state| state.is_some_and(|state| state.retry_budget == 1)), Ok(true), "kept, not unlinked");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

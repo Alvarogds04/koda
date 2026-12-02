@@ -25,8 +25,8 @@
 //!    rotation, of the rotated session we stored), in the SAME atomic write as `restoreAcknowledged:true`. A
 //!    `present:true` is upgraded to `StatusAnswer::Present { proved }` only by [`presence_proved`], and only from the
 //!    reply to the presence question THIS executor just asked: `stored.fp` must equal the JOURNALLED fingerprint. The
-//!    CURRENT keychain is never consulted — after a halfway delete or a crash before the marker it is partial or empty,
-//!    and the journalled proof is exactly what lets that next run delete the leftovers and close. No fingerprint (today's
+//!    CURRENT keychain is never consulted FOR THE PROOF — after a halfway delete or a crash before the marker it is
+//!    partial or empty, and the journalled proof is what lets that next run delete the leftovers. No fingerprint (today's
 //!    engine: R28 is not shipped), a malformed one or a mismatching one means `proved:false`: the run COPIES — keychain
 //!    kept, no marker. A run with no journal (never restored by us) has no fingerprint and therefore never a proof. A
 //!    run whose journal was already durable (a previous run, or a crash after the write) asks exactly ONE presence
@@ -192,11 +192,29 @@ impl FileState {
         parse_state(text).map(Some)
     }
 
+    /// Re-confirm the state file and its directory are on disk. The test seam is the same `DIR_FAILURE` cell, with kinds
+    /// of its own: `3` = the file's `sync_all` fails, `4`/`5` = the directory's open/`sync_all` fails (`1`/`2` are save's).
+    pub fn confirm_durable(&mut self) -> Result<(), StateError> {
+        // Only ITS kinds are taken: a save's injection (1/2) stays armed for the save that follows.
+        #[cfg(test)]
+        let injected = DIR_FAILURE.with(|cell| if (3..=5).contains(&cell.get()) { cell.replace(0) } else { 0 });
+        #[cfg(not(test))]
+        let injected = 0u8;
+        let file = std::fs::File::open(self.path()).map_err(|_| StateError)?;
+        if injected == 3 {
+            return Err(StateError);
+        }
+        file.sync_all().map_err(|_| StateError)?;
+        sync_directory(&self.dir, match injected { 4 => 1, 5 => 2, _ => 0 }).map_err(|_| StateError)
+    }
+
     /// Write the state atomically, 0600, into a private directory that MUST already exist (the island does; nothing is
     /// created here). A state nobody can read is NEVER replaced (the run that found it stops first; this is the second
     /// lock, the same rule the specialists store follows).
     pub fn save(&mut self, state: &MigrationState) -> Result<(), StateError> {
-        self.load()?;
+        // Whether a state already existed decides what an UNCONFIRMED save may remove (see the unix branch below).
+        #[cfg_attr(not(unix), allow(unused_variables))]
+        let had_state = self.load()?.is_some();
         let text = state_text(state);
         if text.len() > STATE_MAX_BYTES {
             return Err(StateError);
@@ -239,7 +257,13 @@ impl FileState {
             let dir_failure = DIR_FAILURE.with(|cell| cell.replace(0));
             #[cfg(not(test))]
             let dir_failure = 0u8;
-            sync_directory(&self.dir, dir_failure).map_err(|_| StateError)?;
+            if sync_directory(&self.dir, dir_failure).is_err() {
+                // An UNCONFIRMED save never leaves a journal a later run would trust: unlink it if it was the FIRST.
+                if !had_state {
+                    let _ = std::fs::remove_file(self.path());
+                }
+                return Err(StateError);
+            }
             Ok(())
         }
         #[cfg(not(unix))]
@@ -359,6 +383,9 @@ fn parse_state(text: &str) -> Result<MigrationState, StateError> {
 pub trait Journal {
     fn load(&self) -> Result<Option<MigrationState>, JournalError>;
     fn save(&mut self, state: &MigrationState) -> Result<(), JournalError>;
+    /// Re-confirm the journal is ON DISK (the file's `sync_all` and the island directory's): called immediately before a
+    /// deletion, including on a run that loaded a journal another process wrote. An unconfirmed journal is no licence.
+    fn confirm_durable(&mut self) -> Result<(), JournalError>;
 }
 
 impl Journal for FileState {
@@ -367,6 +394,9 @@ impl Journal for FileState {
     }
     fn save(&mut self, state: &MigrationState) -> Result<(), JournalError> {
         FileState::save(self, state).map_err(|_| JournalError)
+    }
+    fn confirm_durable(&mut self) -> Result<(), JournalError> {
+        FileState::confirm_durable(self).map_err(|_| JournalError)
     }
 }
 
@@ -535,12 +565,11 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                     events.push(Event::JournalWritten(ok));
                 }
                 Action::DeleteKeychainEntries => {
-                    // Per entry, idempotent AND bound to the journalled digests: only the entries we migrated are deleted.
-                    let ours = state.restore_entries.as_ref();
-                    let report = DeleteReport {
-                        api_id: delete_ours(ports.keychain, KEYCHAIN_ENTRIES[0], "apiId", ours.map(|o| &o[0])),
-                        api_hash: delete_ours(ports.keychain, KEYCHAIN_ENTRIES[1], "apiHash", ours.map(|o| &o[1])),
-                        session: delete_ours(ports.keychain, KEYCHAIN_ENTRIES[2], "session", ours.map(|o| &o[2])),
+                    // Nothing is deleted unless the journal is durable AND every PRESENT entry is the journalled generation.
+                    let report = if ports.journal.confirm_durable().is_err() {
+                        DeleteReport::all(false)
+                    } else {
+                        delete_journalled(ports.keychain, state.restore_entries.as_ref())
                     };
                     events.push(Event::KeychainDeleted(report));
                 }
@@ -579,14 +608,23 @@ fn terminal(copy_only: bool) -> Outcome {
     }
 }
 
-/// Delete a missing entry or a matching digest; a DIFFERENT value is somebody else's (kept, counted ok), never deleted.
-fn delete_ours(store: &dyn SecretStore, key: &str, name: &str, ours: Option<&String>) -> bool {
-    match (store.read(key), ours) {
-        (Ok(None), _) => true,
-        (Ok(Some(current)), Some(ours)) => entry_digest(name, &current) != *ours || store.delete(key).is_ok(),
-        (Ok(Some(_)), None) => false,
-        (Err(_), _) => false,
+/// Read every PRESENT entry FIRST: if ANY of them is not the journalled generation, the keychain belongs to somebody else
+/// now and NOTHING is deleted — no marker, `failed`, clearing is a person action (DEUDA-0.3). Only when every present
+/// entry matches are the matching ones deleted (missing = ok, which is what lets a re-run converge).
+fn delete_journalled(store: &dyn SecretStore, ours: Option<&[String; 3]>) -> DeleteReport {
+    let current: Result<Vec<Option<String>>, StoreError> = KEYCHAIN_ENTRIES.iter().map(|key| store.read(key)).collect();
+    let (Ok(current), Some(ours)) = (current, ours) else { return DeleteReport::all(false) };
+    let changed = current.iter().zip(["apiId", "apiHash", "session"]).zip(ours).any(|((current, name), digest)| current.as_deref().is_some_and(|value| entry_digest(name, value) != *digest));
+    if changed {
+        return DeleteReport::all(false);
     }
+    let mut results = [true; 3];
+    for (index, key) in KEYCHAIN_ENTRIES.iter().enumerate() {
+        if current[index].is_some() {
+            results[index] = store.delete(key).is_ok();
+        }
+    }
+    DeleteReport { api_id: results[0], api_hash: results[1], session: results[2] }
 }
 
 /// The one presence question of a run: one request, one burst, one answer. Frames of the burst that are not the answer
