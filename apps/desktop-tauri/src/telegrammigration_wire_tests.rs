@@ -218,9 +218,29 @@ fn only_the_frames_the_request_can_be_answered_with_answer_it() {
         let send = Box::new(move |_line: &str| script.iter().all(|burst| reply.send(burst.clone()).is_ok()));
         let mut engine = ConnEngine::new(send, rx, ms(50));
         let answer = engine.ask(&request).expect("one of the bursts is the answer");
-        // A `telegram_status` is judged by its STATE (the only one that can answer), everything else by its type.
-        assert_eq!(answer[0].get("state").and_then(Value::as_str).unwrap_or(expected), expected, "{bursts:?}");
+        match answer[0]["type"].as_str().expect("a typed frame") {
+            // A status answers only with its STATE; every other reply is judged by its TYPE, directly.
+            "telegram_status" => assert_eq!(answer[0]["state"], json!(expected), "{bursts:?}"),
+            kind => assert_eq!(kind, expected, "{bursts:?}"),
+        }
         assert_eq!(engine.broadcasts().len(), bursts.len() - 1, "everything before it is a broadcast: {bursts:?}");
+    }
+}
+
+#[test]
+fn a_reply_already_queued_is_read_even_with_no_time_left() {
+    // CV-001: the deadline bounds the WAIT, not the reading. A zero timeout with the reply already in the channel is
+    // answered; a non-answer burst before it is drained as a broadcast and the reply still wins.
+    let connecting = || vec![json!({ "type": "telegram_status", "state": "connecting" })];
+    for bursts in [vec![status()], vec![connecting(), status()]] {
+        let (tx, rx) = mpsc::channel();
+        let script = bursts.clone();
+        let reply = tx.clone();
+        let send = Box::new(move |_line: &str| script.iter().all(|burst| reply.send(burst.clone()).is_ok()));
+        let mut engine = ConnEngine::new(send, rx, Duration::ZERO);
+        let answer = engine.ask(&presence()).expect("a queued reply is the answer, even with no time left");
+        assert_eq!(answer[0]["type"], json!("secret_status"), "{bursts:?}");
+        assert_eq!(engine.broadcasts().len(), bursts.len() - 1, "the status before it is a broadcast: {bursts:?}");
     }
 }
 
@@ -247,10 +267,12 @@ fn a_non_answer_burst_does_not_extend_the_deadline() {
     let mut engine = ConnEngine::new(Box::new(|_line: &str| true), rx, ms(100));
     let started = std::time::Instant::now();
     assert_eq!(engine.ask(&presence()), None);
-    assert!(engine.broadcasts().len() > 0, "every non-answer burst is kept as a broadcast");
     let elapsed = started.elapsed();
     assert!(elapsed >= ms(100), "the deadline is honoured: {elapsed:?}");
     assert!(elapsed < ms(250), "and it is not extended by each burst: {elapsed:?}");
+    // None of them is dropped: once the feeder is done the channel is empty, so the count is ONLY what the ask buffered.
+    std::thread::sleep(ms(500));
+    assert_eq!(engine.broadcasts().len(), 20, "every non-answer burst is kept");
 }
 
 fn status() -> Vec<Value> {

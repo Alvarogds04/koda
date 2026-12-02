@@ -13,15 +13,20 @@
 //!   so an answer is recognised by the SHAPE its request can be answered with: a burst is the answer only when it carries
 //!   a frame of that closed set, and a burst without one is entirely a broadcast (buffered, one deadline).
 //!
-//! The honest limit: another client's `telegram_status{connected}` is indistinguishable from a restore reply here; the
-//! machine's `RestoreAnswerGate` and the copy-only posture keep it safe, and a late reply is drained as a broadcast.
+//! **Accepted limit** (R3-001/R4-001), until the engine echoes a request id (R29): the wire carries none, so at this
+//! layer another client's `telegram_status{connected}` is indistinguishable from a restore reply, and a LATE reply to a
+//! timed-out ask can match the next ask by shape. It is safe TODAY only because the executor is copy-only: it never
+//! deletes or writes a keychain entry, never writes `migrated`, and persists only a retry budget or a refusal — so the
+//! worst a misattributed answer causes is a wrongly judged ATTEMPT (a retry, `session_conflict` or `failed` shown to the
+//! person), never a lost credential. The real fix is an echoed `reqId` on those replies (R29); until then the retirement
+//! slice (deletion) MUST NOT be built on this adapter.
 //!
 //! U2 (not this unit) is what calls these: it maps the view, runs the executor once and publishes the notice.
 
 use crate::telegrammigration::{Code, EngineState, TelegramState};
 use crate::telegrammigration_host::{Engine, Outcome};
 use serde_json::Value;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -156,6 +161,17 @@ impl Engine for ConnEngine {
         }
         let deadline = std::time::Instant::now() + self.timeout;
         loop {
+            // POLL first, and drain everything already queued, before the deadline is consulted: the deadline bounds
+            // the WAIT, never the reading (CV-001: a reply queued under a zero timeout must not be lost to the clock).
+            match self.rx.try_recv() {
+                Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(burst),
+                Ok(burst) => {
+                    self.pending.extend(burst); // no expected frame: entirely a broadcast
+                    continue;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return None,
+            }
             let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
             match self.rx.recv_timeout(remaining) {
                 Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(burst),

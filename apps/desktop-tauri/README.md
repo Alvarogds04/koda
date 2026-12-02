@@ -2147,9 +2147,15 @@ globals, no keychain and no socket:
   never written), drains what already arrived as a BROADCAST, sends, and returns the first burst carrying a frame that
   request can be answered with — `secret_status`/`error`, or `telegram_session`/`error`/`telegram_status{connected}` —
   whole and in order; a burst without one is a broadcast and the whole wait is ONE deadline. A send failure or a timeout
-  is `None`, never an empty answer. Another client's `telegram_status{connected}` is indistinguishable from a restore
-  reply here: `RestoreAnswerGate`, the copy-only posture and the next ask's drain (only `telegram_status` is ever used)
-  keep that safe.
+  is `None`, never an empty answer. The deadline bounds the wait, never the reading: a reply already queued is read even
+  when no time is left.
+
+**Accepted limit** (R3-001/R4-001), until the engine echoes a request id (R29): the wire has none, so another client's
+`telegram_status{connected}` is indistinguishable from a restore reply here, and a late reply to a timed-out ask can
+match the next ask by shape. It is safe today only because the run is copy-only — no keychain entry is written or
+deleted, `migrated` is never written, only a retry budget or a refusal is persisted — so the worst a misattributed answer
+causes is a wrongly judged attempt (a retry, `session_conflict` or `failed` the person sees), never a lost credential.
+The real fix is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
 
 ### Not verified here
 
