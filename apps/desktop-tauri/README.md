@@ -2187,6 +2187,19 @@ it is today**, so nobody whose engine does not speak the new frames loses their 
 (gates, claim, bridge predicate, store) plus a source guard; it holds the agent slot for its duration, so another
 settings action waits up to the ask timeout; `agentconn_win.rs` is `cargo check` only.
 
+### S2b-2b-U3: what the person sees
+
+`frontend/minikodas-settings.js` reads the closed `telegramMigration` field through `migrationNote()`: one sentence of ours
+per `state`, and for `failed`/`refused` per closed `code` (all 14 wire codes are covered). `none`, an unknown state, an
+unknown code, a non-object, an extra or a missing key give **nothing** — never a raw code, never free text from the host.
+`copied` says the session now lives in the engine **and that the old copy here was not touched**; `retry` and the transient
+codes say the next time Koda starts, never «ahora»; `session_conflict`/`session_lost` say nothing here changed, no button.
+
+Painted in the card's one live band through `bandNote()`, **always last**: a page note, the daemon's notice and its flood
+wait all win, and it never replaces a red `telegram_session_invalid` line. No clear action and no file to delete are
+offered: the old keychain copy is untouched here (DEUDA-0.3 owns the person-initiated clear). Covered by
+`test-node/minikodas-settings-check.cjs` — every state and code, the off-contract shapes, the order, idempotence.
+
 ### Not verified here
 
 No real keychain, no engine and no Telegram account was touched: every test uses made-up fixtures. Windows and macOS
