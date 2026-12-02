@@ -1102,9 +1102,10 @@ mod restore_answer_gate {
 
     #[test]
     fn within_one_burst_the_reply_frames_win_over_a_bare_status() {
-        // The honest limit: a broadcast and the real answer that arrive in DIFFERENT reads are indistinguishable at the
-        // wire level. In ONE burst we can do better without inventing anything: `telegram_session` and an `error` are
-        // only ever replies, while `telegram_status` is also what the engine broadcasts.
+        // The honest limit: a broadcast `connected` and the real answer that arrive in DIFFERENT reads are
+        // indistinguishable at the wire level. In ONE burst we can do better without inventing anything:
+        // `telegram_session` and an `error` are only ever replies, and a `telegram_status` is an answer only when it is
+        // `connected` (PROTOCOL.md), so a `disconnected` ahead of the reply is an observation and never the answer.
         let mut gate = RestoreAnswerGate::new();
         gate.arm();
         let burst = [status("connected"), rotated()];
@@ -1113,14 +1114,53 @@ mod restore_answer_gate {
         let burst = [status("connected"), json!({ "type": "error", "code": "telegram_session_invalid" })];
         assert_eq!(gate.offer(&burst), Some(1), "the refusal is the answer");
         gate.arm();
-        assert_eq!(gate.offer(&[status("disconnected"), status("connected")]), Some(0), "with only statuses, the first one is the best we can do");
-        // The frame the gate names is the one `restore_outcome` then classifies: it is `Ok` only because the gate did not
-        // pick the broadcast in front of the answer.
+        assert_eq!(
+            gate.offer(&[status("disconnected"), status("connected")]),
+            Some(1),
+            "the `connected` is the answer: a `disconnected` is not an answer to a restore at all"
+        );
         let mut gate = RestoreAnswerGate::new();
         gate.arm();
-        let burst = [status("connected"), json!({ "type": "error", "code": "telegram_session_invalid" })];
+        let burst = [status("disconnected"), status("connected")];
         let index = gate.offer(&burst).expect("an answer");
+        assert_eq!(restore_outcome(Some(&burst[index])), RestoreOutcome::Ok, "and the frame the gate names is an `Ok`, never a refusal");
+        // The frame the gate names is the one `restore_outcome` then classifies: the reply's own refusal, never the
+        // `failed` a non-`connected` status would become.
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        let burst = [status("disconnected"), json!({ "type": "error", "code": "telegram_session_invalid" })];
+        let index = gate.offer(&burst).expect("an answer");
+        assert_eq!(index, 1, "the refusal is the answer, not the `disconnected` ahead of it");
         assert_eq!(restore_outcome(Some(&burst[index])), RestoreOutcome::Refused(Code::TelegramSessionInvalid));
+    }
+
+    #[test]
+    fn a_status_that_is_not_connected_never_answers_a_restore() {
+        // PROTOCOL.md: the answer to a `telegram_session_restore` is `telegram_status{state:"connected"}` when Telegram
+        // did not rotate the session. Any OTHER state is an observation of the engine's own state machine (or another
+        // client's broadcast) and must not close the gate: the real answer is still on its way, and taking a
+        // `disconnected` here would turn a broadcast into a `Refused(failed)` the machine then records for ever.
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        for not_an_answer in [status("disconnected"), status("awaiting_code"), status("awaiting_password"), json!({ "type": "telegram_status" })] {
+            assert_eq!(gate.offer(&[not_an_answer.clone()]), None, "{not_an_answer} is not the answer to a restore");
+            assert!(gate.is_armed(), "{not_an_answer} must not close the question");
+        }
+        // The gate is still open for the real answer: a `connected` status ...
+        assert_eq!(gate.offer(&[status("connected")]), Some(0));
+        assert!(!gate.is_armed());
+        // ... a rotated session ...
+        gate.arm();
+        assert_eq!(gate.offer(&[status("disconnected")]), None);
+        assert!(gate.is_armed());
+        assert_eq!(gate.offer(&[rotated()]), Some(0), "the rotated session is still the answer after a `disconnected`");
+        // ... and a closed-code `error`, which carries its own code.
+        gate.arm();
+        assert_eq!(gate.offer(&[status("disconnected")]), None);
+        assert!(gate.is_armed());
+        let refusal = json!({ "type": "error", "code": "telegram_session_invalid" });
+        assert_eq!(gate.offer(&[refusal.clone()]), Some(0), "the refusal is still the answer after a `disconnected`");
+        assert_eq!(restore_outcome(Some(&refusal)), RestoreOutcome::Refused(Code::TelegramSessionInvalid));
     }
 
     #[test]

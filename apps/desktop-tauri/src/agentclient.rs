@@ -286,7 +286,9 @@ pub fn parse_rotated_session(frame: &Value) -> Option<SecretValue> {
 ///
 /// A BROADCAST `telegram_status{connected}` caused by another client is indistinguishable from our reply HERE (the wire
 /// carries no request id), so the host must feed this function only the frame that answered its own request: that is
-/// [`RestoreAnswerGate`].
+/// [`RestoreAnswerGate`], which never names a `telegram_status` whose state is not `connected`. A caller that fed one
+/// directly would get a `failed` refusal (keychain kept) that the machine RECORDS, so the gate is the one thing that
+/// keeps an observation of the engine's own state from disabling the migration for ever.
 pub fn restore_outcome(reply: Option<&Value>) -> crate::telegrammigration::RestoreOutcome {
     use crate::telegrammigration::{Code, RestoreOutcome};
     let Some(frame) = reply else {
@@ -319,7 +321,9 @@ pub fn restore_outcome(reply: Option<&Value>) -> crate::telegrammigration::Resto
 ///
 /// A frame read BEFORE the arm never answers, the first answer closes the gate (until the next `arm`), and an `error`
 /// with a code is an answer even when the code is outside the closed set: the gate does not judge codes, and leaving an
-/// unknown refusal open would let the NEXT broadcast be read as our answer.
+/// unknown refusal open would let the NEXT broadcast be read as our answer. A `telegram_status` in a state other than
+/// `connected` never answers (R3-gate-takes-any-status): PROTOCOL.md says the restore's status answer is only ever
+/// `connected`, so any other state is an observation and the gate stays open for the real reply.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RestoreAnswerGate {
     /// A restore went out and its answer is still open.
@@ -341,10 +345,16 @@ impl RestoreAnswerGate {
     /// `Some(index)` of the frame of THIS read burst that answered the open restore. `None` when nothing is in flight,
     /// when no frame of the burst can answer, or after the answer was taken.
     ///
+    /// R3-gate-takes-any-status: only a `telegram_status{connected}` can answer — the protocol's answer status is never
+    /// another state — so a `disconnected`/`awaiting_*` frame after the arm leaves the gate ARMED and is read as the
+    /// observation it is. That is what keeps a burst such as `[disconnected, connected]` from being taken at its first
+    /// element (the answer there is the `connected` at index 1), and it is what keeps a non-`connected` status from
+    /// ever reaching [`restore_outcome`], whose refusal is a `failed` the machine would record for ever.
+    ///
     /// Honest limit: a broadcast `telegram_status{connected}` that arrives after the arm in a DIFFERENT read than the
     /// real answer is still indistinguishable at the wire level, and this gate takes it. Within ONE burst it can do
     /// better without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
-    /// bare `telegram_status`, which the engine also broadcasts.
+    /// `connected` status, which the engine also broadcasts.
     pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {
         if !self.in_flight {
             return None;
@@ -363,10 +373,14 @@ impl RestoreAnswerGate {
 /// Whether a frame of the allowed answer types can answer a restore at all. `telegram_session` is a REPLY only
 /// (PROTOCOL.md); an `error` has no request id, so with one request in flight an error carrying a code is the refusal of
 /// it (the code itself is `restore_outcome`'s business: judging it here would leave the gate armed over an unknown code
-/// and the NEXT broadcast would be read as our answer).
+/// and the NEXT broadcast would be read as our answer). A `telegram_status` can only answer when its `state` is
+/// `connected`: PROTOCOL.md makes that the ONE status a restore is answered with, so every other state (the engine
+/// broadcasts its own `disconnected`/`awaiting_code`/`awaiting_password` too) is an observation that must not close the
+/// question.
 fn answers_a_restore(frame: &Value) -> bool {
     match frame.get("type").and_then(Value::as_str) {
-        Some("telegram_session") | Some("telegram_status") => true,
+        Some("telegram_session") => true,
+        Some("telegram_status") => frame.get("state").and_then(Value::as_str) == Some("connected"),
         Some("error") => frame.get("code").and_then(Value::as_str).is_some(),
         _ => false,
     }

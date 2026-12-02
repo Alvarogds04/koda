@@ -1876,15 +1876,23 @@ keychain, a socket or a real account.
   did — plus the closed error set. A BROADCAST `telegram_status{connected}` caused by another client can arrive
   earlier and is NOT the answer. `restore_outcome` maps only those frames and is total: a timeout, an unknown frame, a
   session off-contract or a status that is not `connected` is a REFUSAL, never `Ok`, so a restore nobody understood
-  keeps the keychain. **An `error` whose code is outside the closed set is `unavailable`** (retryable, never recorded):
-  a code we do not know must never be able to disable the migration for ever.
+  keeps the keychain. (A non-`connected` status is never fed to it: the answer gate below does not name one, which is
+  what keeps a broadcast `disconnected` from becoming a recorded `failed`.) **An `error` whose code is outside the
+  closed set is `unavailable`** (retryable, never recorded): a code we do not know must never be able to disable the
+  migration for ever.
 - **R4-001 — the answer is matched to ITS request by the host.** The wire carries no request id, so `restore_outcome`
   cannot tell a broadcast `telegram_status{connected}` (another client, another account) from the answer to our own
   restore. `RestoreAnswerGate` is the pure half of that match: arm it AFTER the restore line was written, offer it the
   frames of each read burst, and only the frame it names may become `Event::RestoreAnswered`. A frame read before the
   send never answers, the first answer closes the gate until the next arm, and within one burst `telegram_session` or
-  an `error` wins over a bare `telegram_status`. Honest limit: a broadcast that lands after the send in a DIFFERENT
-  read than the real answer is still indistinguishable, and the gate takes it.
+  an `error` wins over a `connected` status. A `telegram_status` whose state is NOT `connected` (`disconnected`,
+  `awaiting_code`, `awaiting_password`, no state at all) never answers at all: PROTOCOL.md makes `connected` the one
+  status a restore is answered with, so any other state is an observation — the gate stays armed and a following
+  `connected`, `telegram_session` or closed-code `error` is still the answer (in a burst `[disconnected, connected]`
+  the answer is the `connected`, index 1). Left out, that rule would let the engine's own `disconnected` broadcast
+  close the question and be classified as `Refused(failed)` — the one refusal the machine RECORDS. Honest limit: a
+  `connected` broadcast that lands after the send in a DIFFERENT read than the real answer is still indistinguishable,
+  and the gate takes it.
 - **`secret_put` is not needed by this unit's logic** (presence-only reads) and is built anyway: it is ~15 lines, it
   is the only frame a value ever travels in, and it is what S3 will use.
 - **Minikodas / «Hoy» / transcription need no routing change.** The host talks to whichever daemon owns the island
@@ -1949,16 +1957,19 @@ session while it stays authorised on Telegram — with no way to log it out. The
 9. **The retry budget is bounded, and the HOST owns the counter.** `Context::retry_budget` is the number of attempts
    the run still has — the host persists it between attempts and hands it back on the next `plan`, which only caps it
    at `RETRY_BUDGET` (3); `Migration::retries_left()` is the number to store after the run. So an unreachable engine, an
-   `unknown` presence and a retryable refusal all spend the same budget and end in ONE closed code after it is spent
-   (a retryable refusal on the last slot surfaces its OWN code and the run ends: one decision never reports two
-   codes). The engine allows 30 secret frames per minute per connection and a normal run spends exactly 2
-   `secret_status` frames (before and after the restore); the worst case with a full budget is 8, still inside the
+   `unknown` presence and a retryable refusal all spend the same budget, and each path ends with exactly ONE closed
+   code when the budget is spent: `Surface(unavailable)` for an unreachable engine and for an `unknown` presence, the
+   REFUSAL's OWN code (`rate_limited`, `paused`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) for a
+   retryable restore refusal — one decision never reports two codes, and a rate-limited restore never ends as a
+   generic `unavailable`. The engine allows 30 secret frames per minute per connection and a normal run spends exactly
+   2 `secret_status` frames (before and after the restore); the worst case with a full budget is 8, still inside the
    limit.
 10. **The restore is answered by ONE frame, and only that frame counts.** `Event::RestoreAnswered` carries the answer
     to our own request, matched to it by the host (`RestoreAnswerGate`: armed after the send, one answer, nothing
-    before the send); every other `telegram_status` arrives as `Event::TelegramState`, which may only refine the
-    read-only state (a `connected` observed while the presence question is open stops a restore the engine would
-    refuse) and NEVER advances a phase, journals or deletes anything.
+    before the send, and a status counts only when it is `connected`); every other `telegram_status` arrives as
+    `Event::TelegramState`, which may only refine the read-only state (a `connected` observed while the presence
+    question is open stops a restore the engine would refuse) and NEVER advances a phase, journals or deletes
+    anything.
 11. **The journal is machine-checked before it is trusted.** A successful restore emits ONLY
     `RecordRestoreAcknowledged` and waits in `awaiting_journal`; `Event::JournalWritten(true)` is what sets the flag and
     asks the presence, and `false` (a failed write, or a write nobody confirmed — a timeout is fed as `false`) ends the
@@ -1989,7 +2000,8 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | restore answered with a rotated session | `StoreRotatedSession` → `RecordRestoreAcknowledged` → host confirms → `AskSecretStatus` → delete | retired after the proof |
 | rotated session cannot be stored | `Surface(failed)`, nothing journalled | kept |
 | crash between the restore and the delete | the journal is there ⇒ the next run deletes and marks | retired on the next run |
-| unsolicited `telegram_status{connected}` (awaiting restore or awaiting presence) | nothing at all: no phase moves | kept / unchanged |
+| unsolicited `telegram_status{…}` (awaiting restore or awaiting presence, `connected` or not) | nothing at all: no phase moves, it never deletes and it never journals | kept / unchanged |
+| a status that is not `connected` read after the restore was sent | not an answer: the gate stays ARMED and the frame is `Event::TelegramState`; a following `connected`, `telegram_session` or closed-code `error` still answers | kept |
 | restore refused with `bad_request` | `Surface(unavailable)` | kept |
 | restore refused, retryable (`paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | `Surface(code)` + `RetryLater` (budget); on the last budget slot ONE `Surface(code)` and `Done` | kept |
 | restore refused, not retryable (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`, `telegram_already_connected`) | `Surface(code)` + `RecordRefused(code)` | kept |
@@ -2021,9 +2033,22 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
 2. **Arm the answer gate with the send.** `RestoreAnswerGate`: `arm()` right after the `restore_line(...)` was written,
    then `offer(&burst)` with the frames of every read burst (a single frame is a burst of one). Only the index it
    answers may become `Event::RestoreAnswered(restore_outcome(Some(&burst[index])))`; every other `telegram_status` is
-   `Event::TelegramState`. Nothing the gate did not name may be fed as the answer, and a lost answer is `None` →
-   `Event::RestoreAnswered(restore_outcome(None))` (`unavailable`, retryable).
-3. **On every action.** Execute it, feed back ONE event:
+   `Event::TelegramState`, and a status in a state other than `connected` is ALWAYS an observation — the gate never
+   names one, so it must not be offered as an answer either. Nothing the gate did not name may be fed as the answer,
+   and a lost answer is `None` → `Event::RestoreAnswered(restore_outcome(None))` (`unavailable`, retryable).
+3. **MANDATORY — a deletion needs a SECOND, fresh confirmation.** A gate-named `connected` (or a rotated session)
+   proves only that the engine answered our restore; it is NOT permission to delete anything. After
+   `Event::JournalWritten(true)` the machine asks `secret_status` again and a deletion needs a fresh `Present` for
+   `{telegram,session}` in THIS run. The host must NOT shortcut that question — never issue `DeleteKeychainEntries` on
+   the strength of the restore answer, the journal or anything else the machine did not ask for — and must NOT reuse a
+   cached presence: not the `present:false` read before the restore, not an answer from an earlier attempt, not one
+   carried across a reconnect or an app start. The engine-side answer to that fresh ask is the second, independent
+   gate on the only durable copy of our session. The late-broadcast ambiguity the answer gate cannot resolve (a
+   broadcast `connected` landing in a DIFFERENT read than the real answer, taken as the answer) is accepted ONLY on
+   that condition: even a wrongly taken `connected` buys nothing but a journal write and a fresh presence question,
+   and it can never delete anything by itself. The journal stays unclearable by the island (DEUDA-0.3): only a person
+   clears it, and the host must never do it on its own.
+4. **On every action.** Execute it, feed back ONE event:
    - `AskSecretStatus` → send `SecretId::telegram_session().status_line()` (one request in flight per connection) and
      feed `Event::SecretStatus(secret_status_answer(&id, reply))`. A timeout is `None` → `Unknown`.
    - `SendRestore(triple)` → `restore_line(...)`, arm the gate, and feed `Event::RestoreAnswered` only for the frame
@@ -2041,10 +2066,12 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
    - `Surface(code)` / `Nothing` / `RetryLater` → show the closed code (its Spanish sentence is another slice), persist
      `retries_left()` when one arrives, and honour the retry with a backoff; never loop without the machine asking
      again.
-4. **It must not**: feed an unsolicited `telegram_status` as `RestoreAnswered` (that is what the gate is for), delete
-   anything for a `session_conflict` or a `session_lost`, ask the presence before `JournalWritten(true)`, write the
-   marker without the deletions reporting ok, keep writing the session to the keychain at login or restoring it at
-   startup (that is the second owner this unit retires), or run the migration twice in one process.
+5. **It must not**: feed an unsolicited `telegram_status` as `RestoreAnswered` (that is what the gate is for) or feed
+   a status whose state is not `connected` at all (it never answers), delete anything for a `session_conflict` or a
+   `session_lost`, delete on a presence it did not ask for after `JournalWritten(true)` (no shortcut, no cached
+   answer), ask the presence before `JournalWritten(true)`, write the marker without the deletions reporting ok, keep
+   writing the session to the keychain at login or restoring it at startup (that is the second owner this unit
+   retires), or run the migration twice in one process.
 
 ### Not verified here
 

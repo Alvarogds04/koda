@@ -53,15 +53,19 @@
 //!     host's: it asks again after a backoff, keeping the open presence question in its place (a late answer still
 //!     counts) and starting a NEW run when a restore was refused. The counter lives in [`Context::retry_budget`] (the
 //!     REMAINING attempts, which the host persists between runs: `plan` only caps it at [`RETRY_BUDGET`] and never raises
-//!     it), and [`Migration::retries_left`] is the number the host stores afterwards. So a permanently unreachable engine or a permanently rate-limited restore ends
-//!     in one [`Code::Unavailable`] instead of retrying for ever. On the LAST slot a retryable refusal surfaces its OWN
-//!     code and the run ends: one decision never reports two codes.
+//!     it), and [`Migration::retries_left`] is the number the host stores afterwards. Which code the last slot reports
+//!     depends on the path, and each one reports exactly one: an unreachable engine and an `unknown` presence end in
+//!     [`Code::Unavailable`], while a retryable REFUSAL of the restore ends with ITS OWN code (`rate_limited`, `paused`,
+//!     `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) — the person and the host must see why the restore
+//!     did not happen, not a generic reading of it. One decision never reports two codes, and no path retries for ever.
 //! (j) **The restore is answered by ONE frame, and only that frame counts.** The reply to a
-//!     `telegram_session_restore` is `telegram_session` (rotated) or `telegram_status` (not rotated), and a BROADCAST
-//!     `telegram_status{connected}` caused by another client can arrive earlier. The host therefore feeds
-//!     [`Event::RestoreAnswered`] only for the frame that answered its own request; any other status arrives as
-//!     [`Event::TelegramState`], which updates the read-only state and NEVER advances a phase or deletes anything.
-//!     `agentclient::RestoreAnswerGate` is the pure half of that match (one restore in flight).
+//!     `telegram_session_restore` is `telegram_session` (rotated) or `telegram_status{state:"connected"}` (not
+//!     rotated), and a BROADCAST `telegram_status` — `connected` caused by another client, or the engine's own
+//!     `disconnected`/`awaiting_*` — can arrive earlier. The host therefore feeds [`Event::RestoreAnswered`] only for the
+//!     frame that answered its own request; any other status arrives as [`Event::TelegramState`], which updates the
+//!     read-only state and NEVER advances a phase or deletes anything. `agentclient::RestoreAnswerGate` is the pure half
+//!     of that match (one restore in flight), and it accepts a status as the answer only when its state is `connected`, so
+//!     a non-`connected` observation can never be read as a refused restore and recorded.
 //! (k) **The journal is machine-checked.** A successful restore (answered `Ok`, or a rotated session stored) does NOT
 //!     make ownership a fact: the machine emits ONLY [`Action::RecordRestoreAcknowledged`] and waits (`awaiting_journal`).
 //!     [`Event::JournalWritten(true)`] is the ack that sets the flag and opens the presence question; `false` (a failed
@@ -105,8 +109,10 @@ mod tests;
 pub const KEYCHAIN_ENTRIES: [&str; 3] =
     [crate::secrets::TELEGRAM_API_ID, crate::secrets::TELEGRAM_API_HASH, crate::secrets::TELEGRAM_SESSION];
 
-/// How many times ONE run may answer [`Action::RetryLater`] before it gives up with [`Code::Unavailable`] (rule i). The
-/// engine's budget is 30 secret frames per minute per connection and a normal run spends two of them.
+/// How many times ONE run may answer [`Action::RetryLater`] before it gives up (rule i). The engine's budget is 30 secret
+/// frames per minute per connection and a normal run spends two of them. The code the last slot reports is the path's:
+/// [`Code::Unavailable`] when the run only retried (engine unreachable, `unknown` presence), the refusal's own code when a
+/// retryable restore was refused.
 pub const RETRY_BUDGET: u8 = 3;
 
 /// The keychain triple, and the only shape a restore may be built from: it does not exist unless all three values are
