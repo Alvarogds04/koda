@@ -1,6 +1,7 @@
 //! K3-09 M3 (S2b-2b-U1) — the wire module against fixtures: views made of JSON, a channel, an injected send. No
 //! engine, no socket, no keychain, no Telegram account.
 use super::*;
+use crate::agentclient::{self, SecretId, SecretValue};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,6 +9,15 @@ use std::sync::mpsc;
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
+}
+
+/// The two requests the executor ever sends, with the REAL builders.
+fn presence() -> String {
+    SecretId::telegram_session().status_line()
+}
+
+fn restore() -> String {
+    agentclient::restore_line(20405128, "8f3c1d9ae2b74c05d61fa8b3c0e7d294", &SecretValue::new("AQAAAAAabcdef0123456789+/base64sessionstring==").unwrap()).expect("a carriable triple")
 }
 
 // ---- the view gates ------------------------------------------------------------------------------------------------
@@ -106,12 +116,12 @@ fn a_burst_that_arrived_before_the_ask_is_a_broadcast_never_an_answer() {
         true
     });
     let mut engine = ConnEngine::new(send, rx, ms(20));
-    assert_eq!(engine.ask("secret_status"), None, "the stale status is not its answer");
+    assert_eq!(engine.ask(&presence()), None, "the stale status is not its answer");
     let broadcasts = engine.broadcasts();
     assert_eq!(broadcasts.len(), 1, "it is an observation");
     assert_eq!(broadcasts[0]["state"], json!("connected"));
     assert!(engine.broadcasts().is_empty(), "read once");
-    assert_eq!(lines.borrow().as_slice(), ["secret_status"]);
+    assert_eq!(lines.borrow().as_slice(), [presence()]);
 }
 
 #[test]
@@ -127,7 +137,7 @@ fn a_multi_frame_burst_is_returned_whole_and_in_order() {
             .is_ok()
     });
     let mut engine = ConnEngine::new(send, rx, ms(50));
-    let burst = engine.ask("telegram_session_restore").expect("the burst arrives");
+    let burst = engine.ask(&restore()).expect("the burst arrives");
     assert_eq!(burst.len(), 2, "the whole burst, not its first frame");
     assert_eq!(burst[1]["code"], json!("rate_limited"), "and in arrival order");
 }
@@ -136,9 +146,9 @@ fn a_multi_frame_burst_is_returned_whole_and_in_order() {
 fn a_timeout_is_a_lost_answer_not_an_empty_one() {
     let (tx, rx) = mpsc::channel();
     let mut engine = ConnEngine::new(Box::new(|_line: &str| true), rx, ms(20));
-    assert_eq!(engine.ask("secret_status"), None);
+    assert_eq!(engine.ask(&presence()), None);
     drop(tx); // and a closed channel is the same lost answer, never a panic
-    assert_eq!(engine.ask("secret_status"), None);
+    assert_eq!(engine.ask(&presence()), None);
 }
 
 #[test]
@@ -151,7 +161,7 @@ fn a_failed_send_waits_for_nothing_and_buffers_nothing_as_an_answer() {
         false
     });
     let mut engine = ConnEngine::new(send, rx, ms(50));
-    assert_eq!(engine.ask("telegram_session_restore"), None);
+    assert_eq!(engine.ask(&restore()), None);
     assert_eq!(engine.broadcasts().len(), 1, "it is a broadcast on the next read");
 }
 
@@ -180,10 +190,69 @@ fn two_asks_keep_their_order_and_a_stale_burst_between_them_is_a_broadcast() {
         true
     });
     let mut engine = ConnEngine::new(send, rx, ms(20));
-    assert_eq!(engine.ask("first").map(|burst| burst.len()), Some(1));
+    assert_eq!(engine.ask(&presence()).map(|burst| burst.len()), Some(1));
     // A broadcast lands between the two asks: it is never the second answer.
     tx.send(vec![json!({ "type": "telegram_status", "state": "connected" })]).unwrap();
-    assert_eq!(engine.ask("second"), None);
+    assert_eq!(engine.ask(&presence()), None);
     assert_eq!(engine.broadcasts().len(), 1);
     assert_eq!(*asks.borrow(), 2, "both lines left, in order");
+}
+
+#[test]
+fn only_the_frames_the_request_can_be_answered_with_answer_it() {
+    let connecting = || vec![json!({ "type": "telegram_status", "state": "connecting" })];
+    let connected = || vec![json!({ "type": "telegram_status", "state": "connected" })];
+    for (request, bursts, expected) in [
+        // A status that is not `connected` cannot answer a restore; the connected one after it does.
+        (restore(), vec![connecting(), connected()], "connected"),
+        (restore(), vec![vec![json!({ "type": "error", "code": "rate_limited" })]], "error"),
+        (restore(), vec![vec![json!({ "type": "telegram_session", "session": "AQAAAAArotated==" })]], "telegram_session"),
+        // A `secret_status` never answers a restore: it is a broadcast, and the status after it is the answer.
+        (restore(), vec![status(), connected()], "connected"),
+        // The drain-before-send window cannot be closed, so correlation is by shape for the presence question too.
+        (presence(), vec![connecting(), status()], "secret_status"),
+    ] {
+        let (tx, rx) = mpsc::channel();
+        let script = bursts.clone();
+        let reply = tx.clone();
+        let send = Box::new(move |_line: &str| script.iter().all(|burst| reply.send(burst.clone()).is_ok()));
+        let mut engine = ConnEngine::new(send, rx, ms(50));
+        let answer = engine.ask(&request).expect("one of the bursts is the answer");
+        // A `telegram_status` is judged by its STATE (the only one that can answer), everything else by its type.
+        assert_eq!(answer[0].get("state").and_then(Value::as_str).unwrap_or(expected), expected, "{bursts:?}");
+        assert_eq!(engine.broadcasts().len(), bursts.len() - 1, "everything before it is a broadcast: {bursts:?}");
+    }
+}
+
+#[test]
+fn an_unknown_request_is_never_written() {
+    let (_tx, rx) = mpsc::channel();
+    let lines = Rc::new(RefCell::new(Vec::new()));
+    let sink = lines.clone();
+    let mut engine = ConnEngine::new(Box::new(move |line: &str| { sink.borrow_mut().push(line.to_owned()); true }), rx, ms(20));
+    assert_eq!(engine.ask("telegram_login"), None, "the answer could not be recognised");
+    assert!(lines.borrow().is_empty());
+}
+
+#[test]
+fn a_non_answer_burst_does_not_extend_the_deadline() {
+    // A feeder keeps dropping non-answer bursts: ONE deadline, so roughly `timeout` elapses (a per-recv timeout restarts).
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..20 {
+            let _ = tx.send(vec![json!({ "type": "telegram_status", "state": "connecting" })]);
+            std::thread::sleep(ms(20));
+        }
+    });
+    let mut engine = ConnEngine::new(Box::new(|_line: &str| true), rx, ms(100));
+    let started = std::time::Instant::now();
+    assert_eq!(engine.ask(&presence()), None);
+    assert!(engine.broadcasts().len() > 0, "every non-answer burst is kept as a broadcast");
+    let elapsed = started.elapsed();
+    assert!(elapsed >= ms(100), "the deadline is honoured: {elapsed:?}");
+    assert!(elapsed < ms(250), "and it is not extended by each burst: {elapsed:?}");
+}
+
+fn status() -> Vec<Value> {
+    vec![json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false })]
 }

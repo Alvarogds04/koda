@@ -2143,10 +2143,13 @@ globals, no keychain and no socket:
   (`session_conflict`, `session_lost`, `telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`,
   `telegram_already_connected`) read as `refused`, everything else as `failed`. No free text, no value, no path.
 - `ConnEngine` implements `Engine` over an injected `send(line) -> bool`, an `mpsc::Receiver<Vec<Value>>` of bursts and a
-  timeout. `ask` drains everything already in the channel as a BROADCAST first, sends, and returns the first burst that
-  arrives within the timeout (whole, in order); a send failure or a timeout is `None` — a lost answer, never an empty
-  one. `broadcasts()` returns and clears the buffered + waiting frames. A disconnected channel is a lost answer, never a
-  panic.
+  timeout. The wire has no request id, so `ask` accepts only the two requests the executor sends (an unknown one is
+  never written), drains what already arrived as a BROADCAST, sends, and returns the first burst carrying a frame that
+  request can be answered with — `secret_status`/`error`, or `telegram_session`/`error`/`telegram_status{connected}` —
+  whole and in order; a burst without one is a broadcast and the whole wait is ONE deadline. A send failure or a timeout
+  is `None`, never an empty answer. Another client's `telegram_status{connected}` is indistinguishable from a restore
+  reply here: `RestoreAnswerGate`, the copy-only posture and the next ask's drain (only `telegram_status` is ever used)
+  keep that safe.
 
 ### Not verified here
 

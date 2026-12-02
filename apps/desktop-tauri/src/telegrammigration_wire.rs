@@ -9,8 +9,12 @@
 //!   (R1-002: the state is GIVEN, never assumed).
 //! - [`notice`] is the closed object the settings page shows: a state and a closed code, never free text and never a
 //!   credential.
-//! - [`ConnEngine`] is the [`Engine`] port over an injected send and a channel of bursts: an answer is only what
-//!   arrives AFTER the line left, and anything that arrived before it is a broadcast.
+//! - [`ConnEngine`] is the [`Engine`] port over an injected send and a channel of bursts. The wire carries no request id,
+//!   so an answer is recognised by the SHAPE its request can be answered with: a burst is the answer only when it carries
+//!   a frame of that closed set, and a burst without one is entirely a broadcast (buffered, one deadline).
+//!
+//! The honest limit: another client's `telegram_status{connected}` is indistinguishable from a restore reply here; the
+//! machine's `RestoreAnswerGate` and the copy-only posture keep it safe, and a late reply is drained as a broadcast.
 //!
 //! U2 (not this unit) is what calls these: it maps the view, runs the executor once and publishes the notice.
 
@@ -78,6 +82,39 @@ fn needs_a_person(code: Code) -> bool {
     )
 }
 
+/// The closed answer set of the ONE request that was sent.
+#[derive(Clone, Copy)]
+enum Expected {
+    /// `secret_status` → a `secret_status` frame (its id is checked later) or an `error` (no secret lane ⇒ `bad_request`).
+    Presence,
+    /// `telegram_session_restore` → `telegram_session`, an `error`, or `telegram_status{connected}` — the only status that
+    /// can answer; every other state is a broadcast.
+    Restore,
+}
+
+impl Expected {
+    fn accepts(self, frame: &Value) -> bool {
+        let kind = frame.get("type").and_then(Value::as_str);
+        match self {
+            Expected::Presence => matches!(kind, Some("secret_status" | "error")),
+            Expected::Restore => {
+                matches!(kind, Some("telegram_session" | "error"))
+                    || (kind == Some("telegram_status") && frame.get("state").and_then(Value::as_str) == Some("connected"))
+            }
+        }
+    }
+}
+
+/// The closed set of requests the executor sends — and therefore the ONLY ones this adapter writes: an unknown request
+/// can never be correlated with an answer, so it is `None` and nothing leaves.
+fn expected_answer(line: &str) -> Option<Expected> {
+    match serde_json::from_str::<Value>(line).ok()?.get("type")?.as_str()? {
+        "secret_status" => Some(Expected::Presence),
+        "telegram_session_restore" => Some(Expected::Restore),
+        _ => None,
+    }
+}
+
 /// The [`Engine`] port over a real connection: `send` writes one request line and answers whether it left, `rx`
 /// delivers the frames of each read as ONE burst, and `timeout` is how long an answer may take (the reader batches for
 /// 500 ms, so a caller passes something generously larger; tests pass milliseconds).
@@ -106,6 +143,7 @@ impl ConnEngine {
 
 impl Engine for ConnEngine {
     fn ask(&mut self, line: &str) -> Option<Vec<Value>> {
+        let expected = expected_answer(line)?; // fail closed: no recognisable answer, no write
         // Frames that arrived while nothing was asked are broadcasts. They are drained BEFORE the line leaves, so they
         // can never become its answer.
         let mut pending = std::mem::take(&mut self.pending);
@@ -116,9 +154,14 @@ impl Engine for ConnEngine {
             // broadcast on the next read.
             return None;
         }
-        match self.rx.recv_timeout(self.timeout) {
-            Ok(burst) => Some(burst),
-            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => None,
+        let deadline = std::time::Instant::now() + self.timeout;
+        loop {
+            let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+            match self.rx.recv_timeout(remaining) {
+                Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(burst),
+                Ok(burst) => self.pending.extend(burst), // no expected frame: entirely a broadcast
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
+            }
         }
     }
 
