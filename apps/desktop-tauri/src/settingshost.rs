@@ -86,13 +86,34 @@ const MIGRATION_ASK_TIMEOUT: Duration = Duration::from_secs(3);
 static TELEGRAM_MIGRATION_ONCE: std::sync::LazyLock<Once> = std::sync::LazyLock::new(Once::new);
 /// Whether the run has been claimed (spent) in this process, whatever it answered.
 static TELEGRAM_MIGRATION_CLAIMED: AtomicBool = AtomicBool::new(false);
-/// Whether the executor OWNS the session question right now: the legacy keychain bridge stands aside while it does. Set
-/// for the whole run, and kept afterwards only when the outcome means the executor really took the session.
-static TELEGRAM_MIGRATION_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Whether the executor OWNS the RESTORE for the rest of this process (it restores instead of the legacy bridge). Set
+/// while it runs, and kept afterwards only when the outcome means it really took the session.
+static TELEGRAM_MIGRATION_OWNS_RESTORE: AtomicBool = AtomicBool::new(false);
+/// Whether a migration run is IN FLIGHT this instant. The keychain SINK stands aside only while this is true: a session
+/// that arrives DURING the run is the engine's reply to our own restore (the executor acknowledges it and writes nothing),
+/// while one arriving afterwards belongs to an explicit login and must be stored exactly as before (R1-001).
+static TELEGRAM_MIGRATION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 /// The reader's bursts while a run is active; `None` between runs, so a stale burst is never replayed to a later ask.
 static TELEGRAM_MIGRATION_FRAMES: Mutex<Option<std::sync::mpsc::Sender<Vec<Value>>>> = Mutex::new(None);
 /// The closed notice the page shows (`telegramMigration`): `null` until the run happened.
 static TELEGRAM_MIGRATION: Mutex<Option<Value>> = Mutex::new(None);
+
+/// Clears [`TELEGRAM_MIGRATION_IN_FLIGHT`] on EVERY exit path of a run — the normal one, an early return after it started,
+/// and an unwind. A flag that outlived the run would silently discard the session of the next explicit login (R1-001).
+struct RunInFlight<'a>(&'a AtomicBool);
+
+impl<'a> RunInFlight<'a> {
+    fn begin(flag: &'a AtomicBool) -> RunInFlight<'a> {
+        flag.store(true, Ordering::SeqCst);
+        RunInFlight(flag)
+    }
+}
+
+impl Drop for RunInFlight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 /// No app, no connection: process-wide, like [`TELEGRAM_LOGIN`], and reset by every login, logout, restore and dead session.
 static TELEGRAM_SESSION_STORED: AtomicU8 = AtomicU8::new(SessionStored::Unknown.code());
@@ -171,20 +192,21 @@ fn restore_allowed(action: Option<&str>) -> bool {
 
 /// K2-13 N3 + K3-09 M3 (S2b-2b-U2): whether the LEGACY restore may run on this call. A login in flight owns the session
 /// (its `restore()` would cancel it) and so does the migration while it is active.
-fn legacy_restore_allowed(action: Option<&str>, migration_active: bool) -> bool {
-    restore_allowed(action) && !migration_active
+fn legacy_restore_allowed(action: Option<&str>, migration_owns_restore: bool) -> bool {
+    restore_allowed(action) && !migration_owns_restore
 }
 
-/// The ONE decision of the legacy keychain bridge: store this `telegram_session` reply, or stand aside while the migration
-/// run owns the answer (the executor acknowledges the rotated session and writes NOTHING: the keychain copy stays as it
-/// is). `None` when it stood aside — nothing written, nothing recorded.
+/// The ONE decision of the legacy keychain bridge: store this `telegram_session` reply, or stand aside while a migration
+/// run is IN FLIGHT (that session is the engine's answer to our own restore; the executor acknowledges it and writes
+/// NOTHING, so the keychain keeps its copy). `None` when it stood aside — nothing written, nothing recorded. Once the run
+/// has returned this is the baseline again: the login guard decides, exactly as before.
 fn store_legacy_session(
     store: &dyn secrets::SecretStore,
     guard: &LoginGuard,
     session: &str,
-    migration_active: bool,
+    run_in_flight: bool,
 ) -> Option<Result<SessionReply, secrets::SecretError>> {
-    (!migration_active).then(|| secrets::accept_session(store, guard, session))
+    (!run_in_flight).then(|| secrets::accept_session(store, guard, session))
 }
 
 /// What the command path must know BEFORE it may run the migration: the engine reachability and the Telegram state the
@@ -196,12 +218,12 @@ fn migration_inputs(view: &Value) -> Option<RunInput> {
 
 /// Claim the ONE run of this process. `None` means «do not run»: the view does not say what the engine and Telegram are
 /// (and nothing is claimed), or the run was already spent.
-fn claim_migration_with(view: &Value, claimed: &AtomicBool, active: &AtomicBool) -> Option<RunInput> {
+fn claim_migration_with(view: &Value, claimed: &AtomicBool, owns_restore: &AtomicBool) -> Option<RunInput> {
     let input = migration_inputs(view)?;
     if claimed.swap(true, Ordering::SeqCst) {
         return None;
     }
-    active.store(true, Ordering::SeqCst);
+    owns_restore.store(true, Ordering::SeqCst);
     Some(input)
 }
 
@@ -227,9 +249,14 @@ fn outcome_owns_the_session(outcome: Outcome) -> bool {
     }
 }
 
-/// Whether the legacy bridge must stand aside right now.
-fn migration_active() -> bool {
-    TELEGRAM_MIGRATION_ACTIVE.load(Ordering::SeqCst)
+/// Whether the executor owns the RESTORE for the rest of this process.
+fn migration_owns_restore() -> bool {
+    TELEGRAM_MIGRATION_OWNS_RESTORE.load(Ordering::SeqCst)
+}
+
+/// Whether a migration run is in flight this instant (only the keychain sink asks).
+fn migration_run_in_flight() -> bool {
+    TELEGRAM_MIGRATION_IN_FLIGHT.load(Ordering::SeqCst)
 }
 
 /// K2-13 N2: forget the `(code, n)` this host already acted on. A reconnect makes a NEW connection whose `last_error` starts
@@ -701,7 +728,9 @@ pub(crate) fn agent_conn(handle: &AppHandle) -> AgentConn {
     // reader thread and BEFORE the «connected» view is published. It never reaches the WebView, a log line or a frame. F3:
     // what became of it is recorded, so the next view says honestly whether the session really is in the keychain.
     let session_sink: koda_island::agentconn::SessionSink = Arc::new(|session: &str| {
-        if let Some(reply) = store_legacy_session(&secrets::Keychain, &TELEGRAM_LOGIN, session, migration_active()) {
+        // R1-001: only a session arriving WHILE the run is in flight stands aside; afterwards an explicit login's session is
+        // stored exactly as before (the login guard decides).
+        if let Some(reply) = store_legacy_session(&secrets::Keychain, &TELEGRAM_LOGIN, session, migration_run_in_flight()) {
             note_session_reply(reply);
         }
     });
@@ -755,9 +784,12 @@ fn telegram_restore_if_needed(conn: &AgentConn, telegram: &Value) -> bool {
 /// the island (`telegram-migration.json`); the run is COPY-ONLY, so no keychain entry is written or deleted.
 fn run_telegram_migration(conn: &AgentConn, view: &Value) {
     let Some(root) = island_root_now() else { return }; // no island, no state file: the legacy path stays
-    let Some(input) = claim_migration_with(view, &TELEGRAM_MIGRATION_CLAIMED, &TELEGRAM_MIGRATION_ACTIVE) else {
+    let Some(input) = claim_migration_with(view, &TELEGRAM_MIGRATION_CLAIMED, &TELEGRAM_MIGRATION_OWNS_RESTORE) else {
         return;
     };
+    // The sink stands aside only while this guard lives (every exit path clears it): a session arriving after the run is
+    // an explicit login's and must be stored as before (R1-001).
+    let _in_flight = RunInFlight::begin(&TELEGRAM_MIGRATION_IN_FLIGHT);
     let (frames, rx) = std::sync::mpsc::channel();
     *TELEGRAM_MIGRATION_FRAMES.lock().expect("migration frames lock") = Some(frames);
     let mut engine = ConnEngine::new(
@@ -775,7 +807,7 @@ fn run_telegram_migration(conn: &AgentConn, view: &Value) {
     let outcome = run_once(&mut ports, input);
     *TELEGRAM_MIGRATION_FRAMES.lock().expect("migration frames lock") = None;
     // From here the executor owns the session question only when it really took it (see `outcome_owns_the_session`).
-    TELEGRAM_MIGRATION_ACTIVE.store(outcome_owns_the_session(outcome), Ordering::SeqCst);
+    TELEGRAM_MIGRATION_OWNS_RESTORE.store(outcome_owns_the_session(outcome), Ordering::SeqCst);
     *TELEGRAM_MIGRATION.lock().expect("migration notice lock") = Some(notice(&outcome));
 }
 
@@ -915,7 +947,7 @@ pub async fn agent_action(
         // K3-09 M3 (S2b-2b-U2): the ONE migration run, here because this path holds the agent slot (exactly one request
         // in flight) and has the fresh view. It claims at most once; the legacy restore below stands aside while it does.
         run_telegram_migration(&conn, &view);
-        if legacy_restore_allowed(telegram_action, migration_active()) && fresh_error.as_deref() != Some("telegram_unavailable") {
+        if legacy_restore_allowed(telegram_action, migration_owns_restore()) && fresh_error.as_deref() != Some("telegram_unavailable") {
             if let Some(telegram) = view.get("telegram").cloned() {
                 if telegram_restore_if_needed(&conn, &telegram) {
                     view = conn.view();
@@ -1248,7 +1280,7 @@ mod telegram_migration_tests {
     //! run itself (one `AgentConn`, the reader's tap and the island's state file) is integration work: see README
     //! «S2b-2b-U2: wiring».
     use super::telegram_revoked_session_tests::TinyStore;
-    use super::{claim_migration_with, legacy_restore_allowed, outcome_owns_the_session, store_legacy_session};
+    use super::{claim_migration_with, legacy_restore_allowed, outcome_owns_the_session, store_legacy_session, RunInFlight};
     use koda_island::secrets::{LoginGuard, SessionReply, TELEGRAM_SESSION};
     use koda_island::telegrammigration::Code;
     use koda_island::telegrammigration_host::{Outcome, RunInput};
@@ -1259,23 +1291,61 @@ mod telegram_migration_tests {
     const STORED: &str = "AQAAAAAsession0123456789+/base64==";
     const ROTATED: &str = "AQAAAAArotated0123456789+/x==";
 
-    /// The migration owns the session question while it is active: the legacy keychain bridge writes nothing (the
-    /// executor acknowledges the rotated session and keeps the old copy), and stands aside only then.
+    /// R1-001: the sink stands aside ONLY while a run is in flight. Afterwards an explicit login's session is stored
+    /// exactly as before — even when the executor owns the restore for the rest of the process (the regression this
+    /// pins: a process-long suppression made a later login keep the OLD credential in the keychain).
     #[test]
-    fn the_legacy_bridge_stands_aside_only_while_the_migration_owns_the_session() {
+    fn the_keychain_sink_stands_aside_only_while_a_run_is_in_flight() {
         let store = TinyStore::with_triple();
         let guard = LoginGuard::new();
         guard.begin();
-        assert!(store_legacy_session(&store, &guard, ROTATED, true).is_none(), "the executor owns the answer");
+        assert!(store_legacy_session(&store, &guard, ROTATED, true).is_none(), "a session DURING the run is the engine's");
         assert_eq!(store.get(TELEGRAM_SESSION).as_deref(), Some(STORED), "and the keychain copy is untouched");
-        // TRIANGULATE: with no claim the legacy bridge stores it exactly as today.
+        // The run returned with `CopyOnly`: it owns the restore for the process, and the sink is baseline again.
+        assert!(outcome_owns_the_session(Outcome::CopyOnly));
         guard.begin();
         assert_eq!(
             store_legacy_session(&store, &guard, ROTATED, false),
             Some(Ok(SessionReply::Stored)),
-            "the legacy bridge still stores a session when the migration is not active"
+            "an armed login after the run stores its session"
         );
         assert_eq!(store.get(TELEGRAM_SESSION).as_deref(), Some(ROTATED));
+        // TRIANGULATE: and so does a run that ended on a failure path (it does not own the restore either).
+        assert!(!outcome_owns_the_session(Outcome::Surface(Code::Unavailable)));
+        guard.begin();
+        assert_eq!(
+            store_legacy_session(&store, &guard, STORED, false),
+            Some(Ok(SessionReply::Stored)),
+            "after a failed run nothing stands aside"
+        );
+        assert_eq!(store.get(TELEGRAM_SESSION).as_deref(), Some(STORED));
+    }
+
+    /// The in-flight flag is cleared by the guard itself, whatever path the run leaves by: a flag that survived would
+    /// discard the next explicit login's session (R1-001).
+    #[test]
+    fn the_in_flight_flag_is_cleared_on_every_exit_path() {
+        let flag = AtomicBool::new(false);
+        {
+            let _guard = RunInFlight::begin(&flag);
+            assert!(flag.load(Ordering::SeqCst), "in flight while the run's scope is alive");
+        }
+        assert!(!flag.load(Ordering::SeqCst), "cleared when the scope ends");
+        // an early return inside the scope clears it too
+        let early = || {
+            let _guard = RunInFlight::begin(&flag);
+            if flag.load(Ordering::SeqCst) {
+                return false; // the run's own failure path
+            }
+            true
+        };
+        assert!(!early());
+        assert!(!flag.load(Ordering::SeqCst), "and an early return clears it as well");
+        // a `None` gate never gets this far: the claim answers `None` and no guard exists to set it
+        let claimed = AtomicBool::new(false);
+        let owns = AtomicBool::new(false);
+        assert!(claim_migration_with(&json!({}), &claimed, &owns).is_none());
+        assert!(!flag.load(Ordering::SeqCst), "nothing was set on a view that says nothing");
     }
 
     /// The legacy restore is skipped while the migration is active, and still sent when it is not.
@@ -1284,6 +1354,8 @@ mod telegram_migration_tests {
         assert!(!legacy_restore_allowed(Some("view"), true), "the migration owns the session question");
         assert!(legacy_restore_allowed(Some("view"), false), "with no claim it restores exactly as today");
         assert!(legacy_restore_allowed(None, false), "and so does a reconnect");
+        // after a CopyOnly the executor owns the restore for the rest of the process: the legacy bridge stays aside
+        assert!(!legacy_restore_allowed(Some("view"), outcome_owns_the_session(Outcome::CopyOnly)));
         // the login rule survives untouched, claimed or not: a restore would cancel the login in flight
         assert!(!legacy_restore_allowed(Some("telegram_login_start"), false));
         assert!(!legacy_restore_allowed(Some("telegram_login_code"), true));
@@ -1351,10 +1423,13 @@ mod telegram_migration_tests {
     #[test]
     fn the_run_happens_on_the_command_path_and_only_behind_both_gates() {
         let source = include_str!("settingshost.rs");
-        assert!(source.contains("run_telegram_migration(&conn, &view);"), "started from the command path");
-        assert!(source.contains("legacy_restore_allowed(telegram_action, migration_active())"), "legacy restore gated");
-        assert!(source.contains("if let Some(reply) = store_legacy_session("), "session sink gated");
-        assert!(source.contains("with_frame_tap(frame_tap)"), "the tap is installed on the one connection");
+        // Each needle is assembled here: written whole it would be found in THIS file, and the guard would prove nothing.
+        let needle = |parts: &[&str]| parts.concat();
+        assert!(source.contains(&needle(&["run_telegram_migration(&conn, &view", ");"])), "started from the command path");
+        assert!(source.contains(&needle(&["legacy_restore_allowed(telegram_action, migration_", "owns_restore())"])), "legacy restore gated");
+        // R1-001: the sink asks the RUN-scoped question, never the process-long one
+        assert!(source.contains(&needle(&["store_legacy_session(&secrets::Keychain, &TELEGRAM_LOGIN, session, migration_", "run_in_flight())"])), "the sink stands aside only while a run is in flight");
+        assert!(source.contains(&needle(&["with_frame_tap(frame_", "tap)"])), "the tap is installed on the one connection");
         // the person-visible field is the closed notice, never a daemon error
         assert!(source.contains("view[\"telegramMigration\"] = "), "the notice has its own closed field");
         assert!(!source.contains("view[\"last_error\"]"), "and never travels through the daemon's own error field");

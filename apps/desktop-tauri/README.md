@@ -2176,11 +2176,12 @@ agent slot is held (exactly one request in flight), never from the reader or the
   `AgentConn::with_frame_tap` (called by the reader BEFORE the state fold, so it sees a `telegram_session` the sink also
   consumes), and the ask timeout is the explicit `MIGRATION_ASK_TIMEOUT` (3 s).
 
-**The legacy path stands aside only while the executor owns the session.** `telegram_restore_if_needed` does not send a
-restore and the `session_sink` does not store a `telegram_session` while the run is active; afterwards the bridge keeps
-standing aside only when the outcome means the executor really took the session (`CopyOnly`, `Nothing`, a refusal or a
-conflict). An engine without the secret lane (`unavailable`), a `RetryLater` or a failed read leave the legacy path
-**exactly as it is today**, so nobody whose engine does not speak the new frames loses their stored session.
+**The two legacy behaviours stand aside for different reasons.** The `session_sink` ignores a `telegram_session` ONLY
+while a run is in flight — that one is the engine's answer to our own restore, and a `RunInFlight` guard clears the flag
+on every exit path — so an explicit login after the run stores its session exactly as before (R1-001).
+`telegram_restore_if_needed` stops restoring for the rest of the process once the executor took the session question
+(`CopyOnly`, `Nothing`, a refusal or a conflict); `unavailable`, a `RetryLater` or a failed read leave it **exactly as
+it is today**, so nobody whose engine does not speak the new frames loses their stored session.
 
 **UNVERIFIED here:** no test drives an `AppHandle` with a live engine — the wiring is covered by the pure decisions
 (gates, claim, bridge predicate, store) plus a source guard; it holds the agent slot for its duration, so another
