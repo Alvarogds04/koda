@@ -46,15 +46,36 @@
 //!     themselves, exactly like `secrets.rs`'s `TelegramCredentials`.
 //! (h) Deletion is attempted per entry independently (as `secrets::forget_telegram` does) and the marker is written only
 //!     after all three report ok.
-//! (i) **Bounded retries.** The engine allows 30 secret frames per minute per connection, and a run asks
-//!     `secret_status` at most twice in the normal path (before the restore and after it). A transient failure answers
-//!     [`Action::RetryLater`] at most [`RETRY_BUDGET`] times per run; after that the run surfaces
-//!     [`Code::Unavailable`] and stops, so a stuck peer cannot burn the connection's budget.
+//! (i) **Bounded retries, and the budget is the HOST's.** The engine allows 30 secret frames per minute per connection,
+//!     and a run asks `secret_status` at most twice in the normal path (before the restore and after it). A transient
+//!     outcome — an unreachable engine when the run is planned, an `unknown` presence, a retryable restore refusal —
+//!     answers [`Action::RetryLater`] while the budget lasts and ONE closed code when it does not. The retry is the
+//!     host's: it asks again after a backoff, keeping the open presence question in its place (a late answer still
+//!     counts) and starting a NEW run when a restore was refused. The counter lives in [`Context::retry_budget`] (the
+//!     REMAINING attempts, which the host persists between runs: `plan` only caps it at [`RETRY_BUDGET`] and never raises
+//!     it), and [`Migration::retries_left`] is the number the host stores afterwards. So a permanently unreachable engine or a permanently rate-limited restore ends
+//!     in one [`Code::Unavailable`] instead of retrying for ever. On the LAST slot a retryable refusal surfaces its OWN
+//!     code and the run ends: one decision never reports two codes.
 //! (j) **The restore is answered by ONE frame, and only that frame counts.** The reply to a
 //!     `telegram_session_restore` is `telegram_session` (rotated) or `telegram_status` (not rotated), and a BROADCAST
 //!     `telegram_status{connected}` caused by another client can arrive earlier. The host therefore feeds
 //!     [`Event::RestoreAnswered`] only for the frame that answered its own request; any other status arrives as
 //!     [`Event::TelegramState`], which updates the read-only state and NEVER advances a phase or deletes anything.
+//!     `agentclient::RestoreAnswerGate` is the pure half of that match (one restore in flight).
+//! (k) **The journal is machine-checked.** A successful restore (answered `Ok`, or a rotated session stored) does NOT
+//!     make ownership a fact: the machine emits ONLY [`Action::RecordRestoreAcknowledged`] and waits (`awaiting_journal`).
+//!     [`Event::JournalWritten(true)`] is the ack that sets the flag and opens the presence question; `false` (a failed
+//!     write, or a write nobody confirmed — a timeout is fed as `false`) ends the run with [`Code::Failed`], leaves the
+//!     in-memory flag FALSE, deletes nothing and writes no marker. An ack in any other phase answers nothing, so the
+//!     only way to a [`Action::DeleteKeychainEntries`] is a fresh `present:true` AND a journal that is on disk (or the
+//!     one a previous run left in [`Context::restore_acknowledged`]).
+//! (l) **A journalled ownership with an empty store is a LOST session.** The journal says the engine acknowledged our
+//!     restore and its store is empty now, which means the engine lost the session (its keystore was reset, or the
+//!     person logged out there). Nothing is re-sent — a restore could resurrect a session the person ended on purpose,
+//!     and the journal says we already did it once — and nothing is deleted, so the run surfaces [`Code::SessionLost`]
+//!     and stops. It is not a permanent refusal ([`Action::RecordRefused`] is for the codes the engine sends) and the
+//!     keychain keeps the only durable copy. Clearing the journal so the person may choose to restore again is a
+//!     person-initiated action that does not exist yet.
 //!
 //! ## The peer that has no secret lane
 //!
@@ -67,9 +88,10 @@
 //! ## Failure matrix
 //!
 //! The full matrix (engine down, restore rejected, engine holding a different session, crash between the restore and the
-//! delete, unsolicited status, rotated session, halfway delete, crash between the deletion and the marker) lives in
-//! `apps/desktop-tauri/README.md`, «K3-09 M3 (S1/S2a) — the Telegram session moves to the engine's SecretStore», next
-//! to the frames. Each row is a test here.
+//! delete, unsolicited status, rotated session, halfway delete, crash between the deletion and the marker, a journal
+//! that could not be written, a session the engine lost, an error code nobody knows) lives in
+//! `apps/desktop-tauri/README.md`, «K3-09 M3 (S1/S2a) — the Telegram session moves to the engine's SecretStore», next to
+//! the frames. Each row is a test here.
 
 use crate::agentclient::SecretValue;
 use std::fmt;
@@ -214,6 +236,9 @@ pub enum Code {
     TelegramFailed,
     /// `present:true` with no ownership journal: the engine holds a session we did not put there (rule d').
     SessionConflict,
+    /// The journal says the engine acknowledged OUR restore and its store is EMPTY: the engine lost the session (its
+    /// keystore was reset, or the person logged out there). Nothing is re-sent, nothing is deleted (rule l).
+    SessionLost,
 }
 
 impl Code {
@@ -233,7 +258,15 @@ impl Code {
             Code::TelegramUnavailable => "telegram_unavailable",
             Code::TelegramFailed => "telegram_failed",
             Code::SessionConflict => "session_conflict",
+            Code::SessionLost => "session_lost",
         }
+    }
+
+    /// Whether the ENGINE can send this code. `session_conflict` and `session_lost` are the island's own readings of a
+    /// fact the engine never reports as an error, so an `error` frame carrying one of them is not a documented refusal:
+    /// the machine reads it as `unavailable` (retryable, never journalled) instead of disabling the migration forever.
+    pub fn engine_sent(self) -> bool {
+        !matches!(self, Code::SessionConflict | Code::SessionLost)
     }
 
     /// The closed set and nothing else: an unknown code is `None` (never invented into `failed` here — the caller
@@ -253,6 +286,7 @@ impl Code {
             Code::TelegramUnavailable,
             Code::TelegramFailed,
             Code::SessionConflict,
+            Code::SessionLost,
         ]
         .into_iter()
         .find(|c| c.as_str() == code)
@@ -328,17 +362,19 @@ pub enum Action {
     /// Write the rotated session back into the keychain entry `telegram-session` (rule b).
     StoreRotatedSession(SecretValue),
     /// Write the OWNERSHIP JOURNAL — «a restore of this triple was sent into an empty store and acknowledged» — 0600 in
-    /// the island directory, and only then go on (rule a/d''). The host writes it BEFORE it asks the last presence.
+    /// the island directory, and only then go on (rule a/d''/k). The ONLY action after a successful restore: the host
+    /// answers [`Event::JournalWritten`], and the presence question is not asked until that ack arrives.
     RecordRestoreAcknowledged,
     /// Delete the three keychain entries, each attempted independently.
     DeleteKeychainEntries,
     /// Write the «migrated» marker: only after every deletion reported ok.
     WriteMarker,
     /// Persist a refusal that a later run cannot fix, so the host does not re-send the same restore on every start
-    /// (S2 obligation 10). Never a value, never free text.
+    /// (README «The invariants» 6, the `RecordRefused(code)` row of the seam). Only a code the ENGINE can send and
+    /// that no later run can fix is ever recorded here. Never a value, never free text.
     RecordRefused(Code),
-    /// Try again later (engine unreachable, a transient refusal, an unknown presence). Everything is kept, and the
-    /// number of these per run is bounded (rule i).
+    /// Try again later (engine unreachable, a transient refusal, an unknown presence, a request that never opened).
+    /// Everything is kept, the count is bounded by the budget the host carries (rule i), and the retry is a NEW attempt.
     RetryLater,
     /// Report ONE closed code. Never a value, never free text.
     Surface(Code),
@@ -355,8 +391,9 @@ pub struct Context {
     /// The OWNERSHIP JOURNAL: a restore of THIS triple was sent into an empty store, the engine answered it, and the
     /// host wrote that down BEFORE asking the final presence. Without it a `present:true` is not ours to delete.
     pub restore_acknowledged: bool,
-    /// How many [`Action::RetryLater`] this run may still answer. The host passes [`RETRY_BUDGET`]; the machine clamps
-    /// anything larger, so a run can never exceed it.
+    /// How many [`Action::RetryLater`] this run may still answer (rule i). The host passes the REMAINING attempts it
+    /// persisted, not the full budget: `plan` caps anything larger at [`RETRY_BUDGET`] and never raises it, and
+    /// [`Migration::retries_left`] is the number the host persists after the run.
     pub retry_budget: u8,
 }
 
@@ -373,6 +410,9 @@ pub enum Event {
     KeychainDeleted(DeleteReport),
     /// Whether the marker could be written.
     MarkerWritten(bool),
+    /// Whether the 0600 ownership journal could be written ([`Action::RecordRestoreAcknowledged`]). A failed write must
+    /// be fed as `false`, and a write nobody confirmed is a timeout: the host feeds `false` (rule k).
+    JournalWritten(bool),
     /// An unsolicited `telegram_status` observation (a broadcast caused by another client, or this client's own later
     /// state). Read-only: it can only make the machine more careful, never prove anything (rule j).
     TelegramState(TelegramState),
@@ -386,6 +426,7 @@ impl fmt::Debug for Event {
             Event::RotatedSessionStored(ok) => f.debug_tuple("RotatedSessionStored").field(ok).finish(),
             Event::KeychainDeleted(r) => f.debug_tuple("KeychainDeleted").field(r).finish(),
             Event::MarkerWritten(ok) => f.debug_tuple("MarkerWritten").field(ok).finish(),
+            Event::JournalWritten(ok) => f.debug_tuple("JournalWritten").field(ok).finish(),
             Event::TelegramState(s) => f.debug_tuple("TelegramState").field(s).finish(),
         }
     }
@@ -400,6 +441,8 @@ enum Phase {
     AwaitingPresence,
     AwaitingRestore,
     AwaitingRotated,
+    /// Waiting for the host to confirm the 0600 ownership journal write (rule k).
+    AwaitingJournal,
     AwaitingDelete,
     AwaitingMarker,
     Done,
@@ -442,6 +485,7 @@ impl Migration {
             Phase::AwaitingPresence => "awaiting_presence",
             Phase::AwaitingRestore => "awaiting_restore",
             Phase::AwaitingRotated => "awaiting_rotated",
+            Phase::AwaitingJournal => "awaiting_journal",
             Phase::AwaitingDelete => "awaiting_delete",
             Phase::AwaitingMarker => "awaiting_marker",
             Phase::Done => "done",
@@ -451,6 +495,12 @@ impl Migration {
     /// Whether the ownership of the engine's session is established for this run (the journal is there).
     pub fn ownership_established(&self) -> bool {
         self.restore_acknowledged
+    }
+
+    /// How many [`Action::RetryLater`] this run may still answer. The host owns the counter ACROSS attempts: it persists
+    /// this number (and `ctx.retry_budget` on the next `plan`) instead of handing the full budget back every time.
+    pub fn retries_left(&self) -> u8 {
+        self.retries_left
     }
 
     /// The first decision of a run: everything the host observed before anything is sent.
@@ -466,7 +516,7 @@ impl Migration {
         }
         match ctx.engine {
             // Nothing may be sent and nothing may be proved: the triple stays exactly where it is.
-            EngineState::Unreachable => self.later(),
+            EngineState::Unreachable => self.retry_or_give_up(),
             // A peer with no SecretStore (our own daemon, an engine that never heard of the secret lane): honest, and
             // nothing is sent. The keychain keeps the session, so Koda still works against that peer.
             EngineState::NotNegotiated => {
@@ -497,7 +547,7 @@ impl Migration {
             (p @ Phase::AwaitingPresence, Event::SecretStatus(StatusAnswer::Unknown)) => {
                 // (a) `unknown` is not a proof: nothing is deleted, and the question keeps its place in the run (i).
                 self.phase = p;
-                self.later()
+                self.retry_or_give_up()
             }
             (Phase::AwaitingPresence, Event::SecretStatus(StatusAnswer::NotNegotiated)) => {
                 // `bad_request`: the peer has no secret lane after all. Same reading as `EngineState::NotNegotiated`.
@@ -515,10 +565,12 @@ impl Migration {
             }
             (Phase::AwaitingPresence, Event::SecretStatus(StatusAnswer::Absent)) => {
                 if self.restore_acknowledged {
-                    // The journal says the engine acknowledged OUR restore and its store is empty now: the two facts
-                    // disagree. Nothing is re-sent (a restore is never sent over a journalled ownership) and the
-                    // keychain stays the durable copy.
-                    return vec![Action::Surface(Code::Failed)];
+                    // (l) the journal says the engine acknowledged OUR restore and its store is empty now: the engine LOST
+                    // our session (its keystore was reset, or the person logged out there). Nothing is re-sent — that
+                    // could resurrect a session the person ended on purpose, and the journal says we already restored
+                    // once — nothing is deleted and no marker is written. The host explains `session_lost`; clearing the
+                    // journal is a person-initiated action that does not exist yet (DEUDA-0.3).
+                    return vec![Action::Surface(Code::SessionLost)];
                 }
                 match self.triple.clone() {
                     // The engine is connected with a session it did not persist: a restore would be refused
@@ -536,11 +588,11 @@ impl Migration {
                 }
             }
             (Phase::AwaitingRestore, Event::RestoreAnswered(RestoreOutcome::Ok)) => {
-                // (a)/(j) the engine answered our restore: ownership is established and MUST be durable before the
-                // presence question that can lead to a deletion.
-                self.restore_acknowledged = true;
-                self.phase = Phase::AwaitingPresence;
-                vec![Action::RecordRestoreAcknowledged, Action::AskSecretStatus]
+                // (a)/(k) the engine answered our restore. Ownership is NOTHING until the 0600 journal is durable on
+                // disk, so the ONLY action from here is that write: the presence question that can lead to a deletion
+                // waits for `Event::JournalWritten(true)`.
+                self.phase = Phase::AwaitingJournal;
+                vec![Action::RecordRestoreAcknowledged]
             }
             (Phase::AwaitingRestore, Event::RestoreAnswered(RestoreOutcome::Rotated(session))) => {
                 // (b) the rotated session replaces the island's copy BEFORE any deletion decision.
@@ -552,24 +604,23 @@ impl Migration {
                 // credential is not the problem, so nothing is journalled against it.
                 vec![Action::Surface(Code::Unavailable)]
             }
-            (Phase::AwaitingRestore, Event::RestoreAnswered(RestoreOutcome::Refused(code))) => {
-                // (f) the triple stays and only a closed code travels.
-                let mut actions = vec![Action::Surface(code)];
-                if code.retryable() {
-                    // (i) the budget, not the loop, decides how often a transient refusal asks to come back.
-                    actions.extend(self.later());
-                } else {
-                    // (f)/(S2 obligation 10) a refusal a later run cannot fix is journalled, so the same restore is
-                    // not re-sent on every start.
-                    actions.push(Action::RecordRefused(code));
-                }
-                actions
-            }
-            (Phase::AwaitingRotated, Event::RotatedSessionStored(true)) => {
-                // (b)/(a) stored first, journalled second, and only then the presence question.
+            (Phase::AwaitingRestore, Event::RestoreAnswered(RestoreOutcome::Refused(code))) => self.refused_restore(code),
+            (Phase::AwaitingJournal, Event::JournalWritten(true)) => {
+                // (k) the write is durable: NOW ownership is a fact this run may act on, and only now is the presence
+                // question (the one that can retire the keychain) asked.
                 self.restore_acknowledged = true;
                 self.phase = Phase::AwaitingPresence;
-                vec![Action::RecordRestoreAcknowledged, Action::AskSecretStatus]
+                vec![Action::AskSecretStatus]
+            }
+            (Phase::AwaitingJournal, Event::JournalWritten(false)) => {
+                // (k) the write failed, or nobody confirmed it (a timeout is fed as `false`). Nothing is deleted, no
+                // marker is written and the in-memory flag is NOT trusted in place of the ack: the run ends here.
+                vec![Action::Surface(Code::Failed)]
+            }
+            (Phase::AwaitingRotated, Event::RotatedSessionStored(true)) => {
+                // (b)/(a)/(k) stored first, journalled second, and nothing asked until the journal is confirmed.
+                self.phase = Phase::AwaitingJournal;
+                vec![Action::RecordRestoreAcknowledged]
             }
             (Phase::AwaitingRotated, Event::RotatedSessionStored(false)) => {
                 // (f) nothing is deleted and nothing is journalled: the engine's own copy is the only one and the
@@ -595,13 +646,42 @@ impl Migration {
         }
     }
 
-    /// Rule (i): one [`Action::RetryLater`] while the run's budget lasts, one closed code and `Done` when it does not.
-    fn later(&mut self) -> Vec<Action> {
+    /// Rule (i): one [`Action::RetryLater`] while the budget lasts; when it does not, one closed code and the run ENDS
+    /// (`Done`). Callers keep the phase when the retry means «ask the same question again» (the retry is then repeated by
+    /// the host inside the same attempt); a path that ends its attempt sets `Done` itself.
+    fn retry_or_give_up(&mut self) -> Vec<Action> {
+        if self.spend_retry() {
+            return vec![Action::RetryLater];
+        }
+        self.phase = Phase::Done;
+        vec![Action::Surface(Code::Unavailable)]
+    }
+
+    /// One retry out of the budget: `false` when the run has nothing left. Pure bookkeeping, so the two callers can
+    /// shape their answer (the retry-only path and the refusal that answers with its own code).
+    fn spend_retry(&mut self) -> bool {
         if self.retries_left == 0 {
-            self.phase = Phase::Done;
-            return vec![Action::Surface(Code::Unavailable)];
+            return false;
         }
         self.retries_left -= 1;
-        vec![Action::RetryLater]
+        true
+    }
+
+    /// (f)/(i)/(R4-004) A refused restore keeps the triple and surfaces ONE code. A retryable refusal asks to come back
+    /// while the budget lasts and, on the slot that has nothing left, answers with its OWN code and ends the run (never
+    /// `Surface(code)` + `Surface(unavailable)` for one decision). A non-retryable one is recorded so the same restore is
+    /// not re-sent on every start — but only when the ENGINE can send it: an island-only or unknown code is read as
+    /// `unavailable`, because a record disables the migration for ever (R4-002).
+    fn refused_restore(&mut self, code: Code) -> Vec<Action> {
+        let code = if code.engine_sent() { code } else { Code::Unavailable };
+        if code.retryable() {
+            let mut actions = vec![Action::Surface(code)];
+            if self.spend_retry() {
+                actions.push(Action::RetryLater);
+            }
+            actions
+        } else {
+            vec![Action::Surface(code), Action::RecordRefused(code)]
+        }
     }
 }
