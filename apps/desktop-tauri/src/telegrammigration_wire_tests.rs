@@ -275,6 +275,68 @@ fn a_non_answer_burst_does_not_extend_the_deadline() {
     assert_eq!(engine.broadcasts().len(), 20, "every non-answer burst is kept");
 }
 
+// ---- hardening: what may answer, what may be buffered, and how long an ask may work ----------------------------------
+
+#[test]
+fn a_presence_answer_must_be_about_the_secret_that_was_asked_for() {
+    // R1-002: another secret's `secret_status` is a broadcast; the frame about OUR secret is the answer.
+    let other = vec![json!({ "type": "secret_status", "scope": "telegram", "name": "api_hash", "present": true })];
+    let (tx, rx) = mpsc::channel();
+    let script = vec![other, status()];
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| script.iter().all(|burst| reply.send(burst.clone()).is_ok()));
+    let mut engine = ConnEngine::new(send, rx, ms(50));
+    let answer = engine.ask(&presence()).expect("the frame about our own secret answers");
+    assert_eq!(answer[0]["name"], json!("session"));
+    assert_eq!(engine.broadcasts().len(), 1, "the other secret's frame is an observation");
+}
+
+#[test]
+fn a_session_that_is_not_the_answer_is_dropped_and_never_returned() {
+    // R1-001: a `telegram_session` is a credential — a late or unsolicited one is dropped at buffering time, counted,
+    // and never printed.
+    let (tx, rx) = mpsc::channel();
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| {
+        reply.send(vec![json!({ "type": "telegram_session", "session": "AQAAAAAlate0123456789==" })]).is_ok()
+            && reply.send(status()).is_ok()
+    });
+    let mut engine = ConnEngine::new(send, rx, ms(50));
+    let answer = engine.ask(&presence()).expect("the presence reply is the answer");
+    assert_eq!(answer[0]["type"], json!("secret_status"));
+    assert_eq!(engine.dropped_sessions(), 1, "the late session was dropped, not buffered");
+    let seen = engine.broadcasts();
+    assert!(seen.iter().all(|frame| frame["type"] != json!("telegram_session")), "{seen:?}");
+    assert!(!format!("{seen:?}").contains("AQAAAAAlate"), "a session never leaves as a broadcast");
+}
+
+#[test]
+fn a_backlog_cannot_hold_an_ask_past_its_deadline() {
+    // R3-001: the deadline is consulted at least every MAX_POLLS bursts. With no time left the ask reads only the head
+    // of a backlog (CV-001 still reads a queued answer, this bounds how far into the queue it looks).
+    let (tx, rx) = mpsc::channel();
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| {
+        // 5 000 non-answer bursts, then the answer at the BACK of the backlog.
+        (0..5_000).all(|_| reply.send(vec![Value::Null]).is_ok()) && reply.send(status()).is_ok()
+    });
+    let mut engine = ConnEngine::new(send, rx, Duration::ZERO);
+    assert_eq!(engine.ask(&presence()), None, "the deadline bounds the work, not the backlog");
+}
+
+#[test]
+fn the_broadcast_buffer_keeps_only_the_newest_frames() {
+    // R3-001: a broadcast is a hint, never a ledger.
+    let (tx, rx) = mpsc::channel();
+    for seq in 0..400 {
+        tx.send(vec![json!({ "type": "telegram_status", "state": "connecting", "seq": seq })]).unwrap();
+    }
+    let mut engine = ConnEngine::new(Box::new(|_line: &str| false), rx, ms(10));
+    let seen = engine.broadcasts();
+    assert_eq!(seen.len(), 256, "the buffer is capped");
+    assert_eq!(seen[255]["seq"], json!(399), "and keeps the NEWEST frames");
+}
+
 fn status() -> Vec<Value> {
     vec![json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false })]
 }

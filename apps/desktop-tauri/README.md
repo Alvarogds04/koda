@@ -2148,7 +2148,10 @@ globals, no keychain and no socket:
   request can be answered with — `secret_status`/`error`, or `telegram_session`/`error`/`telegram_status{connected}` —
   whole and in order; a burst without one is a broadcast and the whole wait is ONE deadline. A send failure or a timeout
   is `None`, never an empty answer. The deadline bounds the wait, never the reading: a reply already queued is read even
-  when no time is left.
+  when no time is left. Three hardenings: a presence answer must be about the secret the line asked for (another
+  secret's `secret_status` is a broadcast); a `telegram_session` that is not the answer is dropped at buffering time and
+  only COUNTED (`dropped_sessions`), never returned or printed; and one ask reads at most 64 queued bursts between
+  deadline checks, its buffer keeping the newest 256 frames.
 
 **Accepted limit** (R3-001/R4-001), until the engine echoes a request id (R29): the wire has none, so another client's
 `telegram_status{connected}` is indistinguishable from a restore reply here, and a late reply to a timed-out ask can

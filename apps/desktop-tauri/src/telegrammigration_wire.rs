@@ -26,7 +26,7 @@
 use crate::telegrammigration::{Code, EngineState, TelegramState};
 use crate::telegrammigration_host::{Engine, Outcome};
 use serde_json::Value;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -88,20 +88,27 @@ fn needs_a_person(code: Code) -> bool {
 }
 
 /// The closed answer set of the ONE request that was sent.
-#[derive(Clone, Copy)]
 enum Expected {
-    /// `secret_status` → a `secret_status` frame (its id is checked later) or an `error` (no secret lane ⇒ `bad_request`).
-    Presence,
+    /// `secret_status` for the secret the line asked about → a `secret_status` frame **about that secret** (R1-002: a
+    /// frame about another one is a broadcast) or an `error` (no secret lane ⇒ `bad_request`).
+    Presence { scope: String, name: String },
     /// `telegram_session_restore` → `telegram_session`, an `error`, or `telegram_status{connected}` — the only status that
     /// can answer; every other state is a broadcast.
     Restore,
 }
 
 impl Expected {
-    fn accepts(self, frame: &Value) -> bool {
+    fn accepts(&self, frame: &Value) -> bool {
         let kind = frame.get("type").and_then(Value::as_str);
         match self {
-            Expected::Presence => matches!(kind, Some("secret_status" | "error")),
+            Expected::Presence { scope, name } => match kind {
+                Some("error") => true,
+                Some("secret_status") => {
+                    frame.get("scope").and_then(Value::as_str) == Some(scope.as_str())
+                        && frame.get("name").and_then(Value::as_str) == Some(name.as_str())
+                }
+                _ => false,
+            },
             Expected::Restore => {
                 matches!(kind, Some("telegram_session" | "error"))
                     || (kind == Some("telegram_status") && frame.get("state").and_then(Value::as_str) == Some("connected"))
@@ -113,11 +120,22 @@ impl Expected {
 /// The closed set of requests the executor sends — and therefore the ONLY ones this adapter writes: an unknown request
 /// can never be correlated with an answer, so it is `None` and nothing leaves.
 fn expected_answer(line: &str) -> Option<Expected> {
-    match serde_json::from_str::<Value>(line).ok()?.get("type")?.as_str()? {
-        "secret_status" => Some(Expected::Presence),
+    let request = serde_json::from_str::<Value>(line).ok()?;
+    match request.get("type")?.as_str()? {
+        // The secret the line names IS the correlation: `agentclient` builds `<scope, name>` into it.
+        "secret_status" => Some(Expected::Presence {
+            scope: request.get("scope")?.as_str()?.to_owned(),
+            name: request.get("name")?.as_str()?.to_owned(),
+        }),
         "telegram_session_restore" => Some(Expected::Restore),
         _ => None,
     }
+}
+
+/// A frame that may be kept as an observation. A `telegram_session` carries a credential: when it is not THE answer it
+/// is dropped at buffering time, never stored and never returned (R1-001).
+fn is_broadcast(frame: &Value) -> bool {
+    frame.get("type").and_then(Value::as_str) != Some("telegram_session")
 }
 
 /// The [`Engine`] port over a real connection: `send` writes one request line and answers whether it left, `rx`
@@ -127,21 +145,48 @@ fn expected_answer(line: &str) -> Option<Expected> {
 /// An answer is only what arrives AFTER our line left: every burst already in the channel is drained as a broadcast
 /// first, so a `telegram_status` read before the ask can never be mistaken for its reply. A send failure or a timeout
 /// is `None` — a LOST answer, never an empty one.
+///
+/// The work of one ask is bounded ([`MAX_POLLS`] bursts between deadline checks, [`BROADCAST_CAP`] frames kept, newest
+/// first). No `Debug` is derived: the buffer holds frames off the wire.
 pub struct ConnEngine {
     send: Box<dyn FnMut(&str) -> bool>,
     rx: Receiver<Vec<Value>>,
     timeout: Duration,
     pending: Vec<Value>,
+    dropped_sessions: usize,
 }
+
+/// The most queued bursts read in a row before the deadline bounds the ask again.
+const MAX_POLLS: usize = 64;
+/// The most broadcast frames kept between reads; beyond it the OLDEST are dropped, the newest kept.
+const BROADCAST_CAP: usize = 256;
 
 impl ConnEngine {
     pub fn new(send: Box<dyn FnMut(&str) -> bool>, rx: Receiver<Vec<Value>>, timeout: Duration) -> ConnEngine {
-        ConnEngine { send, rx, timeout, pending: Vec::new() }
+        ConnEngine { send, rx, timeout, pending: Vec::new(), dropped_sessions: 0 }
     }
-    /// Everything already waiting in the channel, drained without blocking, appended to `into`.
-    fn drain(&self, into: &mut Vec<Value>) {
+    /// How many credential-bearing frames were dropped instead of buffered — a count, never the content.
+    pub fn dropped_sessions(&self) -> usize {
+        self.dropped_sessions
+    }
+    /// Everything already waiting in the channel, drained without blocking.
+    fn drain(&self) -> Vec<Value> {
+        let mut frames = Vec::new();
         while let Ok(burst) = self.rx.try_recv() {
-            into.extend(burst);
+            frames.extend(burst);
+        }
+        frames
+    }
+    /// Buffers observed frames: a credential-bearing `telegram_session` is dropped here (R1-001), and only the newest
+    /// [`BROADCAST_CAP`] frames are kept (R3-001).
+    fn keep(&mut self, burst: Vec<Value>) {
+        let before = burst.len();
+        let kept: Vec<Value> = burst.into_iter().filter(is_broadcast).collect();
+        self.dropped_sessions += before - kept.len();
+        self.pending.extend(kept);
+        if self.pending.len() > BROADCAST_CAP {
+            let excess = self.pending.len() - BROADCAST_CAP;
+            self.pending.drain(..excess);
         }
     }
 }
@@ -151,39 +196,42 @@ impl Engine for ConnEngine {
         let expected = expected_answer(line)?; // fail closed: no recognisable answer, no write
         // Frames that arrived while nothing was asked are broadcasts. They are drained BEFORE the line leaves, so they
         // can never become its answer.
-        let mut pending = std::mem::take(&mut self.pending);
-        self.drain(&mut pending);
-        self.pending = pending;
+        let queued = self.drain();
+        self.keep(queued);
         if !(self.send)(line) {
             // A line that never left cannot be answered: nothing is waited for, and whatever comes later is a
             // broadcast on the next read.
             return None;
         }
         let deadline = std::time::Instant::now() + self.timeout;
+        let mut polls = 0;
         loop {
-            // POLL first, and drain everything already queued, before the deadline is consulted: the deadline bounds
-            // the WAIT, never the reading (CV-001: a reply queued under a zero timeout must not be lost to the clock).
-            match self.rx.try_recv() {
-                Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(burst),
-                Ok(burst) => {
-                    self.pending.extend(burst); // no expected frame: entirely a broadcast
+            // POLL first, so a reply queued under a zero timeout is not lost to the clock (CV-001) — but at most
+            // MAX_POLLS in a row: the deadline is consulted at least that often, so a backlogged channel cannot hold
+            // the ask working past the wait it promised (R3-001).
+            if polls < MAX_POLLS {
+                polls += 1;
+                if let Ok(burst) = self.rx.try_recv() {
+                    if burst.iter().any(|frame| expected.accepts(frame)) {
+                        return Some(burst);
+                    }
+                    self.keep(burst); // no expected frame: entirely a broadcast
                     continue;
                 }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => return None,
             }
             let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
+            polls = 0;
             match self.rx.recv_timeout(remaining) {
                 Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(burst),
-                Ok(burst) => self.pending.extend(burst), // no expected frame: entirely a broadcast
+                Ok(burst) => self.keep(burst), // no expected frame: entirely a broadcast
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
             }
         }
     }
 
     fn broadcasts(&mut self) -> Vec<Value> {
-        let mut pending = std::mem::take(&mut self.pending);
-        self.drain(&mut pending);
-        pending
+        let queued = self.drain();
+        self.keep(queued);
+        std::mem::take(&mut self.pending)
     }
 }
