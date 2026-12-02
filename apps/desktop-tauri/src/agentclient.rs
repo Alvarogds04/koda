@@ -234,12 +234,43 @@ pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate
         return StatusAnswer::Unknown;
     };
     if let Some(status) = parse_secret_status(frame, expected) {
-        return if status.present { StatusAnswer::Present } else { StatusAnswer::Absent };
+        // The engine's OWN ownership proof (R28 `stored.fp`) travels with the answer but is NOT this function's: the host
+        // attaches it only for the presence question it just asked (`telegrammigration_host::presence_proved`). Here a
+        // `present` is the presence fact and nothing else, so it is never `proved`.
+        return if status.present { StatusAnswer::Present { proved: false } } else { StatusAnswer::Absent };
     }
     match secret_error_code(frame) {
         Some("bad_request") => StatusAnswer::NotNegotiated,
         _ => StatusAnswer::Unknown,
     }
+}
+
+/// Jesscore R28: the UNSALTED fingerprint of a stored Telegram triple, as the engine returns it in `stored.fp` to the
+/// connection that asked. It is the only proof of ownership the migration accepts (README «The invariants» 1/rule m):
+/// lowercase hex of the first 16 bytes of `SHA-256("abito.telegram.stored/v1" NUL apiId decimal NUL apiHash NUL
+/// session)`. `api_id` is the DECIMAL text, exactly as it travels on the wire, so the host and the engine hash the same
+/// bytes. It is a hash, not a secret: nothing here ever prints the session, and the caller never sends the result back.
+pub fn session_fingerprint(api_id: &str, api_hash: &str, session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"abito.telegram.stored/v1");
+    hasher.update([0u8]);
+    hasher.update(api_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(api_hash.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(session.as_bytes());
+    hasher.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The OPTIONAL `stored:{"fp":"<32 lowercase hex>"}` of a reply of the asking connection (R28), or `None` for anything
+/// else. A malformed fingerprint is NEVER proof: it is ignored, exactly like an absent one, so a broken or hostile
+/// engine cannot turn a `present:true` into a deletion. The caller decides WHICH reply may carry it — this parser has
+/// no opinion about broadcasts, and the executor reads it only from a presence answer it just asked for.
+pub fn parse_stored_fingerprint(frame: &Value) -> Option<&str> {
+    let fingerprint = frame.get("stored")?.get("fp")?.as_str()?;
+    let shaped = fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    shaped.then_some(fingerprint)
 }
 
 /// The closed code of a refused secret frame, or `None` for anything else.
@@ -355,7 +386,8 @@ impl RestoreAnswerGate {
     /// real answer is still indistinguishable at the wire level, and this gate takes it. A frame this gate NAMES
     /// therefore proves only «the engine answered something connected», NEVER that the session the engine stores is
     /// OURS: it opens a journal write and a fresh presence question and nothing else (the migration never deletes
-    /// without `Context::ownership_proof`, which no engine protocol provides yet). Within ONE burst it can do better
+    /// without `StatusAnswer::Present { proved }`, and that proof is the host's comparison of R28's `stored.fp` with the
+    /// keychain triple). Within ONE burst it can do better
     /// without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
     /// `connected` status, which the engine also broadcasts.
     pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {

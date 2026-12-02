@@ -41,36 +41,39 @@ fn complete() -> KeychainState {
 }
 /// A context with no ownership journal: nothing of ours is known to be in the engine's store.
 fn ctx(keychain: KeychainState, engine: EngineState, telegram: TelegramState, marker: bool) -> Context {
-    Context { keychain, engine, telegram, marker, restore_acknowledged: false, ownership_proof: false, retry_budget: RETRY_BUDGET }
+    Context { keychain, engine, telegram, marker, restore_acknowledged: false, retry_budget: RETRY_BUDGET }
 }
 /// The same context, with the ownership journal written by an earlier run (rule d'').
 fn journalled(mut ctx: Context) -> Context {
     ctx.restore_acknowledged = true;
     ctx
 }
-/// The same context, with the ENGINE's ownership proof (rule m): the only thing that lets a `present:true` retire the
-/// keychain copy. No engine protocol hands one out yet, so it is never the fixture's default.
-fn proved(mut ctx: Context) -> Context {
-    ctx.ownership_proof = true;
-    ctx
+/// A `present:true` THAT CARRIES the engine's ownership proof (rule m): the only answer that lets a deletion happen.
+fn present() -> StatusAnswer {
+    StatusAnswer::Present { proved: true }
+}
+/// The same `present:true` without the engine's proof: today's engine (R28 not shipped) and a foreign session's
+/// fingerprint both read this way, and both only COPY.
+fn present_unproved() -> StatusAnswer {
+    StatusAnswer::Present { proved: false }
 }
 fn start(ctx: &Context) -> (Migration, Vec<Action>) {
     let mut m = Migration::new();
     let actions = m.plan(ctx);
     (m, actions)
 }
-/// A run taken to the point where the presence question is in flight. Planned with the engine's ownership proof: every
-/// deletion in this file needs it (rule m).
+/// A run taken to the point where the presence question is in flight.
 fn at_presence() -> Migration {
-    let (m, actions) = start(&proved(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
+    let (m, actions) = start(&ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false));
     assert_eq!(actions, vec![Action::AskSecretStatus], "a complete triple asks the engine first");
     m
 }
-/// A run that reached `AwaitingDelete` with the ownership journal in place (the only way a deletion is allowed).
+/// A run that reached `AwaitingDelete` with the ownership journal in place and a proved presence (the only way a
+/// deletion is allowed).
 fn at_delete() -> Migration {
-    let (mut m, actions) = start(&proved(journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false))));
+    let (mut m, actions) = start(&journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
     m
 }
 /// A run whose restore was answered and which is waiting for the host to confirm the 0600 journal write (rule k).
@@ -150,7 +153,7 @@ fn a_presence_without_the_ownership_journal_is_a_conflict() {
     for keychain in [complete(), KeychainState::Partial, KeychainState::Absent] {
         let (mut m, actions) = start(&ctx(keychain.clone(), EngineState::Reachable, TelegramState::Disconnected, false));
         assert_eq!(actions, vec![Action::AskSecretStatus]);
-        assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Surface(Code::SessionConflict)], "{keychain:?}");
+        assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::Surface(Code::SessionConflict)], "{keychain:?}");
         assert_eq!(m.phase_name(), "done", "the person decides later: the run stops here");
         assert!(!m.ownership_established(), "no journal is written for a session we cannot claim");
         assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new(), "a conflict never deletes");
@@ -168,17 +171,17 @@ fn a_presence_with_the_ownership_journal_deletes_and_marks() {
 }
 
 #[test]
-fn a_present_with_the_journal_but_no_ownership_proof_only_copies() {
+fn a_present_with_the_journal_but_no_engine_proof_only_copies() {
     // R1-001: a fresh `present:true` proves «a session exists in the engine», never «it is ours» — another client's
     // `connected` broadcast can be taken as our restore answer, so even the journal may describe a session we never put
-    // there. No engine protocol proves ownership yet, so the default is copy-only: nothing deleted, no marker, and the
-    // keychain keeps the only durable copy of our session. A later run converges once the proof exists.
+    // there. Without the engine's OWN fingerprint in the answer (Jesscore R28, not shipped yet) the run only COPIES:
+    // nothing deleted, no marker, and the keychain keeps the only durable copy of our session. A later run converges on
+    // the first answer that carries our fingerprint.
     for keychain in [complete(), KeychainState::Partial, KeychainState::Absent] {
         let c = journalled(ctx(keychain.clone(), EngineState::Reachable, TelegramState::Disconnected, false));
-        assert!(!c.ownership_proof, "no proof is the default context");
         let (mut m, actions) = start(&c);
         assert_eq!(actions, vec![Action::AskSecretStatus]);
-        assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Nothing], "{keychain:?} is kept: copy-only");
+        assert_eq!(m.observe(Event::SecretStatus(present_unproved())), vec![Action::Nothing], "{keychain:?} is kept: copy-only");
         assert_eq!(m.phase_name(), "done", "{keychain:?}");
         assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new(), "no deletion was asked for");
     }
@@ -188,7 +191,7 @@ fn a_present_with_the_journal_but_no_ownership_proof_only_copies() {
     own.observe(Event::RestoreAnswered(RestoreOutcome::Ok));
     assert_eq!(own.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus]);
     assert!(own.ownership_established(), "the journal is durable on disk");
-    assert_eq!(own.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Nothing], "durable is still not ours");
+    assert_eq!(own.observe(Event::SecretStatus(present_unproved())), vec![Action::Nothing], "durable is still not ours");
     assert_eq!(own.phase_name(), "done");
 }
 
@@ -200,9 +203,9 @@ fn a_halfway_delete_converges_through_a_partial_keychain() {
     let refused = DeleteReport { api_hash: false, ..DeleteReport::all(true) };
     assert_eq!(first.observe(Event::KeychainDeleted(refused)), vec![Action::Surface(Code::Failed)], "no marker: the run stops");
     // Second run, same account: the keychain reads Partial, the journal is still there and the engine still has it.
-    let (mut second, actions) = start(&proved(journalled(ctx(KeychainState::Partial, EngineState::Reachable, TelegramState::Disconnected, false))));
+    let (mut second, actions) = start(&journalled(ctx(KeychainState::Partial, EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
-    assert_eq!(second.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries], "the leftovers are redundant copies");
+    assert_eq!(second.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries], "the leftovers are redundant copies");
     assert_eq!(second.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker], "an entry already gone reports ok");
     assert_eq!(second.observe(Event::MarkerWritten(true)), vec![Action::Nothing]);
 }
@@ -212,11 +215,11 @@ fn a_keychain_with_nothing_to_migrate_deletes_nothing_and_claims_nothing() {
     // Nothing in the keychain, nothing journalled, and the engine holds a session: that session is not ours to claim.
     let (mut m, actions) = start(&ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false));
     assert_eq!(actions, vec![Action::AskSecretStatus], "one read-only question, nothing sent");
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Surface(Code::SessionConflict)]);
+    assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::Surface(Code::SessionConflict)]);
     // With the journal, the same run converges: deleting an absent entry is a no-op and the marker closes the move.
-    let (mut owned, actions) = start(&proved(journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false))));
+    let (mut owned, actions) = start(&journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
-    assert_eq!(owned.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(owned.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
     assert_eq!(owned.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
     // And with neither keychain nor engine there was never anything to migrate.
     let (mut nothing, _) = start(&ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false));
@@ -229,9 +232,9 @@ fn a_crash_between_the_deletions_and_the_marker_converges() {
     let mut first = at_delete();
     assert_eq!(first.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
     // Second run: no keychain entries at all, the journal is there, no marker.
-    let (mut second, actions) = start(&proved(journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false))));
+    let (mut second, actions) = start(&journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
-    assert_eq!(second.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(second.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
     assert_eq!(second.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
     assert_eq!(second.observe(Event::MarkerWritten(true)), vec![Action::Nothing]);
 }
@@ -260,7 +263,7 @@ fn a_restore_is_journalled_and_the_ack_is_what_opens_the_presence_question() {
     assert_eq!(m.phase_name(), "awaiting_journal", "the presence question is still not asked");
     assert_eq!(m.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus], "the ack is what asks");
     assert!(m.ownership_established());
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
     assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
 }
 
@@ -273,7 +276,7 @@ fn a_journal_write_nobody_confirmed_ends_the_run_and_proves_nothing() {
     assert_eq!(m.observe(Event::JournalWritten(false)), vec![Action::Surface(Code::Failed)]);
     assert_eq!(m.phase_name(), "done");
     assert!(!m.ownership_established(), "a failed write proves nothing");
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), Vec::<Action>::new(), "a late answer deletes nothing");
+    assert_eq!(m.observe(Event::SecretStatus(present())), Vec::<Action>::new(), "a late answer deletes nothing");
     assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new(), "nothing was asked for");
     assert_eq!(m.observe(Event::JournalWritten(true)), Vec::<Action>::new(), "a late ack never reopens a finished run");
     assert!(!m.ownership_established());
@@ -311,10 +314,10 @@ fn an_unknown_presence_never_deletes_and_is_asked_again() {
     let mut m = at_presence();
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
     assert_eq!(m.phase_name(), "awaiting_presence");
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Surface(Code::SessionConflict)], "a real answer afterwards still counts");
-    let (mut owned, _) = start(&proved(journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false))));
+    assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::Surface(Code::SessionConflict)], "a real answer afterwards still counts");
+    let (mut owned, _) = start(&journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(owned.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
-    assert_eq!(owned.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries], "a real answer afterwards still counts");
+    assert_eq!(owned.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries], "a real answer afterwards still counts");
 }
 
 #[test]
@@ -341,7 +344,7 @@ fn an_unsolicited_connected_status_never_answers_the_restore() {
     // The same after the restore: a status never deletes and never closes the question.
     assert_eq!(m.observe(Event::TelegramState(TelegramState::Connected)), Vec::<Action>::new());
     assert_eq!(m.phase_name(), "awaiting_presence");
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
 }
 
 #[test]
@@ -376,7 +379,7 @@ fn a_rotated_session_replaces_the_keychain_copy_before_any_deletion() {
     assert_eq!(m.phase_name(), "awaiting_journal");
     assert_eq!(m.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus], "asked third");
     assert!(m.ownership_established());
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(m.observe(Event::SecretStatus(present())), vec![Action::DeleteKeychainEntries]);
 }
 
 #[test]
@@ -697,7 +700,7 @@ fn the_closed_vocabulary_is_the_documents() {
 #[test]
 fn an_event_the_machine_did_not_ask_for_changes_nothing() {
     let mut m = Migration::new();
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), Vec::<Action>::new());
+    assert_eq!(m.observe(Event::SecretStatus(present())), Vec::<Action>::new());
     assert_eq!(m.phase_name(), "start");
     assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new());
     assert_eq!(m.observe(Event::RestoreAnswered(RestoreOutcome::Ok)), Vec::<Action>::new());
@@ -710,7 +713,8 @@ fn an_event_the_machine_did_not_ask_for_changes_nothing() {
 /// The candidate events, including the ones no phase asked for and the ones that must never prove anything.
 fn every_event() -> Vec<Event> {
     vec![
-        Event::SecretStatus(StatusAnswer::Present),
+        Event::SecretStatus(present()),
+        Event::SecretStatus(present_unproved()),
         Event::SecretStatus(StatusAnswer::Absent),
         Event::SecretStatus(StatusAnswer::Unknown),
         Event::SecretStatus(StatusAnswer::NotNegotiated),
@@ -785,11 +789,12 @@ fn brute_force_check(ctx: &Context, m: &Migration, actions: &[Action], path: &Pa
     let surfaces = actions.iter().filter(|a| matches!(a, Action::Surface(_))).count();
     assert!(surfaces <= 1, "two `Surface` actions in one decision: {actions:?}");
     // (a)/(m) a deletion needs all three facts: a fresh `present:true` answering the open question, the ownership
-    // journal, and the engine's proof that the stored session is ours.
-    assert!(!deletes || path.answer == Some(StatusAnswer::Present), "a deletion without a fresh `present` answer: {actions:?}");
+    // journal, and the ENGINE's proof of ownership travelling in that very answer (R1-001: a fresh presence proves «a
+    // session exists», never «it is ours»).
+    assert!(!deletes || path.answer == Some(present()), "a deletion without a freshly proved `present` answer: {actions:?}");
     assert!(!deletes || owned, "a deletion without a durable ownership journal: {actions:?}");
-    // (m) a deletion needs the ENGINE's proof too: the session may be another client's, journal or not (R1-001).
-    assert!(!deletes || ctx.ownership_proof, "a deletion without an ownership proof: {actions:?}");
+    // (m) the proof is part of the answer, so there is no plan-time flag a caller could set on its own: the walk above
+    // already covers both answers (proved and unproved) against every context.
     assert!(!deletes || !ctx.marker, "a deletion after the marker: {actions:?}");
     // (k) the machine never trusts its own flag before the ack: a deletion it asks for is a deletion it may justify.
     assert!(!deletes || m.ownership_established(), "a deletion while the machine has no journal: {actions:?}");
@@ -873,11 +878,11 @@ fn the_brute_force_never_breaks_a_rule() {
         for engine in engines {
             for telegram in telegrams {
                 for marker in [false, true] {
-                    // (R1-001) the engine's ownership proof is a dimension of its own: both values are walked.
-                    for (journal, proof) in [(false, false), (false, true), (true, false), (true, true)] {
+                    // (R1-001) the engine's ownership proof is no longer a plan-time dimension: it travels IN the presence
+                    // answer, and the walk feeds both answers (`present()` and `present_unproved()`) to every context.
+                    for journal in [false, true] {
                         let mut ctx = ctx(keychain.clone(), engine, telegram, marker);
                         ctx.restore_acknowledged = journal;
-                        ctx.ownership_proof = proof;
                         states += 1;
                         let mut m = Migration::new();
                         let actions = m.plan(&ctx);
@@ -888,7 +893,7 @@ fn the_brute_force_never_breaks_a_rule() {
             }
         }
     }
-    assert_eq!(states, 3 * 3 * 2 * 2 * 4, "every combination was walked");
+    assert_eq!(states, 3 * 3 * 2 * 2 * 2, "every combination was walked");
 }
 
 /// The same walk seeded where a run has ALREADY asked for the journal: that phase is four events away from `plan`, so
@@ -901,7 +906,6 @@ fn the_brute_force_from_the_journal_never_breaks_a_rule() {
         for telegram in [TelegramState::Disconnected, TelegramState::Connected] {
             for engine in [EngineState::Unreachable, EngineState::NotNegotiated, EngineState::Reachable] {
                 let mut ctx = ctx(keychain.clone(), engine, telegram, false);
-                ctx.ownership_proof = true;
                 let mut m = Migration::new();
                 m.plan(&ctx);
                 m.observe(Event::SecretStatus(StatusAnswer::Absent));

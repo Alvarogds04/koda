@@ -18,8 +18,9 @@
 //!     (Jesscore, 1-dic), so `present:true` proves «the engine holds a session» and not «the engine holds ours» — it
 //!     may be another Telegram account's. The other half is the ownership journal ([`Context::restore_acknowledged`]):
 //!     a restore of THIS triple was sent into an empty store and answered by the engine, and the host wrote that down
-//!     ([`Action::RecordRestoreAcknowledged`]). With the journal AND the engine's own proof of ownership (rule m), a
-//!     presence proof deletes; with either fact missing the island does NOT delete: without the journal it does not
+//!     ([`Action::RecordRestoreAcknowledged`]). With the journal AND the engine's own proof of ownership travelling IN
+//!     the presence answer ([`StatusAnswer::Present]'s `proved`, rule m), a presence proof deletes; with either fact
+//!     missing the island does NOT delete: without the journal it does not
 //!     restore either, it surfaces [`Code::SessionConflict`] and leaves everything for the person
 //!     (deleting our copy there would leave our session authorised on Telegram with no way to log it out).
 //! (b) **A rotated session is not lost.** Telegram re-authorises the session on restore and the engine answers with a
@@ -82,14 +83,16 @@
 //!     and stops. It is not a permanent refusal ([`Action::RecordRefused`] is for the codes the engine sends) and the
 //!     keychain keeps the only durable copy. Clearing the journal so the person may choose to restore again is a
 //!     person-initiated action that does not exist yet.
-//! (m) **Deletion also needs the ENGINE's proof of ownership; until it exists the migration only COPIES.** The journal
+//! (m) **Deletion also needs the ENGINE's proof of ownership, and the proof rides the presence ANSWER.** The journal
 //!     says a restore of ours was acknowledged, not that the session the engine holds NOW is the one we restored
 //!     (R1-001: a broadcast `connected` of another client can be taken as our answer, so a fresh `present:true` may be
-//!     THAT client's session). [`Context::ownership_proof`] carries the missing fact — a fingerprint of the stored
-//!     session the host compares with the keychain triple's — and no engine protocol has one yet (asked of Jesscore).
-//!     While it is `false`, `present:true` with a durable journal answers [`Action::Nothing`] and the run ends: no
-//!     deletion, no marker, keychain kept. That is the «copy-only» mode and the S2b-2 default, so a later run converges
-//!     once the engine can prove ownership.
+//!     THAT client's session). The missing fact is a fingerprint of the session the engine stores: Jesscore R28 puts it
+//!     in the reply of the asking connection, and the host compares it with the keychain triple read AT THE MOMENT of
+//!     that reply. The proof therefore arrives WITH the answer ([`StatusAnswer::Present { proved }`]) and never at
+//!     `plan` time: a `proved:false` answer with a durable journal asks [`Action::Nothing`] and the run ends — no
+//!     deletion, no marker, keychain kept, the «copy-only» mode. Until the engine ships R28 no reply carries a
+//!     fingerprint, so every answer is `proved:false` and the migration only COPIES; a later run converges on the first
+//!     answer that carries our fingerprint. A malformed fingerprint is never a proof (the host maps it to `false`).
 //!
 //! ## The peer that has no secret lane
 //!
@@ -212,8 +215,13 @@ pub enum EngineState {
 /// `agentclient::secret_status_answer`. A lost or unusable answer is [`StatusAnswer::Unknown`] and NEVER `Absent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusAnswer {
-    /// `present:true` for that exact id: the engine holds A session (rule a: not necessarily ours).
-    Present,
+    /// `present:true` for that exact id: the engine holds A session (rule a: not necessarily ours). `proved` is the
+    /// engine's OWN ownership proof travelling with this answer (rule m): the fingerprint of the session it stores (R28
+    /// `stored.fp`) matched the fingerprint of the keychain triple as the host read it WHEN THIS REPLY ARRIVED. Only the
+    /// host computes it, only from the reply to the presence question it just asked — never from a cached read, never
+    /// from the restore answer — and a missing or malformed fingerprint is `false`. Without it a `present:true` only
+    /// copies.
+    Present { proved: bool },
     /// `present:false` for that exact id.
     Absent,
     /// No usable answer: a timeout, any closed error but `bad_request`, an answer about another secret, a malformed
@@ -407,11 +415,6 @@ pub struct Context {
     /// The OWNERSHIP JOURNAL: a restore of THIS triple was sent into an empty store, the engine answered it, and the
     /// host wrote that down BEFORE asking the final presence. Without it a `present:true` is not ours to delete.
     pub restore_acknowledged: bool,
-    /// Whether the ENGINE PROVED that the session it stores is OURS (rule m): for example a fingerprint of the stored
-    /// session the host compares with the keychain triple's. No such proof exists in the engine protocol yet (asked of
-    /// Jesscore), so the host leaves this `false` and the migration only COPIES — a `present:true` with a durable journal
-    /// answers [`Action::Nothing`] and the keychain keeps the only durable copy of our session.
-    pub ownership_proof: bool,
     /// How many [`Action::RetryLater`] this run may still answer (rule i). The host passes the REMAINING attempts it
     /// persisted, not the full budget: `plan` caps anything larger at [`RETRY_BUDGET`] and never raises it, and
     /// [`Migration::retries_left`] is the number the host persists after the run.
@@ -479,8 +482,6 @@ pub struct Migration {
     telegram: TelegramState,
     /// The ownership journal: `plan` reads it, a restore answered by the engine sets it (rule a).
     restore_acknowledged: bool,
-    /// The engine's ownership proof this run was planned with (rule m).
-    ownership_proof: bool,
     /// How many [`Action::RetryLater`] this run may still answer (rule i).
     retries_left: u8,
 }
@@ -492,7 +493,6 @@ impl Default for Migration {
             triple: None,
             telegram: TelegramState::Disconnected,
             restore_acknowledged: false,
-            ownership_proof: false,
             retries_left: RETRY_BUDGET,
         }
     }
@@ -532,7 +532,6 @@ impl Migration {
         self.triple = ctx.keychain.triple().cloned();
         self.telegram = ctx.telegram;
         self.restore_acknowledged = ctx.restore_acknowledged;
-        self.ownership_proof = ctx.ownership_proof;
         self.retries_left = ctx.retry_budget.min(RETRY_BUDGET);
         // (e) the one-time move already happened.
         if ctx.marker {
@@ -578,7 +577,7 @@ impl Migration {
                 // `bad_request`: the peer has no secret lane after all. Same reading as `EngineState::NotNegotiated`.
                 vec![Action::Surface(Code::Unavailable)]
             }
-            (Phase::AwaitingPresence, Event::SecretStatus(StatusAnswer::Present)) => {
+            (Phase::AwaitingPresence, Event::SecretStatus(StatusAnswer::Present { proved })) => {
                 // (a) presence is only half the proof, and the other half is the journal.
                 if !self.restore_acknowledged {
                     // (d') a session we did not put there: no restore, no deletion, no marker. The person decides.
@@ -586,9 +585,9 @@ impl Migration {
                 }
                 // (m) the journal says we restored into an empty store, but a fresh `present:true` proves «a session
                 // exists», never «it is ours» (R1-001: another client's `connected` can be taken as our answer).
-                // Copy-only until the engine PROVES the stored session is ours: nothing is deleted, no marker is
-                // written, and a later run converges once that proof exists.
-                if !self.ownership_proof {
+                // Copy-only unless THIS answer carries the engine's proof that the stored session is ours: nothing is
+                // deleted, no marker is written, and a later run converges once an answer proves ownership.
+                if !proved {
                     return vec![Action::Nothing];
                 }
                 // (d'') ownership established and proved: the keychain copy is redundant.
