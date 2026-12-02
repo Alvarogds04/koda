@@ -2160,6 +2160,32 @@ deleted, `migrated` is never written, only a retry budget or a refusal is persis
 causes is a wrongly judged attempt (a retry, `session_conflict` or `failed` the person sees), never a lost credential.
 The real fix is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
 
+### S2b-2b-U2: wiring
+
+The one-time move runs from the **command path**, inside `agent_action`'s blocking body: after `conn.command`, while the
+agent slot is held (exactly one request in flight), never from the reader or the keeper thread. `run_telegram_migration`:
+
+- runs ONLY when the fresh view says both what the engine is (`engine_state`) and what Telegram is (`telegram_state`).
+  With a `None` gate nothing is sent, the `Once` is **not** claimed and nothing is published — the executor may never
+  guess either half (R1-002);
+- claims at most once per process (`Once`, kept in a `LazyLock`) and records the closed `notice` of that run in
+  `telegramMigration` — `{state, code}`, `null` until then, never through `last_error`;
+- writes its state file next to the island (copy-only: no keychain entry is written or deleted); a `RetryLater` is
+  retried by the next start of the app, not inside this one (R3-002);
+- takes `ConnEngine` over the one connection: `send` is a `UiCommand::Wire` write (`Ok` = accepted), frames come from
+  `AgentConn::with_frame_tap` (called by the reader BEFORE the state fold, so it sees a `telegram_session` the sink also
+  consumes), and the ask timeout is the explicit `MIGRATION_ASK_TIMEOUT` (3 s).
+
+**The legacy path stands aside only while the executor owns the session.** `telegram_restore_if_needed` does not send a
+restore and the `session_sink` does not store a `telegram_session` while the run is active; afterwards the bridge keeps
+standing aside only when the outcome means the executor really took the session (`CopyOnly`, `Nothing`, a refusal or a
+conflict). An engine without the secret lane (`unavailable`), a `RetryLater` or a failed read leave the legacy path
+**exactly as it is today**, so nobody whose engine does not speak the new frames loses their stored session.
+
+**UNVERIFIED here:** no test drives an `AppHandle` with a live engine — the wiring is covered by the pure decisions
+(gates, claim, bridge predicate, store) plus a source guard; it holds the agent slot for its duration, so another
+settings action waits up to the ask timeout; `agentconn_win.rs` is `cargo check` only.
+
 ### Not verified here
 
 No real keychain, no engine and no Telegram account was touched: every test uses made-up fixtures. Windows and macOS

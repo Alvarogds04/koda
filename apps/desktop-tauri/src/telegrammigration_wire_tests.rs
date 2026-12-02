@@ -325,6 +325,38 @@ fn a_backlog_cannot_hold_an_ask_past_its_deadline() {
 }
 
 #[test]
+fn a_presence_answer_never_carries_a_session_back() {
+    // R1-001: one burst can carry the reply AND a session. A presence question is answered with the reply alone.
+    let (tx, rx) = mpsc::channel();
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| {
+        reply
+            .send(vec![
+                json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false }),
+                json!({ "type": "telegram_session", "session": "AQAAAAAstray0123456789==" }),
+            ])
+            .is_ok()
+    });
+    let mut engine = ConnEngine::new(send, rx, ms(50));
+    let answer = engine.ask(&presence()).expect("the presence reply answers");
+    assert_eq!(answer.len(), 1, "the session inside the burst is dropped: {answer:?}");
+    assert_eq!(engine.dropped_sessions(), 1, "and counted");
+}
+
+#[test]
+fn a_prefilled_backlog_is_not_drained_before_the_send() {
+    // R3-001: the pre-send drain is bounded too, so a backlog cannot keep the ask working before its line even leaves.
+    let (tx, rx) = mpsc::channel();
+    for _ in 0..5_000 {
+        tx.send(vec![Value::Null]).unwrap();
+    }
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| reply.send(status()).is_ok()); // the answer lands BEHIND the backlog
+    let mut engine = ConnEngine::new(send, rx, Duration::ZERO);
+    assert_eq!(engine.ask(&presence()), None, "a whole backlog is never walked before the send or after it");
+}
+
+#[test]
 fn the_broadcast_buffer_keeps_only_the_newest_frames() {
     // R3-001: a broadcast is a hint, never a ledger.
     let (tx, rx) = mpsc::channel();

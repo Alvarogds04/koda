@@ -148,8 +148,8 @@ fn is_broadcast(frame: &Value) -> bool {
 ///
 /// The work of one ask is bounded ([`MAX_POLLS`] bursts between deadline checks, [`BROADCAST_CAP`] frames kept, newest
 /// first). No `Debug` is derived: the buffer holds frames off the wire.
-pub struct ConnEngine {
-    send: Box<dyn FnMut(&str) -> bool>,
+pub struct ConnEngine<'a> {
+    send: Box<dyn FnMut(&str) -> bool + 'a>,
     rx: Receiver<Vec<Value>>,
     timeout: Duration,
     pending: Vec<Value>,
@@ -161,21 +161,34 @@ const MAX_POLLS: usize = 64;
 /// The most broadcast frames kept between reads; beyond it the OLDEST are dropped, the newest kept.
 const BROADCAST_CAP: usize = 256;
 
-impl ConnEngine {
-    pub fn new(send: Box<dyn FnMut(&str) -> bool>, rx: Receiver<Vec<Value>>, timeout: Duration) -> ConnEngine {
+impl<'a> ConnEngine<'a> {
+    pub fn new(send: Box<dyn FnMut(&str) -> bool + 'a>, rx: Receiver<Vec<Value>>, timeout: Duration) -> ConnEngine<'a> {
         ConnEngine { send, rx, timeout, pending: Vec::new(), dropped_sessions: 0 }
     }
     /// How many credential-bearing frames were dropped instead of buffered — a count, never the content.
     pub fn dropped_sessions(&self) -> usize {
         self.dropped_sessions
     }
-    /// Everything already waiting in the channel, drained without blocking.
-    fn drain(&self) -> Vec<Value> {
-        let mut frames = Vec::new();
-        while let Ok(burst) = self.rx.try_recv() {
-            frames.extend(burst);
+    /// Drops at most `limit` waiting bursts into the buffer, each one capped as it arrives: a backlog can neither keep a
+    /// caller working nor grow the buffer past [`BROADCAST_CAP`].
+    fn drain_into_pending(&mut self, limit: usize) {
+        for _ in 0..limit {
+            match self.rx.try_recv() {
+                Ok(burst) => self.keep(burst),
+                Err(_) => return,
+            }
         }
-        frames
+    }
+    /// The answer burst as the caller may see it: a presence question never carries a credential back (R1-001), a
+    /// restore question returns its `telegram_session` untouched — there it IS the answer.
+    fn answer(&mut self, expected: &Expected, burst: Vec<Value>) -> Vec<Value> {
+        if !matches!(expected, Expected::Presence { .. }) {
+            return burst;
+        }
+        let before = burst.len();
+        let kept: Vec<Value> = burst.into_iter().filter(is_broadcast).collect();
+        self.dropped_sessions += before - kept.len();
+        kept
     }
     /// Buffers observed frames: a credential-bearing `telegram_session` is dropped here (R1-001), and only the newest
     /// [`BROADCAST_CAP`] frames are kept (R3-001).
@@ -191,13 +204,12 @@ impl ConnEngine {
     }
 }
 
-impl Engine for ConnEngine {
+impl Engine for ConnEngine<'_> {
     fn ask(&mut self, line: &str) -> Option<Vec<Value>> {
         let expected = expected_answer(line)?; // fail closed: no recognisable answer, no write
         // Frames that arrived while nothing was asked are broadcasts. They are drained BEFORE the line leaves, so they
         // can never become its answer.
-        let queued = self.drain();
-        self.keep(queued);
+        self.drain_into_pending(MAX_POLLS);
         if !(self.send)(line) {
             // A line that never left cannot be answered: nothing is waited for, and whatever comes later is a
             // broadcast on the next read.
@@ -213,7 +225,7 @@ impl Engine for ConnEngine {
                 polls += 1;
                 if let Ok(burst) = self.rx.try_recv() {
                     if burst.iter().any(|frame| expected.accepts(frame)) {
-                        return Some(burst);
+                        return Some(self.answer(&expected, burst));
                     }
                     self.keep(burst); // no expected frame: entirely a broadcast
                     continue;
@@ -222,7 +234,7 @@ impl Engine for ConnEngine {
             let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
             polls = 0;
             match self.rx.recv_timeout(remaining) {
-                Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(burst),
+                Ok(burst) if burst.iter().any(|frame| expected.accepts(frame)) => return Some(self.answer(&expected, burst)),
                 Ok(burst) => self.keep(burst), // no expected frame: entirely a broadcast
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
             }
@@ -230,8 +242,7 @@ impl Engine for ConnEngine {
     }
 
     fn broadcasts(&mut self) -> Vec<Value> {
-        let queued = self.drain();
-        self.keep(queued);
+        self.drain_into_pending(usize::MAX);
         std::mem::take(&mut self.pending)
     }
 }

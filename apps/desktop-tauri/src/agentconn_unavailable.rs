@@ -61,12 +61,21 @@ pub fn engine_session_pid(_island_root: &Path) -> Option<u32> {
     None
 }
 
+/// K3-09 M3 (S2b-2b-U2): kept identical to the real host so the settings wiring compiles on every target (keep in sync
+/// with agentconn.rs). This target never reads a frame, so the tap is never called.
+pub type FrameTap = Arc<dyn Fn(&[Value]) + Send + Sync>;
+
 impl AgentConn {
     pub fn new(changed: impl Fn(Value) + Send + Sync + 'static) -> AgentConn {
         AgentConn {
             state: Arc::new(Mutex::new(ClientState::disconnected(Reason::NoDaemon))),
             changed: Arc::new(changed),
         }
+    }
+
+    /// No connection, no frames: the tap is accepted and never called.
+    pub fn with_frame_tap(self, _tap: FrameTap) -> AgentConn {
+        self
     }
 
     pub fn startup_failed(&self, reason: crate::daemonhost::StartupFailure) {
