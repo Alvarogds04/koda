@@ -220,7 +220,8 @@ pub fn parse_secret_status(frame: &Value, expected: &SecretId) -> Option<SecretS
     Some(SecretStatus { scope: scope.to_owned(), name: name.to_owned(), present })
 }
 
-/// What ONE `secret_status` ask produced, mapped TOTALLY onto the migration's closed answer set (S2 obligation 2):
+/// What ONE `secret_status` ask produced, mapped TOTALLY onto the migration's closed answer set (README «The frames
+/// this unit speaks», «Every ask is mapped totally»):
 ///
 /// - a `secret_status` about the expected id is `Present`/`Absent`;
 /// - `bad_request` is the only answer that says the peer does not speak the secret lane at all (`NotNegotiated`);
@@ -273,13 +274,21 @@ pub fn parse_rotated_session(frame: &Value) -> Option<SecretValue> {
     SecretValue::new(raw)
 }
 
-/// The answer to OUR `telegram_session_restore`, mapped TOTALLY (S2 obligations 3/4). PROTOCOL.md makes the answer ONE
-/// frame to the requester: `telegram_session` when Telegram rotated the session, `telegram_status{connected}` when it
-/// did not, or an `error` with a closed code. Everything else — no frame at all (a timeout), a frame outside these
-/// three, a `telegram_session` off-contract, a `telegram_status` that is not `connected`, an error outside the closed
-/// set — is a REFUSAL (`failed`, or `unavailable` for a timeout), never `Ok`: a restore nobody understood keeps the
-/// keychain. A BROADCAST `telegram_status{connected}` caused by another client is indistinguishable from our reply here,
-/// so the host must feed this function only the frame that answered its own request (`telegrammigration` rule j).
+/// The answer to OUR `telegram_session_restore`, mapped TOTALLY (README «The frames this unit speaks», «The invariants»
+/// 10). PROTOCOL.md makes the answer ONE frame to the requester: `telegram_session` when Telegram rotated the session,
+/// `telegram_status{connected}` when it did not, or an `error` with a closed code. Everything else — no frame at all (a
+/// timeout), a frame outside these three, a `telegram_session` off-contract, a `telegram_status` that is not
+/// `connected` — is a REFUSAL, never `Ok`: a restore nobody understood keeps the keychain.
+///
+/// R4-002: an `error` whose code is outside the closed vocabulary is `unavailable` — RETRYABLE, so the host never
+/// records it and no code we do not know can disable the migration for ever. An answer about our request that we
+/// understood and cannot use (an off-contract session, a status that is not `connected`) stays `failed`.
+///
+/// A BROADCAST `telegram_status{connected}` caused by another client is indistinguishable from our reply HERE (the wire
+/// carries no request id), so the host must feed this function only the frame that answered its own request: that is
+/// [`RestoreAnswerGate`], which never names a `telegram_status` whose state is not `connected`. A caller that fed one
+/// directly would get a `failed` refusal (keychain kept) that the machine RECORDS, so the gate is the one thing that
+/// keeps an observation of the engine's own state from disabling the migration for ever.
 pub fn restore_outcome(reply: Option<&Value>) -> crate::telegrammigration::RestoreOutcome {
     use crate::telegrammigration::{Code, RestoreOutcome};
     let Some(frame) = reply else {
@@ -296,7 +305,87 @@ pub fn restore_outcome(reply: Option<&Value>) -> crate::telegrammigration::Resto
             Some("connected") => RestoreOutcome::Ok,
             _ => RestoreOutcome::Refused(Code::Failed),
         },
-        _ => RestoreOutcome::Refused(parse_restore_refusal(frame).unwrap_or(Code::Failed)),
+        // R4-002: a code outside the closed set is NOT a documented refusal. If it were read as `failed` the machine
+        // would `RecordRefused` it and disable the migration for ever with no way to clear it.
+        Some("error") => RestoreOutcome::Refused(parse_restore_refusal(frame).unwrap_or(Code::Unavailable)),
+        // Not an answer to a restore at all: the gate never offers one, and if the host feeds it anyway the keychain
+        // stays.
+        _ => RestoreOutcome::Refused(Code::Failed),
+    }
+}
+
+/// R4-001: «one restore in flight». [`restore_outcome`] cannot tell a BROADCAST `telegram_status{connected}` from the
+/// answer to OUR `telegram_session_restore` — the wire carries no request id — so the decision of WHICH frame is the
+/// answer belongs to the host, and this gate is that decision, pure: the host arms it right after its restore line went
+/// out, offers it each read burst in arrival order, and feeds the frame it names back as `Event::RestoreAnswered`.
+///
+/// A frame read BEFORE the arm never answers, the first answer closes the gate (until the next `arm`), and an `error`
+/// with a code is an answer even when the code is outside the closed set: the gate does not judge codes, and leaving an
+/// unknown refusal open would let the NEXT broadcast be read as our answer. A `telegram_status` in a state other than
+/// `connected` never answers (R3-gate-takes-any-status): PROTOCOL.md says the restore's status answer is only ever
+/// `connected`, so any other state is an observation and the gate stays open for the real reply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestoreAnswerGate {
+    /// A restore went out and its answer is still open.
+    in_flight: bool,
+}
+
+impl RestoreAnswerGate {
+    pub fn new() -> RestoreAnswerGate {
+        RestoreAnswerGate::default()
+    }
+    /// Called AFTER the restore line was written: only frames arriving from now on can answer it.
+    pub fn arm(&mut self) {
+        self.in_flight = true;
+    }
+    /// Whether an answer is still open. `false` before `arm` and after the answer was taken.
+    pub fn is_armed(&self) -> bool {
+        self.in_flight
+    }
+    /// `Some(index)` of the frame of THIS read burst that answered the open restore. `None` when nothing is in flight,
+    /// when no frame of the burst can answer, or after the answer was taken.
+    ///
+    /// R3-gate-takes-any-status: only a `telegram_status{connected}` can answer — the protocol's answer status is never
+    /// another state — so a `disconnected`/`awaiting_*` frame after the arm leaves the gate ARMED and is read as the
+    /// observation it is. That is what keeps a burst such as `[disconnected, connected]` from being taken at its first
+    /// element (the answer there is the `connected` at index 1), and it is what keeps a non-`connected` status from
+    /// ever reaching [`restore_outcome`], whose refusal is a `failed` the machine would record for ever.
+    ///
+    /// Honest limit: a broadcast `telegram_status{connected}` that arrives after the arm in a DIFFERENT read than the
+    /// real answer is still indistinguishable at the wire level, and this gate takes it. A frame this gate NAMES
+    /// therefore proves only «the engine answered something connected», NEVER that the session the engine stores is
+    /// OURS: it opens a journal write and a fresh presence question and nothing else (the migration never deletes
+    /// without `Context::ownership_proof`, which no engine protocol provides yet). Within ONE burst it can do better
+    /// without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
+    /// `connected` status, which the engine also broadcasts.
+    pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {
+        if !self.in_flight {
+            return None;
+        }
+        let pick = burst
+            .iter()
+            .position(|frame| {
+                matches!(frame.get("type").and_then(Value::as_str), Some("telegram_session") | Some("error")) && answers_a_restore(frame)
+            })
+            .or_else(|| burst.iter().position(answers_a_restore))?;
+        self.in_flight = false;
+        Some(pick)
+    }
+}
+
+/// Whether a frame of the allowed answer types can answer a restore at all. `telegram_session` is a REPLY only
+/// (PROTOCOL.md); an `error` has no request id, so with one request in flight an error carrying a code is the refusal of
+/// it (the code itself is `restore_outcome`'s business: judging it here would leave the gate armed over an unknown code
+/// and the NEXT broadcast would be read as our answer). A `telegram_status` can only answer when its `state` is
+/// `connected`: PROTOCOL.md makes that the ONE status a restore is answered with, so every other state (the engine
+/// broadcasts its own `disconnected`/`awaiting_code`/`awaiting_password` too) is an observation that must not close the
+/// question.
+fn answers_a_restore(frame: &Value) -> bool {
+    match frame.get("type").and_then(Value::as_str) {
+        Some("telegram_session") => true,
+        Some("telegram_status") => frame.get("state").and_then(Value::as_str) == Some("connected"),
+        Some("error") => frame.get("code").and_then(Value::as_str).is_some(),
+        _ => false,
     }
 }
 

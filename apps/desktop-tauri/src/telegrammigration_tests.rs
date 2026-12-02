@@ -12,6 +12,23 @@ const API_ID: u64 = 20_405_128;
 const HASH: &str = "8f3c1d9ae2b74c05d61fa8b3c0e7d294";
 const SESSION: &str = "AQAAAAAabcdef0123456789+/base64sessionstring==";
 const ROTATED: &str = "AQAAAAArotated0123456789+/base64sessionstring==";
+/// The closed vocabulary of PROTOCOL.md that the ENGINE can send: the secret-frame errors plus the Telegram refusals.
+const SECRET_WIRE_CODES: [&str; 12] = [
+    "bad_request",
+    "store_not_private",
+    "unavailable",
+    "failed",
+    "rate_limited",
+    "paused",
+    "telegram_session_invalid",
+    "telegram_credentials_invalid",
+    "telegram_already_connected",
+    "telegram_flood_wait",
+    "telegram_unavailable",
+    "telegram_failed",
+];
+/// The island's OWN readings: the engine never sends them, so an `error` carrying one is not a documented refusal.
+const ISLAND_CODES: [&str; 2] = ["session_conflict", "session_lost"];
 
 fn triple() -> Triple {
     Triple::new(API_ID, HASH, SESSION).expect("the fixture triple is on-contract")
@@ -24,11 +41,17 @@ fn complete() -> KeychainState {
 }
 /// A context with no ownership journal: nothing of ours is known to be in the engine's store.
 fn ctx(keychain: KeychainState, engine: EngineState, telegram: TelegramState, marker: bool) -> Context {
-    Context { keychain, engine, telegram, marker, restore_acknowledged: false, retry_budget: RETRY_BUDGET }
+    Context { keychain, engine, telegram, marker, restore_acknowledged: false, ownership_proof: false, retry_budget: RETRY_BUDGET }
 }
 /// The same context, with the ownership journal written by an earlier run (rule d'').
 fn journalled(mut ctx: Context) -> Context {
     ctx.restore_acknowledged = true;
+    ctx
+}
+/// The same context, with the ENGINE's ownership proof (rule m): the only thing that lets a `present:true` retire the
+/// keychain copy. No engine protocol hands one out yet, so it is never the fixture's default.
+fn proved(mut ctx: Context) -> Context {
+    ctx.ownership_proof = true;
     ctx
 }
 fn start(ctx: &Context) -> (Migration, Vec<Action>) {
@@ -36,17 +59,30 @@ fn start(ctx: &Context) -> (Migration, Vec<Action>) {
     let actions = m.plan(ctx);
     (m, actions)
 }
-/// A run taken to the point where the presence question is in flight.
+/// A run taken to the point where the presence question is in flight. Planned with the engine's ownership proof: every
+/// deletion in this file needs it (rule m).
 fn at_presence() -> Migration {
-    let (m, actions) = start(&ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false));
+    let (m, actions) = start(&proved(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus], "a complete triple asks the engine first");
     m
 }
 /// A run that reached `AwaitingDelete` with the ownership journal in place (the only way a deletion is allowed).
 fn at_delete() -> Migration {
-    let (mut m, actions) = start(&journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
+    let (mut m, actions) = start(&proved(journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false))));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
+    m
+}
+/// A run whose restore was answered and which is waiting for the host to confirm the 0600 journal write (rule k).
+fn at_journal() -> Migration {
+    let mut m = at_presence();
+    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::SendRestore(triple())]);
+    assert_eq!(
+        m.observe(Event::RestoreAnswered(RestoreOutcome::Ok)),
+        vec![Action::RecordRestoreAcknowledged],
+        "the journal write is the ONLY action: the presence question waits for its ack"
+    );
+    assert_eq!(m.phase_name(), "awaiting_journal");
     m
 }
 
@@ -132,6 +168,31 @@ fn a_presence_with_the_ownership_journal_deletes_and_marks() {
 }
 
 #[test]
+fn a_present_with_the_journal_but_no_ownership_proof_only_copies() {
+    // R1-001: a fresh `present:true` proves «a session exists in the engine», never «it is ours» — another client's
+    // `connected` broadcast can be taken as our restore answer, so even the journal may describe a session we never put
+    // there. No engine protocol proves ownership yet, so the default is copy-only: nothing deleted, no marker, and the
+    // keychain keeps the only durable copy of our session. A later run converges once the proof exists.
+    for keychain in [complete(), KeychainState::Partial, KeychainState::Absent] {
+        let c = journalled(ctx(keychain.clone(), EngineState::Reachable, TelegramState::Disconnected, false));
+        assert!(!c.ownership_proof, "no proof is the default context");
+        let (mut m, actions) = start(&c);
+        assert_eq!(actions, vec![Action::AskSecretStatus]);
+        assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Nothing], "{keychain:?} is kept: copy-only");
+        assert_eq!(m.phase_name(), "done", "{keychain:?}");
+        assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new(), "no deletion was asked for");
+    }
+    // The same through the machine's OWN journal: the ack makes the journal durable, never the ownership.
+    let (mut own, _) = start(&ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false));
+    own.observe(Event::SecretStatus(StatusAnswer::Absent));
+    own.observe(Event::RestoreAnswered(RestoreOutcome::Ok));
+    assert_eq!(own.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus]);
+    assert!(own.ownership_established(), "the journal is durable on disk");
+    assert_eq!(own.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Nothing], "durable is still not ours");
+    assert_eq!(own.phase_name(), "done");
+}
+
+#[test]
 fn a_halfway_delete_converges_through_a_partial_keychain() {
     // First run: ownership was established (the restore was journalled), presence proved, one of the three deletions
     // refused, so no marker was written.
@@ -139,7 +200,7 @@ fn a_halfway_delete_converges_through_a_partial_keychain() {
     let refused = DeleteReport { api_hash: false, ..DeleteReport::all(true) };
     assert_eq!(first.observe(Event::KeychainDeleted(refused)), vec![Action::Surface(Code::Failed)], "no marker: the run stops");
     // Second run, same account: the keychain reads Partial, the journal is still there and the engine still has it.
-    let (mut second, actions) = start(&journalled(ctx(KeychainState::Partial, EngineState::Reachable, TelegramState::Disconnected, false)));
+    let (mut second, actions) = start(&proved(journalled(ctx(KeychainState::Partial, EngineState::Reachable, TelegramState::Disconnected, false))));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
     assert_eq!(second.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries], "the leftovers are redundant copies");
     assert_eq!(second.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker], "an entry already gone reports ok");
@@ -153,7 +214,7 @@ fn a_keychain_with_nothing_to_migrate_deletes_nothing_and_claims_nothing() {
     assert_eq!(actions, vec![Action::AskSecretStatus], "one read-only question, nothing sent");
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Surface(Code::SessionConflict)]);
     // With the journal, the same run converges: deleting an absent entry is a no-op and the marker closes the move.
-    let (mut owned, actions) = start(&journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false)));
+    let (mut owned, actions) = start(&proved(journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false))));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
     assert_eq!(owned.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
     assert_eq!(owned.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
@@ -168,7 +229,7 @@ fn a_crash_between_the_deletions_and_the_marker_converges() {
     let mut first = at_delete();
     assert_eq!(first.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
     // Second run: no keychain entries at all, the journal is there, no marker.
-    let (mut second, actions) = start(&journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false)));
+    let (mut second, actions) = start(&proved(journalled(ctx(KeychainState::Absent, EngineState::Reachable, TelegramState::Disconnected, false))));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
     assert_eq!(second.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
     assert_eq!(second.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
@@ -186,28 +247,63 @@ fn the_restore_is_only_sent_when_the_engine_has_nothing() {
 }
 
 #[test]
-fn a_successful_restore_is_journalled_before_the_presence_question() {
-    // The order IS the rule: ownership is made durable (0600 in the island dir) before the question that can lead to a
-    // deletion, so a crash right after this point converges on the next run (rule d''/e).
-    let mut m = at_presence();
-    m.observe(Event::SecretStatus(StatusAnswer::Absent));
+fn a_restore_is_journalled_and_the_ack_is_what_opens_the_presence_question() {
+    // The order IS the rule: ownership becomes durable (0600 in the island dir) BEFORE the question that can lead to a
+    // deletion, and the machine then WAITS for the host's ack before it asks anything (rule k).
+    let mut m = at_journal();
+    assert!(!m.ownership_established(), "the in-memory flag is not trusted before the ack");
     assert_eq!(
-        m.observe(Event::RestoreAnswered(RestoreOutcome::Ok)),
-        vec![Action::RecordRestoreAcknowledged, Action::AskSecretStatus],
-        "the journal is written BEFORE the presence question"
+        m.observe(Event::TelegramState(TelegramState::Connected)),
+        Vec::<Action>::new(),
+        "an observation never stands in for the ack"
     );
+    assert_eq!(m.phase_name(), "awaiting_journal", "the presence question is still not asked");
+    assert_eq!(m.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus], "the ack is what asks");
     assert!(m.ownership_established());
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
     assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), vec![Action::WriteMarker]);
 }
 
 #[test]
+fn a_journal_write_nobody_confirmed_ends_the_run_and_proves_nothing() {
+    // R3-journal-write-no-ack: `RecordRestoreAcknowledged` is not fire-and-forget. A write that failed (or that nobody
+    // confirmed: a timeout is fed as `false`) opens NO deletion path and leaves the in-memory flag FALSE, so nothing can
+    // ever be deleted on the strength of a journal that is not on disk.
+    let mut m = at_journal();
+    assert_eq!(m.observe(Event::JournalWritten(false)), vec![Action::Surface(Code::Failed)]);
+    assert_eq!(m.phase_name(), "done");
+    assert!(!m.ownership_established(), "a failed write proves nothing");
+    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), Vec::<Action>::new(), "a late answer deletes nothing");
+    assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new(), "nothing was asked for");
+    assert_eq!(m.observe(Event::JournalWritten(true)), Vec::<Action>::new(), "a late ack never reopens a finished run");
+    assert!(!m.ownership_established());
+    // The same for a rotated session whose journal write could not be confirmed: stored first, journalled second, and
+    // nothing at all when the journal is not durable.
+    let mut rotated = at_presence();
+    rotated.observe(Event::SecretStatus(StatusAnswer::Absent));
+    rotated.observe(Event::RestoreAnswered(RestoreOutcome::Rotated(session(ROTATED))));
+    assert_eq!(rotated.observe(Event::RotatedSessionStored(true)), vec![Action::RecordRestoreAcknowledged]);
+    assert_eq!(rotated.phase_name(), "awaiting_journal");
+    assert_eq!(rotated.observe(Event::JournalWritten(false)), vec![Action::Surface(Code::Failed)]);
+    assert!(!rotated.ownership_established());
+}
+
+#[test]
+fn a_journal_ack_out_of_phase_answers_nothing() {
+    for mut m in [Migration::new(), at_presence(), at_delete()] {
+        let phase = m.phase_name();
+        assert_eq!(m.observe(Event::JournalWritten(true)), Vec::<Action>::new(), "{phase} never asked for an ack");
+        assert_eq!(m.observe(Event::JournalWritten(false)), Vec::<Action>::new(), "{phase} never asked for an ack");
+        assert_eq!(m.phase_name(), phase, "{phase}: an answer to nothing moves nothing");
+    }
+}
+
+#[test]
 fn a_restore_the_engine_did_not_persist_deletes_nothing() {
-    let mut m = at_presence();
-    m.observe(Event::SecretStatus(StatusAnswer::Absent));
-    m.observe(Event::RestoreAnswered(RestoreOutcome::Ok));
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::Surface(Code::Failed)]);
-    assert_eq!(m.phase_name(), "done", "the triple stays: nothing was proved");
+    let mut m = at_journal();
+    m.observe(Event::JournalWritten(true));
+    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::Surface(Code::SessionLost)]);
+    assert_eq!(m.phase_name(), "done", "the triple stays: nothing was proved and nothing is re-sent");
 }
 
 #[test]
@@ -216,7 +312,7 @@ fn an_unknown_presence_never_deletes_and_is_asked_again() {
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
     assert_eq!(m.phase_name(), "awaiting_presence");
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::Surface(Code::SessionConflict)], "a real answer afterwards still counts");
-    let (mut owned, _) = start(&journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
+    let (mut owned, _) = start(&proved(journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false))));
     assert_eq!(owned.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
     assert_eq!(owned.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries], "a real answer afterwards still counts");
 }
@@ -240,10 +336,8 @@ fn an_unsolicited_connected_status_never_answers_the_restore() {
     assert_eq!(m.phase_name(), "awaiting_restore", "the restore is still open");
     assert!(!m.ownership_established(), "an observation proves nothing");
     // ... and the real answer is still the one that decides.
-    assert_eq!(
-        m.observe(Event::RestoreAnswered(RestoreOutcome::Ok)),
-        vec![Action::RecordRestoreAcknowledged, Action::AskSecretStatus]
-    );
+    assert_eq!(m.observe(Event::RestoreAnswered(RestoreOutcome::Ok)), vec![Action::RecordRestoreAcknowledged]);
+    assert_eq!(m.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus]);
     // The same after the restore: a status never deletes and never closes the question.
     assert_eq!(m.observe(Event::TelegramState(TelegramState::Connected)), Vec::<Action>::new());
     assert_eq!(m.phase_name(), "awaiting_presence");
@@ -273,12 +367,15 @@ fn a_rotated_session_replaces_the_keychain_copy_before_any_deletion() {
         "nothing is journalled before the rotated copy is durable"
     );
     assert_eq!(m.phase_name(), "awaiting_rotated");
-    assert!(!m.ownership_established());
+    assert!(!m.ownership_established(), "the rotated copy is not durable yet");
     assert_eq!(
         m.observe(Event::RotatedSessionStored(true)),
-        vec![Action::RecordRestoreAcknowledged, Action::AskSecretStatus],
-        "stored first, journalled second, asked third"
+        vec![Action::RecordRestoreAcknowledged],
+        "stored first, journalled second (and nothing asked until the ack)"
     );
+    assert_eq!(m.phase_name(), "awaiting_journal");
+    assert_eq!(m.observe(Event::JournalWritten(true)), vec![Action::AskSecretStatus], "asked third");
+    assert!(m.ownership_established());
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Present)), vec![Action::DeleteKeychainEntries]);
 }
 
@@ -328,15 +425,54 @@ fn a_transient_refusal_also_asks_to_retry_later() {
         let mut m = at_presence();
         m.observe(Event::SecretStatus(StatusAnswer::Absent));
         assert_eq!(m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(code))), vec![Action::Surface(code), Action::RetryLater]);
+        assert_eq!(m.phase_name(), "done", "the retry is a NEW attempt, planned with the remaining budget");
     }
-    for code in [Code::TelegramSessionInvalid, Code::BadRequest, Code::Failed, Code::StoreNotPrivate, Code::TelegramAlreadyConnected, Code::SessionConflict] {
+    for code in [
+        Code::TelegramSessionInvalid,
+        Code::BadRequest,
+        Code::Failed,
+        Code::StoreNotPrivate,
+        Code::TelegramAlreadyConnected,
+        Code::SessionConflict,
+        Code::SessionLost,
+    ] {
         assert!(!code.retryable(), "{code:?}");
     }
 }
 
 #[test]
+fn a_refusal_outside_the_documented_set_is_never_recorded() {
+    // R4-002: `secret_status`/`restore_outcome` map an error code outside the closed set to `unavailable`, which is
+    // retryable and therefore NEVER `RecordRefused` — records disable the migration for ever with no way to clear them.
+    let mut m = at_presence();
+    m.observe(Event::SecretStatus(StatusAnswer::Absent));
+    let actions = m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::Unavailable)));
+    assert_eq!(actions, vec![Action::Surface(Code::Unavailable), Action::RetryLater]);
+    assert!(!actions.iter().any(|a| matches!(a, Action::RecordRefused(_))), "an unknown code disables nothing");
+    // Only the codes the ENGINE can send are recordable, and only when they are not retryable.
+    for wire in ISLAND_CODES {
+        let code = Code::from_wire(wire).unwrap_or_else(|| panic!("{wire} is a closed code"));
+        assert!(!code.engine_sent(), "{wire} is the island's own reading");
+        assert!(!code.retryable(), "{wire}");
+    }
+    for wire in SECRET_WIRE_CODES {
+        let code = Code::from_wire(wire).unwrap_or_else(|| panic!("{wire} is a closed code"));
+        assert!(code.engine_sent(), "{wire} is the engine's");
+    }
+    // An island-only code arriving in an `error` frame is read as `unavailable` (retryable), never as a refusal: no
+    // foreign code may disable the migration for ever.
+    let mut m = at_presence();
+    m.observe(Event::SecretStatus(StatusAnswer::Absent));
+    assert_eq!(
+        m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::SessionLost))),
+        vec![Action::Surface(Code::Unavailable), Action::RetryLater]
+    );
+}
+
+#[test]
 fn a_dead_credential_is_recorded_so_it_is_not_resent() {
-    // S2 obligation 10: `telegram_session_invalid` cannot be fixed by running the same migration again.
+    // README invariant 6, `RecordRefused(code)` in the seam: `telegram_session_invalid` cannot be fixed by running the
+    // same migration again, so it is the one thing that is written down.
     let mut m = at_presence();
     m.observe(Event::SecretStatus(StatusAnswer::Absent));
     assert_eq!(
@@ -357,7 +493,7 @@ fn the_retry_budget_is_bounded_per_run() {
     assert_eq!(
         m.observe(Event::SecretStatus(StatusAnswer::Unknown)),
         vec![Action::Surface(Code::Unavailable)],
-        "the budget is spent: one closed code and the run ends"
+        "the budget is spent: ONE closed code and the run ends"
     );
     assert_eq!(m.phase_name(), "done");
     // A host that hands in a bigger budget cannot raise it: the cap is the machine's.
@@ -374,6 +510,91 @@ fn the_retry_budget_is_bounded_per_run() {
     assert_eq!(start(&unreachable).1, vec![Action::Surface(Code::Unavailable)]);
 }
 
+/// The host's side of rule (i): it owns the counter ACROSS attempts and it is the machine's number it persists.
+#[test]
+fn the_budget_is_carried_across_attempts_and_a_plan_never_resets_it() {
+    // R3-retry-budget-reset: a permanently unreachable engine ends the migration after RETRY_BUDGET attempts instead of
+    // retrying for ever, because every attempt is planned with the REMAINING budget the host persisted.
+    let mut remaining = RETRY_BUDGET;
+    let mut attempts = 0;
+    loop {
+        let mut c = ctx(complete(), EngineState::Unreachable, TelegramState::Disconnected, false);
+        c.retry_budget = remaining;
+        let (m, actions) = start(&c);
+        attempts += 1;
+        if actions == vec![Action::Surface(Code::Unavailable)] {
+            assert_eq!(m.phase_name(), "done");
+            break;
+        }
+        assert_eq!(actions, vec![Action::RetryLater], "attempt {attempts}");
+        assert_eq!(m.retries_left(), remaining - 1, "the machine reports the exact number the host must persist");
+        remaining = m.retries_left();
+        assert!(attempts <= RETRY_BUDGET, "{RETRY_BUDGET} retries, then one closed code");
+    }
+    assert_eq!(attempts, RETRY_BUDGET + 1);
+    assert_eq!(remaining, 0);
+    // The same carried counter on the presence path: the second plan starts with what the first one left.
+    let mut c = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
+    c.retry_budget = 1;
+    let (mut first, _) = start(&c);
+    assert_eq!(first.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
+    let mut next = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
+    next.retry_budget = first.retries_left();
+    let (mut second, _) = start(&next);
+    assert_eq!(second.retries_left(), 0);
+    assert_eq!(second.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::Surface(Code::Unavailable)]);
+    assert_eq!(second.phase_name(), "done");
+    // The refusal path across attempts: every attempt is planned with what the previous one left, and the attempt with
+    // nothing left answers with exactly ONE closed code (the refusal's own) instead of two.
+    let mut remaining = RETRY_BUDGET;
+    let mut attempts = 0;
+    loop {
+        let mut c = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
+        c.retry_budget = remaining;
+        let (mut m, _) = start(&c);
+        attempts += 1;
+        m.observe(Event::SecretStatus(StatusAnswer::Absent));
+        let actions = m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::RateLimited)));
+        assert_eq!(actions.iter().filter(|a| matches!(a, Action::Surface(_))).count(), 1, "attempt {attempts}: one Surface per decision");
+        if remaining == 0 {
+            assert_eq!(actions, vec![Action::Surface(Code::RateLimited)]);
+            break;
+        }
+        assert_eq!(actions, vec![Action::Surface(Code::RateLimited), Action::RetryLater]);
+        remaining = m.retries_left();
+        assert!(attempts <= RETRY_BUDGET, "{RETRY_BUDGET} retries, then one closed code");
+    }
+    assert_eq!(attempts, RETRY_BUDGET + 1);
+    // A rate-limited restore does not end in `unavailable` by accident: the refusal's own code is the one the person and
+    // the host see, and the run is over.
+    assert!(Code::RateLimited.retryable());
+}
+
+#[test]
+fn a_retryable_refusal_on_the_last_budget_slot_ends_with_one_surface() {
+    // R4-004: a transient refusal on the slot that has nothing left to spend answers with the REFUSAL's own code and the
+    // run ends there: never `Surface(code)` + `Surface(unavailable)` for one decision.
+    let mut spent = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
+    spent.retry_budget = 0;
+    for code in [Code::Paused, Code::RateLimited, Code::TelegramFloodWait, Code::TelegramUnavailable, Code::Unavailable] {
+        let (mut m, _) = start(&spent);
+        assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::SendRestore(triple())]);
+        let actions = m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(code)));
+        assert_eq!(actions, vec![Action::Surface(code)], "{code:?}: exactly ONE surface, and it is the refusal's own code");
+        assert_eq!(m.phase_name(), "done");
+    }
+    // With one slot left the refusal still asks to come back, and it still surfaces once.
+    let mut one = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
+    one.retry_budget = 1;
+    let (mut m, _) = start(&one);
+    m.observe(Event::SecretStatus(StatusAnswer::Absent));
+    assert_eq!(
+        m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::RateLimited))),
+        vec![Action::Surface(Code::RateLimited), Action::RetryLater]
+    );
+    assert_eq!(m.retries_left(), 0);
+}
+
 #[test]
 fn a_connected_engine_that_did_not_persist_is_not_restored_over() {
     let (mut m, actions) = start(&ctx(complete(), EngineState::Reachable, TelegramState::Connected, false));
@@ -383,13 +604,25 @@ fn a_connected_engine_that_did_not_persist_is_not_restored_over() {
 }
 
 #[test]
-fn a_journalled_ownership_with_an_empty_store_does_not_resend_the_restore() {
-    // The journal says the engine acknowledged OUR restore and its store is empty now: the two facts disagree, nothing
-    // is re-sent and the keychain stays the durable copy.
+fn a_journalled_ownership_with_an_empty_store_is_a_lost_session() {
+    // R4-003 (coordinator decision): the journal says the engine acknowledged OUR restore and its store is EMPTY. That
+    // means the engine LOST our session (its keystore was reset, or the person logged out there). Nothing is re-sent —
+    // a restore could resurrect a session the person ended on purpose, and the journal says we already did it once —
+    // nothing is deleted and no marker is written. `session_lost` is a code of its own so the host can explain it.
     let (mut m, actions) = start(&journalled(ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false)));
     assert_eq!(actions, vec![Action::AskSecretStatus]);
-    assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::Surface(Code::Failed)]);
+    let actions = m.observe(Event::SecretStatus(StatusAnswer::Absent));
+    assert_eq!(actions, vec![Action::Surface(Code::SessionLost)]);
+    assert!(!actions.iter().any(|a| matches!(a, Action::SendRestore(_) | Action::DeleteKeychainEntries | Action::WriteMarker | Action::RecordRefused(_))));
     assert_eq!(m.phase_name(), "done");
+    assert_eq!(Code::SessionLost.as_str(), "session_lost");
+    assert!(!Code::SessionLost.retryable(), "the same run cannot fix it");
+    assert!(!Code::SessionLost.engine_sent(), "the engine never sends it");
+    // A journalled run whose own restore was answered reads the same, and the keychain stays the durable copy.
+    let mut own = at_journal();
+    own.observe(Event::JournalWritten(true));
+    assert_eq!(own.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::Surface(Code::SessionLost)]);
+    assert_eq!(own.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new());
 }
 
 // ----- (h) the marker waits for every entry ---------------------------------------------------------------------
@@ -449,21 +682,10 @@ fn no_secret_ever_appears_in_a_debug_line() {
 
 #[test]
 fn the_closed_vocabulary_is_the_documents() {
-    for code in [
-        "bad_request",
-        "store_not_private",
-        "unavailable",
-        "failed",
-        "rate_limited",
-        "paused",
-        "telegram_session_invalid",
-        "telegram_already_connected",
-        "telegram_flood_wait",
-        "telegram_credentials_invalid",
-        "telegram_unavailable",
-        "telegram_failed",
-        "session_conflict",
-    ] {
+    for code in ["bad_request", "store_not_private", "unavailable", "failed", "rate_limited", "paused", "telegram_session_invalid", "telegram_already_connected", "telegram_flood_wait", "telegram_credentials_invalid", "telegram_unavailable", "telegram_failed"]
+        .into_iter()
+        .chain(ISLAND_CODES)
+    {
         let parsed = Code::from_wire(code).unwrap_or_else(|| panic!("{code} is a closed code"));
         assert_eq!(parsed.as_str(), code);
     }
@@ -479,6 +701,7 @@ fn an_event_the_machine_did_not_ask_for_changes_nothing() {
     assert_eq!(m.phase_name(), "start");
     assert_eq!(m.observe(Event::KeychainDeleted(DeleteReport::all(true))), Vec::<Action>::new());
     assert_eq!(m.observe(Event::RestoreAnswered(RestoreOutcome::Ok)), Vec::<Action>::new());
+    assert_eq!(m.observe(Event::JournalWritten(true)), Vec::<Action>::new());
     assert_eq!(m.phase_name(), "start", "nothing was asked, so nothing happened and nothing moved");
 }
 
@@ -502,6 +725,8 @@ fn every_event() -> Vec<Event> {
         Event::KeychainDeleted(DeleteReport { session: false, ..DeleteReport::all(true) }),
         Event::MarkerWritten(true),
         Event::MarkerWritten(false),
+        Event::JournalWritten(true),
+        Event::JournalWritten(false),
         Event::TelegramState(TelegramState::Connected),
         Event::TelegramState(TelegramState::Disconnected),
     ]
@@ -509,16 +734,46 @@ fn every_event() -> Vec<Event> {
 
 /// What the path has established so far: everything a violation needs to know, tracked independently of the machine.
 struct Path {
-    /// The ownership journal: `ctx.restore_acknowledged` or a `RecordRestoreAcknowledged` this walk produced.
-    owned: bool,
+    /// The ownership journal of a PREVIOUS run: `ctx.restore_acknowledged`.
+    journalled: bool,
+    /// A `RecordRestoreAcknowledged` was asked for in THIS walk (the write was requested).
+    record_asked: bool,
+    /// A `JournalWritten(true)` was observed in THIS walk (the write was confirmed durable).
+    record_acked: bool,
     /// The answer to the presence question that was just observed, when the event was one (`None` for any other).
     answer: Option<StatusAnswer>,
     /// The read-only Telegram state the walk has observed so far.
     telegram: TelegramState,
 }
 
+impl Path {
+    /// Ownership: a journal carried in the context, or a write THIS run asked for AND had confirmed (rule k).
+    fn owned(&self) -> bool {
+        self.journalled || (self.record_asked && self.record_acked)
+    }
+    /// R2-001: the path after `event` was observed in `phase_before` with the machine answering `actions`. Only an ack
+    /// the machine was WAITING for (it asked for the write, so it sits in `awaiting_journal`) proves the journal is
+    /// durable: a `JournalWritten(true)` received before any write was requested proves nothing.
+    fn advance(&self, event: &Event, phase_before: &str, actions: &[Action]) -> Path {
+        let ack = *event == Event::JournalWritten(true) && phase_before == "awaiting_journal";
+        Path {
+            journalled: self.journalled,
+            record_asked: self.record_asked || actions.contains(&Action::RecordRestoreAcknowledged),
+            record_acked: self.record_acked || ack,
+            answer: match event {
+                Event::SecretStatus(answer) => Some(*answer),
+                _ => self.answer,
+            },
+            telegram: match event {
+                Event::TelegramState(state) => *state,
+                _ => self.telegram,
+            },
+        }
+    }
+}
+
 fn brute_force_check(ctx: &Context, m: &Migration, actions: &[Action], path: &Path) {
-    let owned = path.owned || ctx.restore_acknowledged;
+    let owned = path.owned();
     let deletes = actions.contains(&Action::DeleteKeychainEntries);
     let restore = actions.iter().find_map(|a| match a {
         Action::SendRestore(t) => Some(t),
@@ -526,10 +781,18 @@ fn brute_force_check(ctx: &Context, m: &Migration, actions: &[Action], path: &Pa
     });
     let marker = actions.contains(&Action::WriteMarker);
     let conflict = actions.contains(&Action::Surface(Code::SessionConflict));
-    // (a) a deletion needs BOTH halves: a fresh `present:true` answered the open question, and the ownership journal.
+    // R4-004: one decision never reports two codes. The refusal's own code wins on the last budget slot.
+    let surfaces = actions.iter().filter(|a| matches!(a, Action::Surface(_))).count();
+    assert!(surfaces <= 1, "two `Surface` actions in one decision: {actions:?}");
+    // (a)/(m) a deletion needs all three facts: a fresh `present:true` answering the open question, the ownership
+    // journal, and the engine's proof that the stored session is ours.
     assert!(!deletes || path.answer == Some(StatusAnswer::Present), "a deletion without a fresh `present` answer: {actions:?}");
-    assert!(!deletes || owned, "a deletion without the ownership journal: {actions:?}");
+    assert!(!deletes || owned, "a deletion without a durable ownership journal: {actions:?}");
+    // (m) a deletion needs the ENGINE's proof too: the session may be another client's, journal or not (R1-001).
+    assert!(!deletes || ctx.ownership_proof, "a deletion without an ownership proof: {actions:?}");
     assert!(!deletes || !ctx.marker, "a deletion after the marker: {actions:?}");
+    // (k) the machine never trusts its own flag before the ack: a deletion it asks for is a deletion it may justify.
+    assert!(!deletes || m.ownership_established(), "a deletion while the machine has no journal: {actions:?}");
     // (c)/(a) a restore needs the triple, an empty store, no journalled ownership and no connected engine.
     if let Some(sent) = restore {
         assert!(ctx.keychain.triple().is_some(), "a restore without a keychain triple: {actions:?}");
@@ -544,11 +807,26 @@ fn brute_force_check(ctx: &Context, m: &Migration, actions: &[Action], path: &Pa
     assert!(!conflict || !marker, "a conflict wrote the marker: {actions:?}");
     // (h) the marker is only ever written under an established ownership.
     assert!(!marker || owned, "a marker without ownership: {actions:?}");
+    // (R4-002) a permanent refusal is only ever recorded for a code the ENGINE can send and no later run can fix.
+    for code in actions.iter().filter_map(|a| match a {
+        Action::RecordRefused(code) => Some(*code),
+        _ => None,
+    }) {
+        assert!(code.engine_sent(), "a code the engine never sends was recorded: {code:?}");
+        assert!(!code.retryable(), "a retryable code was recorded: {code:?}");
+    }
     // (g) no credential in any Debug of a decision.
     if !actions.is_empty() {
         let printed = format!("{actions:?}{m:?}");
         for secret in [HASH, SESSION, ROTATED] {
             assert!(!printed.contains(secret), "a credential reached a Debug line: {printed}");
+        }
+    }
+    // (k) an ack is only an answer while the run waits for one.
+    if m.phase_name() != "awaiting_journal" {
+        for ack in [Event::JournalWritten(true), Event::JournalWritten(false)] {
+            let mut idle = m.clone();
+            assert!(idle.observe(ack.clone()).is_empty(), "{} reacted to {ack:?}", m.phase_name());
         }
     }
     // Out of phase: a machine that has not started or has finished answers nothing at all.
@@ -568,17 +846,21 @@ fn brute_force_walk(ctx: &Context, m: Migration, actions: &[Action], path: &Path
     for event in every_event() {
         let mut next = m.clone();
         let out = next.observe(event.clone());
-        let owned = path.owned || out.contains(&Action::RecordRestoreAcknowledged);
-        let answer = match event {
-            Event::SecretStatus(answer) => Some(answer),
-            _ => path.answer,
-        };
-        let telegram = match event {
-            Event::TelegramState(state) => state,
-            _ => path.telegram,
-        };
-        brute_force_walk(ctx, next, &out, &Path { owned, answer, telegram }, depth - 1);
+        let next_path = path.advance(&event, m.phase_name(), &out);
+        brute_force_walk(ctx, next, &out, &next_path, depth - 1);
     }
+}
+
+#[test]
+fn an_ack_nobody_asked_for_proves_no_ownership() {
+    // R2-001: the oracle used to count ANY `JournalWritten(true)` as a durable journal, so a walk could credit ownership
+    // to an ack the machine had already ignored. Only the ack of a write this walk requested counts.
+    let idle = Path { journalled: false, record_asked: false, record_acked: false, answer: None, telegram: TelegramState::Disconnected };
+    let early = idle.advance(&Event::JournalWritten(true), "start", &[]);
+    assert!(!early.record_acked && !early.owned(), "an ack nobody asked for proves nothing");
+    let asked = Path { record_asked: true, ..idle };
+    let durable = asked.advance(&Event::JournalWritten(true), "awaiting_journal", &[]);
+    assert!(durable.record_acked && durable.owned(), "the ack the machine waited for is the journal");
 }
 
 #[test]
@@ -591,18 +873,53 @@ fn the_brute_force_never_breaks_a_rule() {
         for engine in engines {
             for telegram in telegrams {
                 for marker in [false, true] {
-                    for journal in [false, true] {
+                    // (R1-001) the engine's ownership proof is a dimension of its own: both values are walked.
+                    for (journal, proof) in [(false, false), (false, true), (true, false), (true, true)] {
                         let mut ctx = ctx(keychain.clone(), engine, telegram, marker);
                         ctx.restore_acknowledged = journal;
+                        ctx.ownership_proof = proof;
                         states += 1;
                         let mut m = Migration::new();
                         let actions = m.plan(&ctx);
-                        let path = Path { owned: ctx.restore_acknowledged, answer: None, telegram };
+                        let path = Path { journalled: journal, record_asked: false, record_acked: false, answer: None, telegram };
                         brute_force_walk(&ctx, m, &actions, &path, 3);
                     }
                 }
             }
         }
     }
-    assert_eq!(states, 3 * 3 * 2 * 2 * 2, "every combination was walked");
+    assert_eq!(states, 3 * 3 * 2 * 2 * 4, "every combination was walked");
+}
+
+/// The same walk seeded where a run has ALREADY asked for the journal: that phase is four events away from `plan`, so
+/// the global walk (depth 3) checks everything up to the write and this one checks the write's own answer — the ack that
+/// opens the presence question, the refusal that ends the run, and the deletion only the ack makes possible.
+#[test]
+fn the_brute_force_from_the_journal_never_breaks_a_rule() {
+    let mut seeded = 0;
+    for keychain in [KeychainState::Absent, KeychainState::Partial, complete()] {
+        for telegram in [TelegramState::Disconnected, TelegramState::Connected] {
+            for engine in [EngineState::Unreachable, EngineState::NotNegotiated, EngineState::Reachable] {
+                let mut ctx = ctx(keychain.clone(), engine, telegram, false);
+                ctx.ownership_proof = true;
+                let mut m = Migration::new();
+                m.plan(&ctx);
+                m.observe(Event::SecretStatus(StatusAnswer::Absent));
+                let actions = m.observe(Event::RestoreAnswered(RestoreOutcome::Ok));
+                if m.phase_name() != "awaiting_journal" {
+                    continue;
+                }
+                seeded += 1;
+                let path = Path {
+                    journalled: false,
+                    record_asked: actions.contains(&Action::RecordRestoreAcknowledged),
+                    record_acked: false,
+                    answer: Some(StatusAnswer::Absent),
+                    telegram,
+                };
+                brute_force_walk(&ctx, m, &actions, &path, 2);
+            }
+        }
+    }
+    assert_eq!(seeded, 1, "only a complete triple asking into an empty store of a reachable engine reaches the journal");
 }

@@ -895,7 +895,8 @@ mod secret_frames {
 
     #[test]
     fn the_presence_answer_is_total_and_never_invents_an_absent() {
-        // S2 obligation 2: an error or a timeout of the status ask is `Unknown`, NEVER `Absent` (`Absent` is a claim
+        // README «Every ask is mapped totally»: an error or a timeout of the status ask is `Unknown`, NEVER `Absent`
+        // (`Absent` is a claim
         // about the engine's store, and a lost answer says nothing about it).
         let id = SecretId::telegram_session();
         let present = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true });
@@ -953,21 +954,32 @@ mod secret_frames {
 
     #[test]
     fn a_restore_answer_nobody_understands_is_a_refusal_never_an_ok() {
-        // S2 obligation 4: `parse_restore_refusal` answering `None` must map to a refusal that KEEPS the keychain.
+        // README «A restore answer nobody understands»: a refusal KEEPS the keychain, and it is never an `Ok`.
         let connected = json!({ "type": "telegram_status", "state": "connected" });
         assert_eq!(restore_outcome(Some(&connected)), RestoreOutcome::Ok, "the engine's own answer to a restore that was not rotated");
         assert_eq!(restore_outcome(None), RestoreOutcome::Refused(Code::Unavailable), "a timeout proves nothing");
-        for unreadable in [
+        // R4-002: an `error` whose code is outside the closed set is NOT a documented refusal. It is read as
+        // `unavailable` — retryable, so the host never records it: `RecordRefused` disables the migration for ever and is
+        // reserved for the documented non-retryable codes.
+        for unknown_code in [json!({ "type": "error", "code": "telegram_invented" }), json!({ "type": "error" })] {
+            let mapped = restore_outcome(Some(&unknown_code));
+            assert_eq!(mapped, RestoreOutcome::Refused(Code::Unavailable), "{unknown_code} is retryable, never a record");
+            assert!(matches!(&mapped, RestoreOutcome::Refused(code) if code.retryable()));
+        }
+        // An answer to OUR request that we understood and cannot use stays a hard refusal: an off-contract session and a
+        // status that is not `connected`.
+        for unusable in [
             json!({ "type": "telegram_status", "state": "disconnected" }),
             json!({ "type": "telegram_status" }),
-            json!({ "type": "error", "code": "telegram_invented" }),
-            json!({ "type": "error" }),
-            json!({ "type": "ready" }),
-            json!("telegram_status"),
+            json!({ "type": "telegram_session", "session": "" }),
+            json!({ "type": "telegram_session", "session": "sesión" }),
         ] {
-            let mapped = restore_outcome(Some(&unreadable));
-            assert!(matches!(mapped, RestoreOutcome::Refused(_)), "{unreadable} must never read as a successful restore: {mapped:?}");
-            assert_eq!(mapped, RestoreOutcome::Refused(Code::Failed));
+            assert_eq!(restore_outcome(Some(&unusable)), RestoreOutcome::Refused(Code::Failed), "{unusable}");
+        }
+        // ... and a frame that is not an answer at all is a refusal too, never an `Ok` (the gate never offers one).
+        for not_an_answer in [json!({ "type": "ready" }), json!("telegram_status"), json!({ "type": "secret_status" })] {
+            let mapped = restore_outcome(Some(&not_an_answer));
+            assert!(matches!(mapped, RestoreOutcome::Refused(_)), "{not_an_answer} must never read as a successful restore");
         }
         for (wire, code) in [
             ("telegram_session_invalid", Code::TelegramSessionInvalid),
@@ -1016,5 +1028,150 @@ mod secret_frames {
         }
         assert!(restore_line(1, HASH, &value(&"x".repeat(4096))).is_some(), "the daemon's own bound is accepted");
         assert!(restore_line(1, HASH, &value(&"x".repeat(4097))).is_none(), "4097 is over it");
+    }
+}
+
+/// K3-09 M3 (S2b) — R4-001: «one restore in flight».
+///
+/// `restore_outcome` cannot tell a BROADCAST `telegram_status{connected}` (another client, another session) from the
+/// answer to OUR `telegram_session_restore`: the wire carries no request id. So the host matches the answer to ITS
+/// request, and this gate is that match, pure: arm it AFTER the restore line went out, offer it the frames of each read
+/// burst, feed the frame it names back as `Event::RestoreAnswered`, and everything else as `Event::TelegramState`.
+mod restore_answer_gate {
+    use koda_island::agentclient::{restore_outcome, RestoreAnswerGate};
+    use koda_island::telegrammigration::{Code, RestoreOutcome};
+    use serde_json::{json, Value};
+
+    const SESSION: &str = "AQAAAAAabcdef0123456789+/base64sessionstring==";
+
+    fn status(state: &str) -> Value {
+        json!({ "type": "telegram_status", "state": state })
+    }
+    fn rotated() -> Value {
+        json!({ "type": "telegram_session", "session": SESSION })
+    }
+
+    #[test]
+    fn a_frame_read_before_the_send_is_never_the_answer() {
+        // The 18-nov shape of this bug: a broadcast `connected` is observed while the restore is still being prepared.
+        let mut gate = RestoreAnswerGate::new();
+        assert!(!gate.is_armed(), "nothing was sent, so nothing is in flight");
+        let before = vec![status("connected"), rotated()];
+        assert_eq!(gate.offer(&before), None, "a frame that arrived before our request cannot answer it");
+        assert!(!gate.is_armed());
+        // ... and the real answer, read after the send, still is one.
+        gate.arm();
+        assert!(gate.is_armed());
+        assert_eq!(gate.offer(&[status("connected")]), Some(0));
+    }
+
+    #[test]
+    fn the_first_answer_closes_the_gate_until_the_next_arm() {
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        assert_eq!(gate.offer(&[rotated()]), Some(0), "the rotated session answered");
+        assert!(!gate.is_armed(), "the answer was taken");
+        // A second `telegram_session` (another client's rotation) or a broadcast is NOT a second answer.
+        assert_eq!(gate.offer(&[rotated()]), None);
+        assert_eq!(gate.offer(&[status("connected")]), None);
+        // The next restore re-arms it.
+        gate.arm();
+        assert_eq!(gate.offer(&[json!({ "type": "error", "code": "rate_limited" })]), Some(0));
+    }
+
+    #[test]
+    fn a_frame_that_cannot_answer_leaves_the_gate_open() {
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        for other in [
+            json!({ "type": "ready" }),
+            json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true }),
+            json!({ "type": "error" }),
+            json!({ "type": "notice" }),
+            json!("telegram_status"),
+        ] {
+            assert_eq!(gate.offer(&[other.clone()]), None, "{other} cannot be the answer");
+            assert!(gate.is_armed(), "{other} must not close the question");
+        }
+        // An answer nobody understood is still an answer: an `error` with a code is taken even when the code is outside
+        // the closed set, because leaving the gate open would let the NEXT broadcast be read as our reply.
+        assert_eq!(gate.offer(&[json!({ "type": "error", "code": "telegram_invented" })]), Some(0));
+        assert_eq!(restore_outcome(Some(&json!({ "type": "error", "code": "telegram_invented" }))), RestoreOutcome::Refused(Code::Unavailable));
+        assert!(!gate.is_armed());
+    }
+
+    #[test]
+    fn within_one_burst_the_reply_frames_win_over_a_bare_status() {
+        // The honest limit: a broadcast `connected` and the real answer that arrive in DIFFERENT reads are
+        // indistinguishable at the wire level. In ONE burst we can do better without inventing anything:
+        // `telegram_session` and an `error` are only ever replies, and a `telegram_status` is an answer only when it is
+        // `connected` (PROTOCOL.md), so a `disconnected` ahead of the reply is an observation and never the answer.
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        let burst = [status("connected"), rotated()];
+        assert_eq!(gate.offer(&burst), Some(1), "the rotated session is the answer, not the broadcast in front of it");
+        gate.arm();
+        let burst = [status("connected"), json!({ "type": "error", "code": "telegram_session_invalid" })];
+        assert_eq!(gate.offer(&burst), Some(1), "the refusal is the answer");
+        gate.arm();
+        assert_eq!(
+            gate.offer(&[status("disconnected"), status("connected")]),
+            Some(1),
+            "the `connected` is the answer: a `disconnected` is not an answer to a restore at all"
+        );
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        let burst = [status("disconnected"), status("connected")];
+        let index = gate.offer(&burst).expect("an answer");
+        assert_eq!(restore_outcome(Some(&burst[index])), RestoreOutcome::Ok, "and the frame the gate names is an `Ok`, never a refusal");
+        // The frame the gate names is the one `restore_outcome` then classifies: the reply's own refusal, never the
+        // `failed` a non-`connected` status would become.
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        let burst = [status("disconnected"), json!({ "type": "error", "code": "telegram_session_invalid" })];
+        let index = gate.offer(&burst).expect("an answer");
+        assert_eq!(index, 1, "the refusal is the answer, not the `disconnected` ahead of it");
+        assert_eq!(restore_outcome(Some(&burst[index])), RestoreOutcome::Refused(Code::TelegramSessionInvalid));
+    }
+
+    #[test]
+    fn a_status_that_is_not_connected_never_answers_a_restore() {
+        // PROTOCOL.md: the answer to a `telegram_session_restore` is `telegram_status{state:"connected"}` when Telegram
+        // did not rotate the session. Any OTHER state is an observation of the engine's own state machine (or another
+        // client's broadcast) and must not close the gate: the real answer is still on its way, and taking a
+        // `disconnected` here would turn a broadcast into a `Refused(failed)` the machine then records for ever.
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        for not_an_answer in [status("disconnected"), status("awaiting_code"), status("awaiting_password"), json!({ "type": "telegram_status" })] {
+            assert_eq!(gate.offer(&[not_an_answer.clone()]), None, "{not_an_answer} is not the answer to a restore");
+            assert!(gate.is_armed(), "{not_an_answer} must not close the question");
+        }
+        // The gate is still open for the real answer: a `connected` status ...
+        assert_eq!(gate.offer(&[status("connected")]), Some(0));
+        assert!(!gate.is_armed());
+        // ... a rotated session ...
+        gate.arm();
+        assert_eq!(gate.offer(&[status("disconnected")]), None);
+        assert!(gate.is_armed());
+        assert_eq!(gate.offer(&[rotated()]), Some(0), "the rotated session is still the answer after a `disconnected`");
+        // ... and a closed-code `error`, which carries its own code.
+        gate.arm();
+        assert_eq!(gate.offer(&[status("disconnected")]), None);
+        assert!(gate.is_armed());
+        let refusal = json!({ "type": "error", "code": "telegram_session_invalid" });
+        assert_eq!(gate.offer(&[refusal.clone()]), Some(0), "the refusal is still the answer after a `disconnected`");
+        assert_eq!(restore_outcome(Some(&refusal)), RestoreOutcome::Refused(Code::TelegramSessionInvalid));
+    }
+
+    #[test]
+    fn the_gate_carries_no_frame_and_no_credential() {
+        // The gate holds a single flag: there is nothing to redact, and nothing of the wire survives in it.
+        let mut gate = RestoreAnswerGate::new();
+        gate.arm();
+        gate.offer(&[rotated()]);
+        let printed = format!("{gate:?}");
+        assert!(!printed.contains(SESSION), "the gate never keeps the frame: {printed}");
+        assert_eq!(format!("{:?}", RestoreAnswerGate::default()), printed, "an answered gate is an unarmed gate");
+        assert_eq!(RestoreAnswerGate::new(), RestoreAnswerGate::default());
     }
 }
