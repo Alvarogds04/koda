@@ -263,6 +263,10 @@ pub enum Code {
     /// The journal says the engine acknowledged OUR restore and its store is EMPTY: the engine lost the session (its
     /// keystore was reset, or the person logged out there). Nothing is re-sent, nothing is deleted (rule l).
     SessionLost,
+    /// V2: the persisted retry budget is spent and no refusal was recorded, so a start sends NOTHING at all — not even
+    /// the presence ask (a foreign generic refusal costs retries, and it can never become a permanent record). The island's
+    /// own reading, never on the wire: it says «Koda stopped trying until a person clears the state» (DEUDA-0.3).
+    RetryBudgetSpent,
 }
 
 impl Code {
@@ -283,14 +287,16 @@ impl Code {
             Code::TelegramFailed => "telegram_failed",
             Code::SessionConflict => "session_conflict",
             Code::SessionLost => "session_lost",
+            Code::RetryBudgetSpent => "retry_budget_spent",
         }
     }
 
     /// Whether the ENGINE can send this code. `session_conflict` and `session_lost` are the island's own readings of a
-    /// fact the engine never reports as an error, so an `error` frame carrying one of them is not a documented refusal:
-    /// the machine reads it as `unavailable` (retryable, never journalled) instead of disabling the migration forever.
+    /// fact the engine never reports as an error, and `retry_budget_spent` is a conclusion of this host, never a frame —
+    /// so an `error` carrying one of them is not a documented refusal: the machine reads it as `unavailable` (retryable,
+    /// never journalled) instead of disabling the migration forever.
     pub fn engine_sent(self) -> bool {
-        !matches!(self, Code::SessionConflict | Code::SessionLost)
+        !matches!(self, Code::SessionConflict | Code::SessionLost | Code::RetryBudgetSpent)
     }
 
     /// The closed set and nothing else: an unknown code is `None` (never invented into `failed` here — the caller
@@ -537,6 +543,14 @@ impl Migration {
         if ctx.marker {
             self.phase = Phase::Done;
             return vec![Action::Nothing];
+        }
+        // V2 (R4-001): the budget is spent and nothing was recorded as a refusal. NOTHING is sent from here on — the
+        // presence ask included — because asking again can only replay the same timed-out restore on every start for
+        // ever. This is not `Nothing`: the island says so with its OWN code, so the person is told Koda stopped trying
+        // and that nothing on this computer changed, and no retry is promised (the budget is the promise that was spent).
+        if self.retries_left == 0 {
+            self.phase = Phase::Done;
+            return vec![Action::Surface(Code::RetryBudgetSpent)];
         }
         match ctx.engine {
             // Nothing may be sent and nothing may be proved: the triple stays exactly where it is.

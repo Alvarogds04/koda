@@ -101,6 +101,8 @@
     telegram_credentials_invalid: 'Telegram no aceptó el api_id o el api_hash, así que la sesión no se pasó al motor. Revisalos y volvé a conectar.',
     store_not_private: 'El almacén de secretos del motor no es privado, así que la sesión de Telegram no se pasó. No se cambió nada en este equipo.',
     telegram_already_connected: 'El motor ya tiene una cuenta de Telegram conectada, así que Koda no le pasó la de este equipo. No se cambió nada.',
+    // V2: the retries are spent — Koda stopped trying, and it will not try again by itself.
+    retry_budget_spent: 'Koda intentó pasar la sesión de Telegram al motor varias veces y dejó de intentarlo: no lo va a reintentar solo. La copia de este equipo sigue como estaba.',
   });
   /** The machine's RETRYABLE refusal codes: the «next start» sentence, never an immediate retry (`Code::retryable`). Every
    *  other refusal is recorded as permanent by the run, and `telegram_failed` is one of them. */
@@ -109,7 +111,7 @@
    *  `retry` are STATES, never codes, so `{failed, "copied"}` is not a code we know. */
   const MIGRATION_CODES = Object.freeze(['bad_request', 'store_not_private', 'unavailable', 'failed', 'rate_limited', 'paused',
     'telegram_session_invalid', 'telegram_credentials_invalid', 'telegram_already_connected', 'telegram_flood_wait',
-    'telegram_unavailable', 'telegram_failed', 'session_conflict', 'session_lost']);
+    'telegram_unavailable', 'telegram_failed', 'session_conflict', 'session_lost', 'retry_budget_spent']);
 
   /**
    * The ONE line of the Telegram card's live band, in priority order: the page's own note (an error, a login outcome)

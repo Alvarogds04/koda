@@ -476,6 +476,10 @@ fn a_refusal_outside_the_documented_set_is_never_recorded() {
         let code = Code::from_wire(wire).unwrap_or_else(|| panic!("{wire} is a closed code"));
         assert!(code.engine_sent(), "{wire} is the engine's");
     }
+    // V2: the spent budget says so with the island's own code, which no frame can carry and no run records as a refusal
+    assert_eq!(Code::RetryBudgetSpent.as_str(), "retry_budget_spent");
+    assert!(!Code::RetryBudgetSpent.engine_sent());
+    assert_eq!(Code::from_wire("retry_budget_spent"), None, "it is a conclusion of this host, never a frame");
     // An island-only code arriving in an `error` frame is read as `unavailable` (retryable), never as a refusal: no
     // foreign code may disable the migration for ever.
     let mut m = at_presence();
@@ -521,10 +525,50 @@ fn the_retry_budget_is_bounded_per_run() {
         assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
     }
     assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::Surface(Code::Unavailable)]);
-    // An unreachable engine spends the same budget.
+    // An unreachable engine spends the same budget; with it spent, the plan asks nothing at all (V2).
     let mut unreachable = ctx(complete(), EngineState::Unreachable, TelegramState::Disconnected, false);
     unreachable.retry_budget = 0;
-    assert_eq!(start(&unreachable).1, vec![Action::Surface(Code::Unavailable)]);
+    assert_eq!(start(&unreachable).1, vec![Action::Surface(Code::RetryBudgetSpent)]);
+}
+
+/// V2 (R4-001): a spent budget sends NOTHING on EVERY combination — no presence ask, no restore, no deletion, no marker —
+/// and says it exactly once with the island's own code. A marked island is still `Nothing` (it is done for ever, budget
+/// or not), which is why the marker is checked first.
+#[test]
+fn a_spent_budget_sends_nothing_on_every_combination() {
+    let keychains = [KeychainState::Absent, KeychainState::Partial, complete()];
+    let engines = [EngineState::Unreachable, EngineState::NotNegotiated, EngineState::Reachable];
+    let telegrams = [TelegramState::Disconnected, TelegramState::Connected];
+    let mut states = 0;
+    for keychain in keychains {
+        for engine in engines {
+            for telegram in telegrams {
+                for marker in [false, true] {
+                    for journal in [false, true] {
+                        let mut c = ctx(keychain.clone(), engine, telegram, marker);
+                        c.restore_acknowledged = journal;
+                        c.retry_budget = 0;
+                        states += 1;
+                        let (m, actions) = start(&c);
+                        assert!(
+                            !actions.iter().any(|a| matches!(
+                                a,
+                                Action::AskSecretStatus | Action::SendRestore(_) | Action::DeleteKeychainEntries | Action::WriteMarker
+                            )),
+                            "{keychain:?}/{engine:?}/{telegram:?}/marker={marker}/journal={journal}: {actions:?}"
+                        );
+                        assert_eq!(m.phase_name(), "done");
+                        if marker {
+                            assert_eq!(actions, vec![Action::Nothing], "a marked island is done, budget or not");
+                        } else {
+                            assert_eq!(actions, vec![Action::Surface(Code::RetryBudgetSpent)], "the spent budget is said ONCE");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(states, 3 * 3 * 2 * 2 * 2, "every combination was covered");
 }
 
 /// The host's side of rule (i): it owns the counter ACROSS attempts and it is the machine's number it persists.
@@ -539,7 +583,9 @@ fn the_budget_is_carried_across_attempts_and_a_plan_never_resets_it() {
         c.retry_budget = remaining;
         let (m, actions) = start(&c);
         attempts += 1;
-        if actions == vec![Action::Surface(Code::Unavailable)] {
+        if remaining == 0 {
+            // V2: the spent budget sends NOTHING — not even the presence ask — and says so once
+            assert_eq!(actions, vec![Action::Surface(Code::RetryBudgetSpent)], "a spent budget asks nothing");
             assert_eq!(m.phase_name(), "done");
             break;
         }
@@ -557,9 +603,10 @@ fn the_budget_is_carried_across_attempts_and_a_plan_never_resets_it() {
     assert_eq!(first.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::RetryLater]);
     let mut next = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
     next.retry_budget = first.retries_left();
-    let (mut second, _) = start(&next);
+    let (second, planned) = start(&next);
     assert_eq!(second.retries_left(), 0);
-    assert_eq!(second.observe(Event::SecretStatus(StatusAnswer::Unknown)), vec![Action::Surface(Code::Unavailable)]);
+    // V2: the second attempt is planned with 0 left, so it does not ask: it says the budget is spent and stops
+    assert_eq!(planned, vec![Action::Surface(Code::RetryBudgetSpent)], "nothing left to spend, nothing asked");
     assert_eq!(second.phase_name(), "done");
     // The refusal path across attempts: every attempt is planned with what the previous one left, and the attempt with
     // nothing left answers with exactly ONE closed code (the refusal's own) instead of two.
@@ -568,15 +615,17 @@ fn the_budget_is_carried_across_attempts_and_a_plan_never_resets_it() {
     loop {
         let mut c = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
         c.retry_budget = remaining;
-        let (mut m, _) = start(&c);
+        let (mut m, planned) = start(&c);
         attempts += 1;
+        if remaining == 0 {
+            // V2: with nothing left to spend the attempt never sends the restore
+            assert_eq!(planned, vec![Action::Surface(Code::RetryBudgetSpent)], "a spent budget asks nothing");
+            break;
+        }
+        assert_eq!(planned, vec![Action::AskSecretStatus]);
         m.observe(Event::SecretStatus(StatusAnswer::Absent));
         let actions = m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::RateLimited)));
         assert_eq!(actions.iter().filter(|a| matches!(a, Action::Surface(_))).count(), 1, "attempt {attempts}: one Surface per decision");
-        if remaining == 0 {
-            assert_eq!(actions, vec![Action::Surface(Code::RateLimited)]);
-            break;
-        }
         assert_eq!(actions, vec![Action::Surface(Code::RateLimited), Action::RetryLater]);
         remaining = m.retries_left();
         assert!(attempts <= RETRY_BUDGET, "{RETRY_BUDGET} retries, then one closed code");
@@ -591,25 +640,29 @@ fn the_budget_is_carried_across_attempts_and_a_plan_never_resets_it() {
 fn a_retryable_refusal_on_the_last_budget_slot_ends_with_one_surface() {
     // R4-004: a transient refusal on the slot that has nothing left to spend answers with the REFUSAL's own code and the
     // run ends there: never `Surface(code)` + `Surface(unavailable)` for one decision.
+    // V2: with the budget spent the run does not even start, so the last SPENDABLE slot is one unit.
     let mut spent = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
     spent.retry_budget = 0;
-    for code in [Code::Paused, Code::RateLimited, Code::TelegramFloodWait, Code::TelegramUnavailable, Code::Unavailable] {
-        let (mut m, _) = start(&spent);
-        assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::SendRestore(triple())]);
-        let actions = m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(code)));
-        assert_eq!(actions, vec![Action::Surface(code)], "{code:?}: exactly ONE surface, and it is the refusal's own code");
-        assert_eq!(m.phase_name(), "done");
-    }
-    // With one slot left the refusal still asks to come back, and it still surfaces once.
+    assert_eq!(start(&spent).1, vec![Action::Surface(Code::RetryBudgetSpent)], "a spent budget sends nothing");
     let mut one = ctx(complete(), EngineState::Reachable, TelegramState::Disconnected, false);
     one.retry_budget = 1;
+    for code in [Code::Paused, Code::RateLimited, Code::TelegramFloodWait, Code::TelegramUnavailable, Code::Unavailable] {
+        let (mut m, _) = start(&one);
+        assert_eq!(m.observe(Event::SecretStatus(StatusAnswer::Absent)), vec![Action::SendRestore(triple())]);
+        assert_eq!(
+            m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(code))),
+            vec![Action::Surface(code), Action::RetryLater],
+            "{code:?}: exactly ONE surface, and it is the refusal's own code"
+        );
+        assert_eq!(m.retries_left(), 0, "{code:?}: the last slot is spent");
+    }
+    // A refusal a retry cannot fix is still ONE surface plus its record, whatever the budget.
     let (mut m, _) = start(&one);
     m.observe(Event::SecretStatus(StatusAnswer::Absent));
     assert_eq!(
-        m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::RateLimited))),
-        vec![Action::Surface(Code::RateLimited), Action::RetryLater]
+        m.observe(Event::RestoreAnswered(RestoreOutcome::Refused(Code::TelegramSessionInvalid))),
+        vec![Action::Surface(Code::TelegramSessionInvalid), Action::RecordRefused(Code::TelegramSessionInvalid)]
     );
-    assert_eq!(m.retries_left(), 0);
 }
 
 #[test]

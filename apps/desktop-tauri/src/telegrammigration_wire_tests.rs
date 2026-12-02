@@ -86,6 +86,8 @@ fn the_notice_is_closed_and_carries_only_a_state_and_a_closed_code() {
         (Outcome::Surface(Code::TelegramSessionInvalid), json!({ "state": "refused", "code": "telegram_session_invalid" })),
         (Outcome::Surface(Code::TelegramAlreadyConnected), json!({ "state": "refused", "code": "telegram_already_connected" })),
         (Outcome::Refused(Code::TelegramSessionInvalid), json!({ "state": "refused", "code": "telegram_session_invalid" })),
+        // V2: the spent budget is the island's own reading, and it reads as a refusal a person must clear
+        (Outcome::Surface(Code::RetryBudgetSpent), json!({ "state": "refused", "code": "retry_budget_spent" })),
     ];
     for (outcome, expected) in cases {
         let notice = notice(&outcome);

@@ -2171,15 +2171,18 @@ persisted — so the worst a misattributed answer causes is a wrongly judged att
 is added, a permanent refusal recorded off another request's error would disable the retirement for ever. The real fix
 is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
 
-**The price of that choice, paid openly (R4-001):** narrowing by code means a GENUINE refusal that arrives as a
-`failed`/`bad_request`/`unavailable` is not taken as the answer either, so the run waits its ask timeout (3 s, once per
-start) and reports the retryable `unavailable` instead of a definite refusal. That is bounded by the machine's own
-budget: each start spends ONE unit of the persisted `retry_budget` (3 → 2 → 1 → 0), the budget never goes below zero,
-one start sends at most one presence ask and one restore, and once it is spent the run ends with `Surface(unavailable)` —
-no `RetryLater`, no recorded refusal, no keychain mutation. A later start still asks once and gives up the same way (the
-budget bounds the retries; there is nothing left to retry) until the person clears the state file (DEUDA-0.3). We pay
-budgeted retries rather than accept an irreversible refusal produced by somebody else's frame: the opposite mistake
-cannot be undone by the app. Pinned by
+**The price of that choice, paid openly (R4-001, V2):** narrowing by code means a GENUINE refusal that arrives as a
+`failed`/`bad_request`/`unavailable` is not taken as the answer either, so the run waits its ask timeout (3 s) and
+reports the retryable `unavailable` instead of a definite refusal. That is bounded, and the bound STOPS: each start
+spends ONE unit of the persisted `retry_budget` (3 → 2 → 1 → 0), one start sends at most one presence ask and one
+restore, the budget never goes below zero, and a start that finds **0 sends nothing at all** — zero asks, no restore,
+`telegramMigration` = `{"state":"refused","code":"retry_budget_spent"}`, the state file byte-identical, no recorded
+refusal, no keychain mutation. So the whole cost of a foreign generic refusal is at most `RETRY_BUDGET` budgeted starts
+× 2 asks, and after that the migration stays silent until a person clears the state file (DEUDA-0.3). The sentence the
+page shows for `retry_budget_spent` promises **no** retry, because the machine will not make one. We pay that bounded
+cost rather than accept an irreversible refusal produced by somebody else's frame: the opposite mistake cannot be undone
+by the app, and R29 (an echoed `reqId`) is the real fix. Pinned by
+`telegrammigration::tests::a_spent_budget_sends_nothing_on_every_combination` and
 `telegrammigration_host::tests::a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_recorded`.
 
 ### S2b-2b-U2: wiring
@@ -2219,7 +2222,8 @@ settings action waits up to the ask timeout; `agentconn_win.rs` is `cargo check`
 ### S2b-2b-U3: what the person sees
 
 `frontend/minikodas-settings.js` reads the closed `telegramMigration` field through `migrationNote()`: one sentence of ours
-per `state`, and for `failed`/`refused` per closed `code` (all 14 wire codes are covered). `none`, an unknown state, an
+per `state`, and for `failed`/`refused` per closed `code` (all 15 closed codes are covered: the machine's 14 wire codes
+plus the island's own `retry_budget_spent`). `none`, an unknown state, an
 unknown code, a non-object, an extra or a missing key give **nothing** — never a raw code, never free text from the host.
 `copied` says the session now lives in the engine **and that the old copy here was not touched**; a `retry` state always
 says the next time Koda starts, whatever code it carries, and so do the four codes the run records as retryable

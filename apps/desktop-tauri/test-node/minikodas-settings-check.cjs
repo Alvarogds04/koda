@@ -131,12 +131,14 @@ test('the migration note: one sentence per closed state and code, and the copy i
     [{ state: 'refused', code: 'telegram_credentials_invalid' }, { tone: 'sun', say: S.telegram_credentials_invalid }],
     [{ state: 'refused', code: 'store_not_private' }, { tone: 'sun', say: S.store_not_private }],
     [{ state: 'refused', code: 'telegram_already_connected' }, { tone: 'sun', say: S.telegram_already_connected }],
+    // V2: the retries are spent — said once, with no retry promised
+    [{ state: 'refused', code: 'retry_budget_spent' }, { tone: 'sun', say: S.retry_budget_spent }],
   ];
   for (const [input, want] of cases) assert.deepEqual(M.migrationNote(input), want, JSON.stringify(input));
   // every closed wire code says something, and never the code itself
   const codes = ['bad_request', 'store_not_private', 'unavailable', 'failed', 'rate_limited', 'paused', 'telegram_session_invalid',
     'telegram_credentials_invalid', 'telegram_already_connected', 'telegram_flood_wait', 'telegram_unavailable', 'telegram_failed',
-    'session_conflict', 'session_lost'];
+    'session_conflict', 'session_lost', 'retry_budget_spent'];
   for (const code of codes) {
     const note = M.migrationNote({ state: 'refused', code });
     assert.ok(note && typeof note.say === 'string' && note.say.length > 20, `${code} must say something`);
@@ -151,13 +153,14 @@ test('the migration note: one sentence per closed state and code, and the copy i
   assert.match(S.retry, /pr[oó]xima vez que abras Koda/);
   assert.doesNotMatch(S.retry, /ahora mismo|enseguida|Toc[aá]|bot[oó]n/);
   // C7: the codes the run records as PERMANENT refusals never borrow the retry promise (`telegram_failed` is one)
-  for (const code of ['telegram_session_invalid', 'telegram_credentials_invalid', 'store_not_private', 'failed', 'telegram_failed', 'telegram_already_connected', 'bad_request']) {
+  for (const code of ['telegram_session_invalid', 'telegram_credentials_invalid', 'store_not_private', 'failed', 'telegram_failed', 'telegram_already_connected', 'bad_request', 'retry_budget_spent']) {
     const say = M.migrationNote({ state: 'refused', code }).say;
     assert.notEqual(say, S.retry, `${code} is recorded as permanent: its sentence must not promise a retry`);
     assert.doesNotMatch(say, /pr[oó]xima vez que abras Koda/, `${code}: ${say}`);
   }
   // the closed code list is separate from the sentence table, and the five state names are not codes
-  assert.equal(M.MIGRATION_CODES.length, 14, 'the machine has 14 closed codes');
+  // 14 codes the machine's wire can carry + the island's own «the retries are spent»
+  assert.equal(M.MIGRATION_CODES.length, 15, 'every code a notice may carry has a sentence path');
   // (`failed` is BOTH a state and a code — the code of a run that could not finish; the other three are only states)
   for (const state of ['none', 'copied', 'retry', 'refused']) {
     assert.equal(M.MIGRATION_CODES.includes(state), false, `${state} is a state, never a code`);

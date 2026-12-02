@@ -88,6 +88,8 @@ fn needs_a_person(code: Code) -> bool {
         code,
         Code::SessionConflict
             | Code::SessionLost
+            // V2: the budget is spent — a retry cannot fix it and only a person can clear the state file (DEUDA-0.3).
+            | Code::RetryBudgetSpent
             | Code::TelegramSessionInvalid
             | Code::TelegramCredentialsInvalid
             | Code::StoreNotPrivate
