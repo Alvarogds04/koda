@@ -22,6 +22,10 @@ const OUR_FP: &str = "6b19abc974aedf269c0d3c57ec1bce89";
 const ROTATED_FP: &str = "6d5f616b97649ca4ccb99febbafac22b";
 const FOREIGN_FP: &str = "ffffffffffffffffffffffffffffffff";
 
+fn our_entries() -> [String; 3] {
+    [entry_digest("apiId", API_ID), entry_digest("apiHash", HASH), entry_digest("session", SESSION)]
+}
+
 // ---- the fakes ---------------------------------------------------------------------------------------------------
 
 /// The OS keychain, faked with interior mutability (`SecretStore` reads take `&self`). Never a real keychain.
@@ -473,6 +477,7 @@ fn a_journalled_ownership_with_an_empty_store_is_session_lost() {
     let mut journal = FakeJournal::with(MigrationState {
         restore_acknowledged: true,
         restore_fingerprint: Some(OUR_FP.to_owned()),
+        restore_entries: Some(our_entries()),
         ..MigrationState::default()
     });
     let mut engine = FakeEngine::scripted(vec![burst(&[status(false)])]);
@@ -584,6 +589,22 @@ fn a_crash_between_the_deletions_and_the_marker_converges_on_the_next_run() {
     assert_eq!(second.asks.len(), 1, "one fresh presence question, and no restore is re-sent");
 }
 
+#[test]
+fn a_replacement_triple_in_the_keychain_is_never_deleted() {
+    let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
+    // Another account's triple (all three differ): nothing here is ours, so nothing is deleted (the marker still closes).
+    let other = FakeKeychain::new(Some(("20405129", "9f3c1d9ae2b74c05d61fa8b3c0e7d294", ROTATED)));
+    assert_eq!(run(&other, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut FakeJournal::with(journalled.clone())), Outcome::Nothing);
+    assert_eq!(other.entries(), 3, "the replacement is the person's: untouched");
+    // Only the session was replaced: the two entries that ARE ours go, the re-authorised session stays.
+    let ours = FakeKeychain::complete();
+    ours.write(secrets::TELEGRAM_SESSION, ROTATED).unwrap();
+    let mut journal = FakeJournal::with(journalled);
+    assert_eq!(run(&ours, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut journal), Outcome::Nothing);
+    assert_eq!((ours.entries(), ours.read(secrets::TELEGRAM_SESSION).unwrap().as_deref()), (1, Some(ROTATED)), "the re-authorised session is kept");
+    assert!(journal_state(&journal).migrated);
+}
+
 // ---- (m) a refusal nobody can fix is recorded and never re-sent ---------------------------------------------------
 
 #[test]
@@ -631,6 +652,7 @@ fn no_credential_reaches_a_debug_line_or_an_outcome() {
         migrated: true,
         restore_acknowledged: true,
         restore_fingerprint: Some(OUR_FP.to_owned()),
+        restore_entries: Some(our_entries()),
         refused: Some(Code::Failed),
         retry_budget: 0,
     };
@@ -660,11 +682,15 @@ fn fresh_dir(tag: &str) -> PathBuf {
 
 fn state_text(state: &MigrationState) -> String {
     format!(
-        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"restoreFingerprint\":{},\"refused\":{},\"retryBudget\":{}}}",
+        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"restoreFingerprint\":{},\"restoreEntries\":{},\"refused\":{},\"retryBudget\":{}}}",
         state.migrated,
         state.restore_acknowledged,
         match &state.restore_fingerprint {
             Some(fingerprint) => format!("\"{fingerprint}\""),
+            None => "null".to_owned(),
+        },
+        match &state.restore_entries {
+            Some([api_id, api_hash, session]) => format!("{{\"apiId\":\"{api_id}\",\"apiHash\":\"{api_hash}\",\"session\":\"{session}\"}}"),
             None => "null".to_owned(),
         },
         match state.refused {
@@ -685,6 +711,7 @@ fn the_state_file_round_trips_private_and_atomically() {
         migrated: false,
         restore_acknowledged: true,
         restore_fingerprint: Some(OUR_FP.to_owned()),
+        restore_entries: Some(our_entries()),
         refused: None,
         retry_budget: 2,
     };
@@ -696,6 +723,7 @@ fn the_state_file_round_trips_private_and_atomically() {
         migrated: true,
         restore_acknowledged: true,
         restore_fingerprint: Some(ROTATED_FP.to_owned()),
+        restore_entries: Some([entry_digest("apiId", API_ID), entry_digest("apiHash", HASH), entry_digest("session", ROTATED)]),
         refused: Some(Code::TelegramSessionInvalid),
         retry_budget: 0,
     };
@@ -777,6 +805,8 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"NOT-A-FINGERPRINT\",\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce8\",\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6B19ABC974AEDF269C0D3C57EC1BCE89\",\"refused\":null,\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"restoreEntries\":null,\"refused\":null,\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"restoreEntries\":{\"apiId\":\"bda1067de101a2e03b072363524b41e9\",\"apiHash\":\"7865bc3c3fb5cbbd7367ae9c2ebc4a08\",\"session\":\"NOT-A-DIGEST\"},\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":7,\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":7,\"retryBudget\":3}",
@@ -805,6 +835,28 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
     writable.save(&refused).unwrap();
     assert_eq!(file.load(), Ok(Some(refused)));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_failed_directory_step_is_never_a_confirmation() {
+    // The four call sites (ack, marker, refusal, budget): a failed directory step is an error at each of them.
+    let ack = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
+    for (tag, kind, journalled, bursts, engine, expected, kept) in [
+        ("dirs-ack", 1, None, vec![burst(&[status(false)]), burst(&[connected()])], EngineState::Reachable, Outcome::Surface(Code::Failed), 3),
+        ("dirs-marker", 2, Some(ack), vec![burst(&[status_stored(true, OUR_FP)])], EngineState::Reachable, Outcome::Surface(Code::Failed), 0),
+        ("dirs-refusal", 1, None, vec![burst(&[status(false)]), burst(&[error("telegram_session_invalid")])], EngineState::Reachable, Outcome::Surface(Code::Failed), 3),
+        ("dirs-budget", 2, None, Vec::new(), EngineState::Unreachable, Outcome::RetryLater { retries_left: RETRY_BUDGET, code: None }, 3),
+    ] {
+        let dir = fresh_dir(tag);
+        let mut file = FileState::new(&dir);
+        if let Some(state) = &journalled {
+            file.save(state).expect("the pre-written journal");
+        }
+        fail_dir(kind);
+        let (keychain, mut scripted) = (FakeKeychain::complete(), FakeEngine::scripted(bursts));
+        assert_eq!((run_with(&keychain, &mut scripted, &mut file, &Once::new(), engine), keychain.entries()), (expected, kept), "{tag}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]
@@ -842,6 +894,7 @@ fn a_failed_write_keeps_the_previous_state_untouched() {
     let first = MigrationState {
         restore_acknowledged: true,
         restore_fingerprint: Some(OUR_FP.to_owned()),
+        restore_entries: Some(our_entries()),
         ..MigrationState::default()
     };
     file.save(&first).unwrap();

@@ -37,8 +37,8 @@
 //!    [`Event::TelegramState`], which never advances a phase. A read that names no answer is a LOST answer
 //!    (`restore_outcome(None)` = retryable `unavailable`), never a proof and never a recorded refusal.
 //! 4. **One journal/marker write failure stops the run.** A corrupt or unreadable state file stops it BEFORE anything is
-//!    sent (`Surface(failed)`, nothing touched); a write that fails feeds `false` and the machine ends it. A recorded
-//!    refusal from an earlier run means the migration does not even start ([`Outcome::Refused`]).
+//!    sent (`Surface(failed)`, nothing touched); a write that fails feeds `false` and the machine ends it, and a save is
+//!    confirmed only when the directory step of the rename succeeded.
 //! 5. **Never twice in one process.** [`Once`] is the guard: the second call answers [`Outcome::AlreadyRan`] before it
 //!    can touch a port. It is injected so the test can prove it.
 //! 6. **No credential in any `Debug`.** The session only travels inside [`secrets::SecretStore`] calls and the restore
@@ -49,12 +49,11 @@
 //! `<island>/telegram-migration.json`, 0600, written atomically (temp in the same directory, `sync_all`, `rename`,
 //! and the directory `sync_all`), at most [`STATE_MAX_BYTES`]:
 //!
-//! `{"version":1,"migrated":false,"restoreAcknowledged":false,"restoreFingerprint":null,"refused":null,"retryBudget":3}`
+//! `{"version":1,"migrated":false,"restoreAcknowledged":false,"restoreFingerprint":null,"restoreEntries":null,"refused":null,"retryBudget":3}`
 //!
 //! `restoreFingerprint` is `null` until a restore of OUR triple was acknowledged, and then the 32 lowercase hex R28
-//! fingerprint of that triple (the rotated session's when Telegram rotated it). The acknowledgement and the fingerprint
-//! are written TOGETHER: `restoreAcknowledged:true` with a null or malformed fingerprint is a corrupt file, and so is
-//! `restoreAcknowledged:false` with one (the pair is the durable ownership proof the next run compares against).
+//! fingerprint of that triple, written TOGETHER with `restoreEntries` (see [`MigrationState::restore_entries`]): any
+//! of them alone is corrupt.
 //!
 //! Parsing is STRICT: an unknown key, a missing key, another version, a bad type, a `refused` that is not a
 //! non-retryable code the engine can send, a `retryBudget` outside `0..=3`, a fingerprint that is not `null`/32
@@ -74,8 +73,8 @@
 //! marker and closes. Nothing is ever deleted without that matching fingerprint.
 
 use crate::agentclient::{
-    parse_secret_status, parse_stored_fingerprint, restore_line, restore_outcome, secret_status_answer, session_fingerprint,
-    RestoreAnswerGate, SecretId,
+    entry_digest, parse_secret_status, parse_stored_fingerprint, restore_line, restore_outcome, secret_status_answer,
+    session_fingerprint, RestoreAnswerGate, SecretId,
 };
 use crate::secrets::{self, SecretStore, StoreError};
 use crate::telegrammigration::{
@@ -88,9 +87,15 @@ use serde_json::Value;
 #[path = "telegrammigration_host_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+thread_local! { static DIR_FAILURE: std::cell::Cell<u8> = std::cell::Cell::new(0); }
+/// Test seam: the next save fails while opening (`1`) or syncing (`2`) the containing directory.
+#[cfg(test)]
+pub fn fail_dir(kind: u8) { DIR_FAILURE.with(|cell| cell.set(kind)); }
+
 /// The one file this executor keeps per island.
 pub const STATE_FILE: &str = "telegram-migration.json";
-/// Its hard bound: the state is six fields and nothing else is read.
+/// Its hard bound: the state is seven fields and nothing else is read.
 pub const STATE_MAX_BYTES: usize = 4096;
 
 /// The persisted state of the one-time move for one island. `refused` is a refusal a later run cannot fix; while it is
@@ -103,6 +108,9 @@ pub struct MigrationState {
     /// `Some(<32 lowercase hex>)` exactly when [`MigrationState::restore_acknowledged`] is true: the fingerprint of the
     /// triple WE sent to the engine (the rotated session's when Telegram rotated it). It is a hash, never a credential.
     pub restore_fingerprint: Option<String>,
+    /// `Some` exactly when the two above are: the `entry_digest` of each of `KEYCHAIN_ENTRIES`, in that order, of the
+    /// values WE restored (hashes, never credentials), so a replacement triple is never deleted.
+    pub restore_entries: Option<[String; 3]>,
     pub refused: Option<Code>,
     pub retry_budget: u8,
 }
@@ -113,6 +121,7 @@ impl Default for MigrationState {
             migrated: false,
             restore_acknowledged: false,
             restore_fingerprint: None,
+            restore_entries: None,
             refused: None,
             retry_budget: RETRY_BUDGET,
         }
@@ -140,6 +149,7 @@ impl FileState {
     pub fn path(&self) -> std::path::PathBuf {
         self.dir.join(STATE_FILE)
     }
+
 
     /// `Ok(None)` for a genuinely absent file (a first run). Every other deviation is [`StateError`]: this is the
     /// read that may never guess, because «migrated:true» is what stops the migration for ever.
@@ -222,11 +232,14 @@ impl FileState {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(StateError);
             }
-            // The rename itself has to be durable too, or a crash leaves the previous state in place.
-            if let Ok(dir) = std::fs::File::open(&self.dir) {
-                let _ = dir.sync_all();
-            }
             let _ = tmp;
+            // The rename is durable only when the directory is: an open or a sync that fails here is an ERROR, never an
+            // acknowledgement (the caller feeds `JournalWritten(false)`/`MarkerWritten(false)` and nothing is deleted).
+            #[cfg(test)]
+            let dir_failure = DIR_FAILURE.with(|cell| cell.replace(0));
+            #[cfg(not(test))]
+            let dir_failure = 0u8;
+            sync_directory(&self.dir, dir_failure).map_err(|_| StateError)?;
             Ok(())
         }
         #[cfg(not(unix))]
@@ -249,16 +262,36 @@ impl FileState {
     }
 }
 
-/// The exact persisted text: the closed shape, five keys, nothing else.
+/// Open the directory and `sync_all` it, so the rename is durable (`injected` is the test seam: 1 = open, 2 = sync).
+fn sync_directory(dir: &std::path::Path, injected: u8) -> std::io::Result<()> {
+    if injected == 1 {
+        return Err(std::io::Error::from(std::io::ErrorKind::Other));
+    }
+    std::fs::File::open(dir)?.sync_all()?;
+    if injected == 2 {
+        return Err(std::io::Error::from(std::io::ErrorKind::Other));
+    }
+    Ok(())
+}
+
+fn digest_field(entries: &serde_json::Map<String, Value>, name: &str) -> Result<String, StateError> {
+    match entries.get(name).and_then(Value::as_str) {
+        Some(value) if value.len() == 32 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) => Ok(value.to_owned()),
+        _ => Err(StateError),
+    }
+}
+
+/// The exact persisted text: the closed shape, seven keys, nothing else.
 fn state_text(state: &MigrationState) -> String {
     format!(
-        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"restoreFingerprint\":{},\"refused\":{},\"retryBudget\":{}}}",
+        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"restoreFingerprint\":{},\"restoreEntries\":{},\"refused\":{},\"retryBudget\":{}}}",
         state.migrated,
         state.restore_acknowledged,
         match &state.restore_fingerprint {
             Some(fingerprint) => format!("\"{fingerprint}\""),
             None => "null".to_owned(),
         },
+        state.restore_entries.as_ref().map_or_else(|| "null".to_owned(), |[id, hash, session]| format!("{{\"apiId\":\"{id}\",\"apiHash\":\"{hash}\",\"session\":\"{session}\"}}")),
         match state.refused {
             Some(code) => format!("\"{}\"", code.as_str()),
             None => "null".to_owned(),
@@ -271,7 +304,7 @@ fn state_text(state: &MigrationState) -> String {
 fn parse_state(text: &str) -> Result<MigrationState, StateError> {
     let value: Value = serde_json::from_str(text).map_err(|_| StateError)?;
     let object = value.as_object().ok_or(StateError)?;
-    if object.len() != 6 {
+    if object.len() != 7 {
         return Err(StateError);
     }
     if object.get("version").and_then(Value::as_u64) != Some(1) {
@@ -290,9 +323,15 @@ fn parse_state(text: &str) -> Result<MigrationState, StateError> {
             Some(fingerprint.to_owned())
         }
     };
-    // The pair is the durable ownership proof: an acknowledged journal WITHOUT its fingerprint (or a fingerprint
-    // without the acknowledgement) is a file this host never wrote and must not trust.
-    if restore_acknowledged != restore_fingerprint.is_some() {
+    let restore_entries = match object.get("restoreEntries").ok_or(StateError)? {
+        Value::Null => None,
+        Value::Object(entries) if entries.len() == 3 => {
+            Some([digest_field(entries, "apiId")?, digest_field(entries, "apiHash")?, digest_field(entries, "session")?])
+        }
+        _ => return Err(StateError),
+    };
+    // ALL THREE or NONE: one journal, one atomic save. Any of them alone is a file this host never wrote.
+    if restore_acknowledged != restore_fingerprint.is_some() || restore_acknowledged != restore_entries.is_some() {
         return Err(StateError);
     }
     let refused = match object.get("refused").ok_or(StateError)? {
@@ -311,7 +350,7 @@ fn parse_state(text: &str) -> Result<MigrationState, StateError> {
     if retry_budget > RETRY_BUDGET as u64 {
         return Err(StateError);
     }
-    Ok(MigrationState { migrated, restore_acknowledged, restore_fingerprint, refused, retry_budget: retry_budget as u8 })
+    Ok(MigrationState { migrated, restore_acknowledged, restore_fingerprint, restore_entries, refused, retry_budget: retry_budget as u8 })
 }
 
 /// The journal port: the state file, or a fake in tests. A `save` is SYNCHRONOUS and `Ok` IS the confirmation the machine
@@ -415,6 +454,7 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
     let mut migration = Migration::new();
     let mut gate = RestoreAnswerGate::new();
     let mut copy_only = false;
+    let mut unpersisted = false;
     // The triple THIS run handed to the engine (after a rotation, with the session Telegram answered with): what the
     // ownership fingerprint must describe when the journal is written.
     let mut sent: Option<Triple> = None;
@@ -437,7 +477,9 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                 Action::RecordRefused(code) => {
                     // Persist, then adopt: a save that failed never leaves the refusal in memory for a later write.
                     let next = MigrationState { refused: Some(code), ..state.clone() };
-                    if ports.journal.save(&next).is_ok() {
+                    // A refusal nobody could write down is not recorded: the run must not claim it is (rule 4).
+                    unpersisted = ports.journal.save(&next).is_err();
+                    if !unpersisted {
                         state = next;
                     }
                 }
@@ -477,6 +519,7 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                             triple.api_hash().reveal(),
                             triple.session().reveal(),
                         )),
+                        restore_entries: Some([entry_digest("apiId", &triple.api_id().to_string()), entry_digest("apiHash", triple.api_hash().reveal()), entry_digest("session", triple.session().reveal())]),
                         ..state.clone()
                     });
                     let ok = match &next {
@@ -492,11 +535,12 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                     events.push(Event::JournalWritten(ok));
                 }
                 Action::DeleteKeychainEntries => {
-                    // Per entry and idempotent: an entry already gone reports ok, which is what lets a re-run converge.
+                    // Per entry, idempotent AND bound to the journalled digests: only the entries we migrated are deleted.
+                    let ours = state.restore_entries.as_ref();
                     let report = DeleteReport {
-                        api_id: ports.keychain.delete(KEYCHAIN_ENTRIES[0]).is_ok(),
-                        api_hash: ports.keychain.delete(KEYCHAIN_ENTRIES[1]).is_ok(),
-                        session: ports.keychain.delete(KEYCHAIN_ENTRIES[2]).is_ok(),
+                        api_id: delete_ours(ports.keychain, KEYCHAIN_ENTRIES[0], "apiId", ours.map(|o| &o[0])),
+                        api_hash: delete_ours(ports.keychain, KEYCHAIN_ENTRIES[1], "apiHash", ours.map(|o| &o[1])),
+                        session: delete_ours(ports.keychain, KEYCHAIN_ENTRIES[2], "session", ours.map(|o| &o[2])),
                     };
                     events.push(Event::KeychainDeleted(report));
                 }
@@ -511,7 +555,7 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
             }
         }
         if let Some(code) = surfaced {
-            return Outcome::Surface(code);
+            return Outcome::Surface(if unpersisted { Code::Failed } else { code });
         }
         if events.is_empty() {
             return terminal(copy_only);
@@ -532,6 +576,16 @@ fn terminal(copy_only: bool) -> Outcome {
         Outcome::CopyOnly
     } else {
         Outcome::Nothing
+    }
+}
+
+/// Delete a missing entry or a matching digest; a DIFFERENT value is somebody else's (kept, counted ok), never deleted.
+fn delete_ours(store: &dyn SecretStore, key: &str, name: &str, ours: Option<&String>) -> bool {
+    match (store.read(key), ours) {
+        (Ok(None), _) => true,
+        (Ok(Some(current)), Some(ours)) => entry_digest(name, &current) != *ours || store.delete(key).is_ok(),
+        (Ok(Some(_)), None) => false,
+        (Err(_), _) => false,
     }
 }
 

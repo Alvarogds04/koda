@@ -87,8 +87,8 @@
 //!     says a restore of ours was acknowledged, not that the session the engine holds NOW is the one we restored
 //!     (R1-001: a broadcast `connected` of another client can be taken as our answer, so a fresh `present:true` may be
 //!     THAT client's session). The missing fact is a fingerprint of the session the engine stores: Jesscore R28 puts it
-//!     in the reply of the asking connection, and the host compares it with the keychain triple read AT THE MOMENT of
-//!     that reply. The proof therefore arrives WITH the answer ([`StatusAnswer::Present { proved }`]) and never at
+//!     in the reply of the asking connection, and the host compares it with the fingerprint it JOURNALLED when it
+//!     acknowledged the restore. The proof therefore arrives WITH the answer ([`StatusAnswer::Present { proved }`]) and never at
 //!     `plan` time: a `proved:false` answer with a durable journal asks [`Action::Nothing`] and the run ends — no
 //!     deletion, no marker, keychain kept, the «copy-only» mode. Until the engine ships R28 no reply carries a
 //!     fingerprint, so every answer is `proved:false` and the migration only COPIES; a later run converges on the first
@@ -217,7 +217,7 @@ pub enum EngineState {
 pub enum StatusAnswer {
     /// `present:true` for that exact id: the engine holds A session (rule a: not necessarily ours). `proved` is the
     /// engine's OWN ownership proof travelling with this answer (rule m): the fingerprint of the session it stores (R28
-    /// `stored.fp`) matched the fingerprint of the keychain triple as the host read it WHEN THIS REPLY ARRIVED. Only the
+    /// `stored.fp`) matched the fingerprint the host JOURNALLED with the acknowledgement. Only the
     /// host computes it, only from the reply to the presence question it just asked — never from a cached read, never
     /// from the restore answer — and a missing or malformed fingerprint is `false`. Without it a `present:true` only
     /// copies.

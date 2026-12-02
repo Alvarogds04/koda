@@ -2008,6 +2008,7 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
 | the retry budget of the attempt is already 0 (unreachable, `unknown` presence, retryable refusal) | ONE `Surface` + `Done`: `unavailable` for the first two, the refusal's own code for the third | kept |
 | no keychain entry, engine holds a session, no journal | `AskSecretStatus` → `Surface(session_conflict)` | untouched |
+| the keychain holds a REPLACEMENT triple (another account, a re-authorised session) while we hold the journal | the fresh `stored.fp` proves the ENGINE, the journalled per-entry digests prove the KEYCHAIN: an entry whose digest differs is kept | the replacement is never deleted |
 | no keychain entry, engine holds OUR session (journal + a fresh `stored.fp` == `restoreFingerprint`) | `AskSecretStatus` → delete (no-ops) → `WriteMarker` | empty |
 | no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
 | partial triple, presence `absent` | `AskSecretStatus` → `Nothing` | kept (partial) |
@@ -2041,13 +2042,16 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
 1. **Before the run.** Read one JSON file per island — proposed
    `<island>/telegram-migration.json`, 0600, written atomically (temp file in the same directory, `fsync`, `rename`,
    `fsync` the directory) and only by the host: `{"version":1,"migrated":false,"restoreAcknowledged":false,
-   "restoreFingerprint":null,"refused":null,"retryBudget":3}`. `migrated` is the marker, `restoreAcknowledged` is the
+   "restoreFingerprint":null,"restoreEntries":null,"refused":null,"retryBudget":3}`. `migrated` is the marker, `restoreAcknowledged` is the
    ownership journal and `restoreFingerprint` is its PROOF — the 32 lowercase hex R28 fingerprint of the triple that was
    restored (the rotated session's when Telegram rotated it), written in the SAME atomic write as the acknowledgement:
    `restoreAcknowledged:true` with a null/malformed fingerprint is a corrupt file and so is a fingerprint without the
    acknowledgement. `refused` is the last non-retryable refusal, `retryBudget` is the counter of the next attempt. Fill
    `Context` from it plus the keychain (`secrets::telegram_credentials`-shaped read) and the engine state. If `refused`
    is set, do not start the migration at all (a later slice decides how the person clears it).
+   `restoreEntries` is `null` with it and then one digest per entry (`apiId`, `apiHash`, `session`; 32 lowercase hex) of the
+   same values, in the SAME save: the deletion re-reads each entry and retires only the one whose digest still matches (a
+   replacement triple is never deleted), and a save counts only once the directory `fsync` of the rename succeeded.
    **Who owns the retry counter: the HOST, not the machine.** `Context::retry_budget` is the number of attempts the
    run still has, and the host stores `Migration::retries_left()` after every attempt that answered `RetryLater`
    (success, a refusal, an `unknown` presence: all spend the same counter). A refusal or an unreachable engine makes

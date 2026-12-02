@@ -269,6 +269,16 @@ pub fn session_fingerprint(api_id: &str, api_hash: &str, session: &str) -> Strin
     hasher.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The per-ENTRY digest that binds a deletion to the entries WE migrated: lowercase hex of the first 16 bytes of
+/// `SHA-256("koda.telegram.entry/v1" NUL name NUL value)`, `name` one of `apiId`, `apiHash`, `session`. The engine's
+/// `stored.fp` says what the ENGINE holds; this says which keychain ENTRY may be deleted, so a replaced triple (another
+/// account, or a session the person re-authorised) is never deleted. A hash: no caller prints the value it digests.
+pub fn entry_digest(name: &str, value: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let bytes = [b"koda.telegram.entry/v1".as_slice(), &[0], name.as_bytes(), &[0], value.as_bytes()].concat();
+    Sha256::digest(&bytes)[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The OPTIONAL `stored:{"fp":"<32 lowercase hex>"}` of a reply of the asking connection (R28), or `None` for anything
 /// else. A malformed fingerprint is NEVER proof: it is ignored, exactly like an absent one, so a broken or hostile
 /// engine cannot turn a `present:true` into a deletion. The caller decides WHICH reply may carry it — this parser has

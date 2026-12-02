@@ -779,7 +779,7 @@ mod telegram_frames {
 mod secret_frames {
     use koda_island::agentclient::{
         parse_restore_refusal, parse_rotated_session, parse_secret_status, parse_stored_fingerprint, restore_line,
-        restore_outcome, secret_error_code, secret_id_ok, secret_put_line, secret_status_answer, session_fingerprint,
+        entry_digest, restore_outcome, secret_error_code, secret_id_ok, secret_put_line, secret_status_answer, session_fingerprint,
         SecretId, SecretValue, SECRET_VALUE_MAX_BYTES, TELEGRAM_SECRET_NAME, TELEGRAM_SECRET_SCOPE,
     };
     use koda_island::telegrammigration::{Code, RestoreOutcome, StatusAnswer};
@@ -919,6 +919,21 @@ mod secret_frames {
             assert!(!ours.contains(secret) && !rotated.contains(secret), "a fingerprint never carries the session");
         }
         assert!(!format!("{ours:?}").contains(SESSION));
+    }
+
+    #[test]
+    fn the_entry_digest_is_the_documented_domain_plus_name_plus_value() {
+        // Vectors derived OUTSIDE this crate (`sha256sum`) over `koda.telegram.entry/v1\0 <name> \0 <value>`.
+        assert_eq!(entry_digest("apiId", API_ID), "bda1067de101a2e03b072363524b41e9");
+        assert_eq!(entry_digest("apiHash", HASH), "7865bc3c3fb5cbbd7367ae9c2ebc4a08");
+        assert_eq!(entry_digest("session", SESSION), "7c490fe9a6307b2db2edbec710feefb9");
+    }
+
+    #[test]
+    fn different_names_never_share_an_entry_digest() {
+        // The name is part of the input: a value can never be moved from one entry to another and still match.
+        assert_ne!(entry_digest("apiId", "X"), entry_digest("session", "X"));
+        assert_ne!(entry_digest("apiHash", SESSION), entry_digest("session", SESSION));
     }
 
     #[test]
