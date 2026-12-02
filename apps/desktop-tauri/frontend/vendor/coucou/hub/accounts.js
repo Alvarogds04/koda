@@ -25,7 +25,7 @@ async function renderAccounts({ invoke, V, listen, timers, page = "all", keys: s
   if (chat) root.style.setProperty("display", "contents");
   const agent = (p) => call("agent_action", p);
   let state = null, owned = null, form = null, generation = 0;
-  let saving = false, busy = false, daemonBusy = false, login = null, pendingLogin = null;
+  let saving = false, busy = false, retrying = false, login = null, pendingLogin = null;
   let filter = "", flow = null, flowKey = "", waiting = null, lastKey = "";
   let keyPresence = null, keyBusy = "", keyError = "";
   const keys = h("section", {});
@@ -258,49 +258,38 @@ async function renderAccounts({ invoke, V, listen, timers, page = "all", keys: s
     if (keyError) keys.append(note(keyError));
   }
   function paint() {
-    const key = JSON.stringify([state, owned, !!form, generation, saving, daemonBusy, login, pendingLogin, filter]);
+    const key = JSON.stringify([state, owned, !!form, generation, saving, retrying, login, pendingLogin, filter]);
     if (key === lastKey) return;
     lastKey = key;
     const restores = [root, ...slots].map(preserveFocus);
     clear(root);
     for (const target of slots) clear(target);
-    const conn = V.connectionView(state), d = V.daemonRestartView(daemonBusy);
-    const restart = action(d.action.label, () => {
-      if (daemonBusy) return;
-      daemonBusy = true;
-      paint();
-      work(() => call("daemon_action", { action: "restart" }), (result) => {
-        message.textContent = V.daemonRestartOutcome(result).say;
-        work(() => agent({ action: "view" }), apply);
-      }).finally(() => {
-        daemonBusy = false;
-        if (s.alive()) paint();
-      });
-    }, daemonBusy);
+    const conn = V.connectionView(state), d = V.motorRowView();
     const failing = !!conn && ["lost", "refused", "bad_session"].includes(conn.kind);
     const engineWord = !conn ? ["on", "●", "Motor corriendo"] : conn.kind === "connecting" ? ["busy", "…", "Conectando"] : conn.kind === "no_daemon" ? ["off", "○", conn.word] : ["error", "✗", conn.word];
     const retry = failing ? action("Reintentar", () => {
-      if (daemonBusy) return;
-      daemonBusy = true;
+      if (retrying) return;
+      retrying = true;
       paint();
-      work(() => call("daemon_action", { action: "restart" }), (result) => {
-        message.textContent = V.daemonRestartOutcome(result).say;
-        work(() => agent({ action: "view" }), apply);
+      work(() => agent(V.retryPayload()), (next) => {
+        apply(next);
+        const c = V.connectionView(next);
+        message.textContent = c ? c.word : "Motor conectado.";
       }).finally(() => {
-        daemonBusy = false;
+        retrying = false;
         if (s.alive()) paint();
       });
-    }, daemonBusy) : null;
+    }, retrying) : null;
     const engine = h(
       "div",
       { id: "engine-status", class: `engine-status ${engineWord[0]}`, role: "status", "aria-live": "polite" },
       h("span", { class: "state-ico", "aria-hidden": "true", text: engineWord[1] }),
       h("span", { class: "state-word", text: engineWord[2] }),
       ...conn?.aria && conn.kind !== "connecting" ? [h("span", { class: "hint", text: conn.aria.replace(/^[^:]+: /, "") })] : [],
-      ...retry ? [retry] : chat ? [restart] : []
+      ...retry ? [retry] : []
     );
     if (page !== "integrations") root.append(engine);
-    if (!chat && page !== "integrations") root.append(section("Motor", row(d.rowTitle, conn?.aria || d.rowSub, restart)));
+    if (!chat && page !== "integrations") root.append(section("Motor", row(d.rowTitle, conn?.aria || d.rowSub, retry)));
     const ownedSec = chat ? notchCard("Otros endpoints") : section("Configuración de proveedores");
     if (form) ownedSec.append(card(form));
     else if (!owned) ownedSec.append(note("El almacén de cuentas no está disponible. No se modificó ninguna cuenta."));

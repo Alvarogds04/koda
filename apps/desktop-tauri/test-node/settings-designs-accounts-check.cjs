@@ -16,7 +16,6 @@ async function mount(state, { page = 'chat', slotFor } = {}) {
   const invoke = async (cmd, { payload: p }) => {
     calls.push([cmd, p]);
     if (cmd === 'secret_action') return { present: false };
-    if (cmd === 'daemon_action') return { ok: true };
     return structuredClone(current);
   };
   const ui = await renderAccounts({ invoke, V, page, slotFor, listen: async (n, f) => { events[n] = f; return () => { delete events[n]; }; }, timers: { setTimeout: () => 1, clearTimeout() {} } });
@@ -30,7 +29,9 @@ const btn = (scope, word) => all(scope).find(e => e.tagName === 'button' && !e.h
 test('S26 Conexiones: the engine banner is the FIRST thing, with icon + word from the real connection state', async () => {
   const ok = await mount(base());
   const banner = byId(ok.ui, 'engine-status'); assert(banner); assert.equal(ok.ui.children[0], banner, 'first child of the page');
-  assert.equal(banner.attrs.role, 'status'); assert.equal(words(banner), '● Motor corriendo Reiniciar');
+  // K3-09 M6a-2: the banner is the engine's state and nothing else — a healthy engine offers NO control.
+  assert.equal(banner.attrs.role, 'status'); assert.equal(words(banner), '● Motor corriendo');
+  assert(!all(banner).some(e => e.tagName === 'button'), 'a healthy engine has nothing to act on');
   assert(all(banner).some(e => e.className === 'state-ico' && e.attrs['aria-hidden'] === 'true'));
   for (const [connection, word] of [['no_daemon', '○ Sin motor'], ['lost', '✗ Motor caído'], ['refused', '✗ Motor no responde'], ['bad_session', '✗ Sesión no válida']]) {
     const m = await mount(base({ connection })); assert.equal(words(byId(m.ui, 'engine-status')).startsWith(word), true, `${connection}: ${words(byId(m.ui, 'engine-status'))}`);
@@ -51,15 +52,21 @@ test('S2 missing runtimes show installation advice as visible Motor text, not on
   }
 });
 
-test('S26 Conexiones: an engine failure offers «Reintentar» through the SAME closed restart command; a healthy engine does not', async () => {
+test('S26 Conexiones: an engine failure offers «Reintentar» (the closed connection refresh); the restart control is retired', async () => {
   const bad = await mount(base({ connection: 'lost' }));
   const retry = btn(byId(bad.ui, 'engine-status'), 'Reintentar'); assert(retry, 'retry sits with the failure');
   bad.calls.length = 0; retry.fire('click', false); await bad.ui.settled(); assert.deepEqual(bad.calls, [], 'synthetic click does nothing');
   retry.fire('click'); await bad.ui.settled();
-  assert.deepEqual(bad.calls.find(([c]) => c === 'daemon_action'), ['daemon_action', { action: 'restart' }], 'the existing closed command, nothing new');
+  assert.deepEqual(bad.calls.find(([c, p]) => c === 'agent_action' && p.action === 'refresh'), ['agent_action', { action: 'refresh' }], 'the existing closed refresh, nothing new');
+  assert(!bad.calls.some(([c]) => c === 'daemon_action'), 'no restart command exists any more (K3-09 M6a-2)');
   const good = await mount(base());
   assert(!btn(byId(good.ui, 'engine-status'), 'Reintentar'), 'nothing to retry when it runs');
-  assert(byId(good.ui, 'daemon-restart') || all(good.ui).some(e => e.tagName === 'button' && e.textContent === 'Reiniciar'), 'the manual restart stays available');
+  assert(!all(good.ui).some(e => e.tagName === 'button' && /^Reiniciar/.test(e.textContent)), 'Koda never restarts the engine: no such control');
+  // the non-chat page keeps the Motor row: the state and, when it fails, the same «Reintentar»
+  const motor = await mount(base({ connection: 'lost' }), { page: 'general' });
+  const section = all(motor.ui).find(e => e.tagName === 'section' && words(e).startsWith('Motor'));
+  assert(section, 'the Motor row still names itself');
+  assert.deepEqual(all(section).filter(e => e.tagName === 'button').map(e => e.textContent), ['Reintentar'], 'ONE action, and it is the connection refresh');
 });
 
 test('S26 Conexiones: one card per provider, each with its state (icon + word) and a single action', async () => {
@@ -88,7 +95,9 @@ test('S26 Conexiones: Conectar… and Salir send the same closed login/logout co
 test('S26 Conexiones: the unavailable engine disables the account actions and says why; nothing is invented as connected', async () => {
   const { ui } = await mount(base({ connection: 'no_daemon' }));
   assert(all(byId(ui, 'provider-pi')).filter(e => e.tagName === 'button' && !e.className.split(' ').includes('card-fold')).every(e => e.disabled), 'no engine: nothing to connect to (the HU-044 chevron only folds the card)');
-  assert(words(byId(ui, 'engine-status')).includes('El motor del agente no está corriendo'));
+  // K3-09 M6a-2: this line asserted a sentence no source has produced since 69e6ca1 (pre-existing red at df3b36e and
+  // 09dd520 — the suite was not run: `settings-designs-accounts-check.cjs` alone is a no-op). Assert what the page says:
+  assert(words(byId(ui, 'engine-status')).includes('Koda no encuentra el motor (jesscore) en marcha'));
 });
 
 test('S5 Chat: only Otros endpoints remains, with no second provider config, connectors, key list or filter', async () => {

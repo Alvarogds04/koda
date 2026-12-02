@@ -2275,9 +2275,9 @@ clear it (and only that clears it — the island never re-restores over a journa
 lifetime sentinel) is deleted, `daemonhost_win.rs` lost its `Host` (its Job Object helper and the Node/Pi lookup stay —
 `agents_direct::run_bounded` still contains the engine's `agents-direct.cjs` with them), and `installed_daemon_cli` is
 gone. `settingshost.rs` no longer reads a start failure (no `startup_failed`, no HU-046 install-then-start, no keeper
-standing aside), `phonehost.rs` no longer paints one, and `daemon_action`'s closed payload (`status`|`restart`) never
-stops, spawns or signals anything: `restart` drops the stale client and reconnects, answering `{action, ready,
-connection}` — no `outcome`, because no child of ours exists whose fate it could describe.
+standing aside) and `phonehost.rs` no longer paints one. The engine command the Ajustes Motor row used to send
+(`daemon_action`, closed payload `status`|`restart`) is deleted with its Tauri registration, and its 20 s `RESTART_WAIT`
+went with it: Koda has no engine-state command left, only the tray's ONE bounded startup attempt.
 
 **The three decisions (human/coordinator).** (1) Without a running engine Koda shows «Sin motor» + «Reintentar» and
 nothing else — there is no fallback daemon. (2) The manual restart of the engine is not Koda's business: the Ajustes
@@ -2285,16 +2285,33 @@ Motor row keeps the last-known state and the one action that exists, «Reintenta
 service belongs to the service. (3) The vendored daemon stays installed and idle: `apps/desktop-daemon/**` and every
 packaging receipt are untouched (M6a changes no file in `packaging/**`), so rollback is a revert.
 
+**The restart is gone end to end (M6a-2, native review lineage review-a2ceee41f20023a8).** The retained `restart` was a
+lie the refuter corroborated: it only reconnected, so «Reiniciar» could answer «Motor conectado.» without restarting
+anything. `settingshost::{daemon_action, parse_daemon_action, engine_answer}` are deleted, `main.rs` no longer registers
+the command, `settingswindow.rs` pins 16 reachable commands and `frontend/settings-app.js` dropped it from its closed
+allow-list. `settings-view.js` lost `daemonRestartView`/`daemonRestartOutcome` (the action contract disconnected from its
+renderer, review R2-001) and keeps only the row's three words (`motorRowView`). The vendored hub lost the «Reiniciar»
+button too: its one control (`#engine-status`, shown on a failure) is «Reintentar» through the closed
+`agent_action {action:"refresh"}`. `hub/accounts.ts` was edited and the `.js` REGENERATED with the pinned esbuild 0.28.2
+(`scripts/build-coucou.cjs --hub-only`), never by hand; both vendored files were already allow-listed by K2-05/T7, so
+`settings-vendor-r1.cjs` stays green (its reason string still says K2-05 — that file is outside this unit's surface).
+`no_restart_action_tests` (Rust) and the updated `settings-{view,accounts,hub,designs}-check.cjs` fail if the command, the
+word «Reiniciar el motor» or a long engine-state wait comes back; the ONE bounded read left is
+`trayhost::CONNECT_WAIT` (6 s), asserted as a constant so R1-002 cannot return.
+
 **Honest regressions.** No engine ⇒ no chat, no accounts, no providers: Koda is a front and says so. Window capture is
 **not delivered** to the engine until M6c publishes its stable-token `window-mcp.json` 0600 (`windowcapture::host` keeps
 the loopback server running, `daemon_env()` now has no recipient; see the `M6c-window` notes). HU-046's
 «install then start without restarting the app» no longer exists. Nobody restarts the engine from Koda.
 
-**Not done here (needs files outside this unit's surface, M6a-2).** The «Reiniciar» button of the **vendored** Ajustes
-hub (`frontend/vendor/coucou/hub/accounts.js`) and the install-failure copy of `connectionView`
-(`node_missing`/`pi_missing`/`bundled_runtime_invalid`) still exist and are still pinned by
-`test-node/settings-{accounts,designs-accounts,layout}-check.cjs`, `settings-hub-check.cjs` and
-`island-notices-check.cjs`; with nothing spawning they are unreachable. They collapse into «Sin motor» in M6a-2.
+**Left as documented dead copy (follow-up M6a-3).** With nothing spawning, no code path can produce the install-failure
+states any more: `settings-view::connectionView`'s `node_missing`/`pi_missing`/`bundled_runtime_invalid` branches and the
+`overview-view` rows built from them are unreachable, and so is the `overview` «Abrir Chat» pairing. They are still pinned
+by `test-node/overview-view-check.cjs` and `bundled-runtime-invalid-check.cjs`; collapsing them would rewrite five more
+files for no behaviour change, so they stay as the copy for a broken installation, not as a reachable state.
+`test-node/settings-designs-accounts-check.cjs` also asserted a sentence no source has produced since `69e6ca1` (a
+pre-existing red in the designs suite — that file alone is a no-op, so nobody saw it); it now asserts the real `no_daemon`
+copy.
 
 **UNVERIFIED.** Windows and macOS: `cargo check --lib --tests` only (the deleted Windows/macOS arms are exactly the
 untested part; the Job Object helper is unchanged and keeps its Windows tests). No real engine, island, keychain or

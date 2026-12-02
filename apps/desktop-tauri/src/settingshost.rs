@@ -22,11 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-/// #390 GD027: how long `daemon_action restart` waits for an answer from whoever owns the island.
-/// K3-09 M6a: the wait is unchanged (it is Gentle Dot's DAEMON_START_TIMEOUT, shell.rs:52, 20 s), but it no longer
-/// covers OUR child's boot — the engine's `session.json` is either there and servable or it is not. Past the bound the
-/// answer is honestly `ready:false`, never a success. Polling is cheap (a missing session.json fails in one stat).
-const RESTART_WAIT: Duration = Duration::from_secs(20);
+/// The polling step of the ONE bounded engine-state attempt in the app (`daemon_connect`, called by the tray after
+/// startup). K3-09 M6a-2: the 20 s restart window is gone with the restart action — an engine-state read never holds the
+/// shared agent lock through a long retry (native review R1-002); the bound itself lives in `trayhost::CONNECT_WAIT`.
 const RESTART_POLL: Duration = Duration::from_millis(200);
 
 /// K2-13 T6b-3 (S10/S20): «a login THIS island started is in flight». One app, one Telegram account, one login: the
@@ -765,8 +763,8 @@ pub async fn prefs_action(
     Ok(view_prefs(&next))
 }
 
-/// The ONE place an `AgentConn` is created: the panel's first use, `daemon_action status`, and the fresh client
-/// after a restart all pass through here, so every connection carries the same two callbacks — the Ajustes emitter
+/// The ONE place an `AgentConn` is created: the panel's first use and the tray's startup attempt pass through here, so
+/// every connection carries the same two callbacks — the Ajustes emitter
 /// and the phone link's session feed (S5/D5: the phone hangs off this connection, never a second one).
 ///
 /// The view is handed in on purpose: a callback fires while the caller holds the agent slot, so it must never lock
@@ -1045,19 +1043,6 @@ pub async fn settings_view(
     Ok(json!({"open": open}))
 }
 
-/// The closed payload of `daemon_action` (#390 GD027): exactly `{"action":"status"|"restart"}`.
-pub(crate) fn parse_daemon_action(payload: &Value) -> Option<&'static str> {
-    let obj = payload.as_object()?;
-    if obj.len() != 1 {
-        return None;
-    }
-    match obj.get("action")?.as_str()? {
-        "status" => Some("status"),
-        "restart" => Some("restart"),
-        _ => None,
-    }
-}
-
 /// K3-09 M5a/M5c: unix ms at which the keeper's next attempt is due (`0` = nothing scheduled). Written ONLY by the keeper
 /// thread (which owns the backoff), read by every view that is sent to the page, so a human «Reintentar» (the page's own
 /// `refresh` action, which connects at once) can never be overwritten by a stale copy of the schedule.
@@ -1119,34 +1104,29 @@ pub(crate) fn start_agent_keeper(handle: &AppHandle) {
 }
 
 /// The truth of the engine is the CONNECTION: lazily create the client (like `agent_action view`), connect when it is not
-/// connected, and — when `wait` is given — keep trying until it answers `ready`, `abort` says stop, or the bound expires.
-/// Holds the agent slot (the same rule as `agent_action`): the state callback only emits, it never re-locks. Returns
-/// `(connection, aborted)`. K3-09 M6a: `abort` used to be "our own child died", which no longer exists; it is now the
-/// caller's own reason to stop early (the restart wait passes «the app is quitting»).
+/// connected, and — when `wait` is given — keep trying until it answers `ready` or the bound expires. Holds the agent slot
+/// (the same rule as `agent_action`): the state callback only emits, it never re-locks. Returns the connection string.
+///
+/// K3-09 M6a-2: this is the ONE bounded engine-state read in the app and its only caller is the tray's startup attempt
+/// (`trayhost::spawn_initial_connect`, bounded by `trayhost::CONNECT_WAIT`). There is no long restart window any more and no
+/// "our child died" hole: the engine is a service of its own, so a read waits for `session.json` or gives up.
 pub(crate) fn daemon_connect(
     handle: &AppHandle,
     state: &AppState,
     root: &std::path::Path,
     wait: Option<Duration>,
-    abort: Option<&dyn Fn() -> bool>,
-) -> (String, bool) {
+) -> String {
     let mut guard = state.settings.agent.lock().expect("agent lock");
     let conn = guard.get_or_insert_with(|| agent_conn(handle));
     let connected =
         |c: &AgentConn| c.view().get("connection").and_then(Value::as_str) == Some("connected");
     let deadline = wait.map(|w| Instant::now() + w);
-    let mut aborted = false;
     loop {
         // Try the connection FIRST: a stale `connected` must be refreshed honestly.
         if !connected(conn) {
             conn.connect(root);
         }
         if connected(conn) {
-            break;
-        }
-        // A caller that no longer needs the answer must not burn the whole bound.
-        if abort.is_some_and(|stop| stop()) {
-            aborted = true;
             break;
         }
         match deadline {
@@ -1160,55 +1140,7 @@ pub(crate) fn daemon_connect(
         .and_then(Value::as_str)
         .unwrap_or("no_daemon")
         .to_string();
-    (connection, aborted)
-}
-
-/// The ONE answer of `daemon_action`: exactly `{action, ready, connection}` — the engine state as the connection sees it.
-/// No token, no pid, no path and, since K3-09 M6a, no `outcome`: there is no child of ours whose fate an outcome could
-/// describe. A `restart` that is answered here NEVER succeeds or fails on its own: `ready` is the connection's truth.
-pub(crate) fn engine_answer(action: &str, connection: &str) -> Value {
-    json!({ "action": action, "ready": connection == "connected", "connection": connection })
-}
-
-/// #390 GD027 — the closed engine command behind the Ajustes Motor row, kept closed and spawn-free (K3-09 M6a).
-/// `status` reports the current state once (one honest attempt). `restart` drops the old client — and with it a stale
-/// `connected` — and reconnects in the SAME attempt: the engine is a service of its own, so «reiniciar» can only ever
-/// mean «reconectar ahora», and the page says exactly that. Neither action starts, stops or signals any process.
-#[tauri::command]
-pub async fn daemon_action(
-    app: AppHandle,
-    webview: tauri::Webview,
-    state: State<'_, AppState>,
-    payload: Value,
-) -> Result<Value, BridgeError> {
-    let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
-    bridge::sender_ok(webview.label(), &url)?;
-    state
-        .chat_rate
-        .lock()
-        .expect("chat rate lock")
-        .check(now_ms())?;
-    let action = parse_daemon_action(&payload).ok_or_else(|| err("invalid_schema"))?;
-    let handle = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = handle.state::<AppState>();
-        let root = island_root_now().ok_or_else(|| err("no_island_root"))?;
-        if action == "restart" {
-            // K3-09 M6a: the old client (and its reader) go, so the fresh one starts from `no_daemon` instead of a stale
-            // `connected`; then ONE bounded attempt against whoever owns the island. Nothing is stopped, spawned or
-            // signalled: the engine is a service Koda does not own.
-            let old = state.settings.agent.lock().expect("agent lock").take();
-            drop(old);
-            // A quit during the wait ends it at once; nothing of ours is left to signal afterwards either way.
-            let (connection, _) = daemon_connect(&handle, &state, &root, Some(RESTART_WAIT), Some(&|| crate::quitting()));
-            return Ok(engine_answer(action, &connection));
-        }
-        // status: the fast path — one honest attempt, same shape as before
-        let (connection, _) = daemon_connect(&handle, &state, &root, None, None);
-        Ok(engine_answer(action, &connection))
-    })
-    .await
-    .map_err(|_| err("daemon_aborted"))?
+    connection
 }
 
 /// The closed payload: exactly `{"open": <bool>}`.
@@ -1715,8 +1647,6 @@ mod telegram_session_flag_tests {
 
 #[cfg(test)]
 mod settings_view_tests {
-    use super::engine_answer;
-    use super::parse_daemon_action;
     use super::parse_settings_view;
     use super::view_prefs;
     use serde_json::json;
@@ -1735,32 +1665,6 @@ mod settings_view_tests {
             json!({"width": 900}),
         ] {
             assert_eq!(parse_settings_view(&bad), None, "{bad}");
-        }
-    }
-
-    /// #390 GD027 + K3-09 M6a: the ONE answer of `daemon_action` carries exactly its three keys — the engine state as the
-    /// connection sees it, and nothing else. It cannot claim a restart: there is no child of ours left to restart.
-    #[test]
-    fn engine_answer_is_the_connection_and_nothing_else() {
-        let text = serde_json::to_string(&engine_answer("restart", "connected")).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
-        keys.sort();
-        assert_eq!(keys, ["action", "connection", "ready"], "no outcome, no token, no pid, no path: {text}");
-        assert_eq!(value["ready"], json!(true));
-        assert_eq!(value["connection"], json!("connected"));
-        // the engine is absent (exactly what a previously-spawn-failure fixture looks like now): never ready, never a verdict
-        let absent = engine_answer("restart", "no_daemon");
-        assert_eq!(absent["ready"], json!(false));
-        assert_eq!(absent["connection"], json!("no_daemon"));
-        assert!(absent.get("outcome").is_none(), "no spawn verdict may survive the spawn: {absent}");
-        for action in ["status", "restart"] {
-            let answer = engine_answer(action, "lost");
-            assert_eq!(answer["action"], json!(action));
-            assert_eq!(answer["ready"], json!(false));
-        }
-        for banned in ["token", "pid", "endpoint", "procStart", "/home/", "/proc/"] {
-            assert!(!text.contains(banned), "{banned} leaked: {text}");
         }
     }
 
@@ -1933,31 +1837,6 @@ mod settings_view_tests {
         assert_eq!(view_prefs(&hostile)["customBlobs"], json!(null));
     }
 
-    /// #390 GD027: `daemon_action` is closed — exactly {"action":"status"|"restart"}. K3-09 M6a keeps both words (the page
-    /// and the vendored hub still send `restart`) but the command no longer starts anything: it only reconnects.
-    #[test]
-    fn daemon_action_is_a_closed_two_action_payload() {
-        assert_eq!(
-            parse_daemon_action(&json!({"action": "status"})),
-            Some("status")
-        );
-        assert_eq!(
-            parse_daemon_action(&json!({"action": "restart"})),
-            Some("restart")
-        );
-        for bad in [
-            json!({}),
-            json!({"action": "nope"}),
-            json!({"action": "status", "extra": 1}),
-            json!({"action": 1}),
-            json!("restart"),
-            json!(null),
-            json!({"Action": "restart"}),
-        ] {
-            assert_eq!(parse_daemon_action(&bad), None, "{bad}");
-        }
-    }
-
     /// #336 T1b-a (L15): the projection carries the EFFECTIVE interaction
     /// values — the defaults (15 seconds / hover off) without any stored key,
     /// saved values when present, and the defaults again when a hostile file
@@ -2092,5 +1971,66 @@ mod settings_view_tests {
         assert!(apply(json!({"action":"toggle_declared_pill","id":"not_a_pill"})).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+/// K3-09 M6a-2 (native review lineage review-a2ceee41f20023a8): the daemon restart action is gone END TO END. Koda does
+/// not restart the engine — it is a service — so no file may name the retired command (`daemon_action`) or its
+/// «Reiniciar el motor» control, and no engine-state read may hold the shared agent lock through a long retry window.
+/// SOURCE guards: the compiler catches the Rust side, these catch the JavaScript side and a reintroduced long wait.
+#[cfg(test)]
+mod no_restart_action_tests {
+    /// CODE only: comments may document what was removed, statements may not name it.
+    fn code_of(relative: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|_| panic!("{relative} must be readable"))
+            .lines()
+            .filter(|line| { let text = line.trim_start(); !(text.starts_with("//") || text.starts_with('*') || text.starts_with("/*")) })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    /// Assembled at run time on purpose: written whole, these literals would make this module fail its own guard.
+    fn needle(parts: &[&str]) -> String { parts.concat() }
+
+    #[test]
+    fn nothing_names_the_daemon_restart_action_any_more() {
+        let needles = [
+            needle(&["daemon", "_action"]),
+            needle(&["daemon", "Restart"]),
+            needle(&["daemon", "Busy"]),
+            needle(&["Reiniciar", " el motor"]),
+        ];
+        for file in [
+            "src/main.rs",
+            "src/settingshost.rs",
+            "src/settingswindow.rs",
+            "src/trayhost.rs",
+            "frontend/settings.js",
+            "frontend/settings-app.js",
+            "frontend/settings-view.js",
+            "frontend/vendor/coucou/hub/accounts.js",
+            "frontend/vendor/coucou/hub/accounts.ts",
+        ] {
+            let text = code_of(file);
+            for needle in &needles {
+                assert!(!text.contains(needle.as_str()), "{file} still names {needle}: the restart action is retired (M6a-2)");
+            }
+        }
+    }
+
+    /// R1-002: the engine-state read that used to hold `AppState::settings.agent` for the whole 20 s restart window is
+    /// gone. The ONE bounded attempt left is the tray's own startup try; the bound is asserted as a CONSTANT (never a
+    /// wall clock), so a future 20 s wait cannot sneak back in as a "small" change.
+    #[test]
+    fn no_engine_state_read_holds_the_agent_lock_for_a_long_window() {
+        assert!(
+            crate::trayhost::CONNECT_WAIT <= std::time::Duration::from_secs(10),
+            "the only bounded engine-state attempt left must stay short, got {:?}",
+            crate::trayhost::CONNECT_WAIT
+        );
+        let source = code_of("src/settingshost.rs");
+        assert!(!source.contains(needle(&["RESTART", "_WAIT"]).as_str()), "no long restart window may come back");
+        assert!(!source.contains(needle(&["from_secs(", "20)"]).as_str()), "20 s was the restart window: nothing may wait that long under the lock");
     }
 }

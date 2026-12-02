@@ -2207,7 +2207,6 @@ fn main() {
             dictationhost::dictation_action,
             voicehost::voice_action,
             settingshost::settings_view,
-            settingshost::daemon_action,
             phonehost::phone_link_action,
             settingswindow::settings_window_action,
             specialistshost::specialists_action,

@@ -38,7 +38,6 @@ if (require.main === module) (async () => {
     if (payload.action === 'set' && cmd === 'secret_action') assert.equal(all(ui).find(e => e.attrs.id === `key-input-${payload.key}`).value, '', 'keychain field cleared BEFORE invoke');
     calls.push([cmd, payload]);
     if (cmd === 'secret_action') return { present: payload.action === 'set' };
-    if (cmd === 'daemon_action') return { outcome: 'restarted' };
     if (cmd === 'prefs_action') return {};
     return structuredClone(state);
   };
@@ -51,8 +50,14 @@ if (require.main === module) (async () => {
   // #503 S26: the login buttons now read «Conectar…» on the card; the closed words API / Auth are their accessible names' ends
   const ACCESSIBLE = { API: /^Conectar con clave de API: /, Auth: /^Conectar con autentificación: /, 'Cerrar sesión': /^Cerrar sesión: / };
   const click = (word, trusted = true) => { const b = all(ui).find(e => e.tagName === 'button' && (e.textContent === word || (ACCESSIBLE[word] && ACCESSIBLE[word].test(e.attrs['aria-label'] || '')))); assert(b, word); b.fire('click', trusted); };
-  calls.length = 0; click('Reiniciar', false); await ui.settled(); assert.deepEqual(calls, []);
-  click('Reiniciar'); await ui.settled(); assert.deepEqual(calls[0], ['daemon_action', { action: 'restart' }]);
+  // K3-09 M6a-2: the restart control is retired; the engine control is state + «Reintentar» (the closed `refresh`).
+  calls.length = 0;
+  assert(!all(ui).some(e => e.tagName === 'button' && /^Reiniciar/.test(e.textContent)), 'no restart control anywhere in the page');
+  state.connection = 'lost'; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
+  click('Reintentar', false); await ui.settled(); assert.deepEqual(calls, [], 'a synthetic click never reaches the host');
+  click('Reintentar'); await ui.settled();
+  assert.deepEqual(calls[0], ['agent_action', { action: 'refresh' }], 'the one action asks the connection to try again');
+  state.connection = 'connected'; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
   calls.length = 0; click('Configurar proveedor');
   const field = id => all(ui).find(e => e.attrs.id === id);
   const providerValues = () => all(field('account-provider')).filter(e => e.tagName === 'option').map(e => e.attrs.value ?? e.value);
@@ -128,11 +133,13 @@ if (require.main === module) (async () => {
   const forwarded=[];
   const context={window:{__TAURI__:{core:{invoke:async(c,a)=>{forwarded.push([c,a]);}}}},document:{getElementById:()=>new Element('div')},startHub:async()=>{},inactivePages:{},renderUnavailable(){},renderAccounts(){},renderPills(){},renderAppearance(){},setInvoke(){},dictationPage(){},flowSettingsPage(){},dictionaryPage(){},snippetsPage(){},stylesPage(){},insightsPage(){},voicePage(){}};
   vm.runInNewContext(entry.replace(/^import .*;\n/gm,'')+'\nglobalThis.closedInvoke=invoke;',context);
-  await context.closedInvoke('daemon_action',{payload:{action:'restart'}});assert.equal(forwarded.length,1);
-  for(const args of [{payload:{action:'status'}},{payload:{action:'restart',extra:true}},{payload:{action:'restart'},extra:true},{}]) await assert.rejects(context.closedInvoke('daemon_action',args),/No disponible/);
+  // K3-09 M6a-2: the command is GONE from the closed allow-list, so no shape of it is forwarded any more.
+  for(const args of [{payload:{action:'restart'}},{payload:{action:'status'}},{},null]) await assert.rejects(context.closedInvoke('daemon_action',args),/No disponible/);
+  assert.equal(forwarded.length,0,'the retired command never reaches the host');
+  await context.closedInvoke('agent_action',{payload:{action:'refresh'}});assert.equal(forwarded.length,1);
   await assert.rejects(context.closedInvoke('open_chat_url',{payload:{url:'https://example.com'}}),/No disponible/);
   await assert.rejects(context.closedInvoke('desktop_action',{}),/No disponible/);
-  for(const [cmd,file] of [['models_action','modelshost.rs'],['specialists_action','specialistshost.rs'],['secret_action','secretshost.rs'],['daemon_action','settingshost.rs']]) {
+  for(const [cmd,file] of [['models_action','modelshost.rs'],['specialists_action','specialistshost.rs'],['secret_action','secretshost.rs']]) {
     const src=fs.readFileSync(path.resolve(__dirname,'../src',file),'utf8'); const body=src.slice(src.indexOf(`async fn ${cmd}(`));assert(body.includes('bridge::sender_ok(webview.label(), &url)?'));assert(!body.split('#[tauri::command]')[0].includes('main_window_only'));
   }
   console.log('PASS settings-accounts: account/key clearing, exact payloads, trusted guards, asks/timers, lifecycle');

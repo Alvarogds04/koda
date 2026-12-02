@@ -1492,58 +1492,22 @@ test('T7.2 controls: theme thumbnails and service actions keep a 44px hit area; 
   assert.match(rule('.switch'), /height: 44px/);
 });
 
-// ---- Ajustes → Conexiones: the Motor row (K3-09 M6a: no restart of our own) -------------------
-test('#390 GD027 + K3-09 M6a: the Motor row keeps its closed labels and never claims a restart', () => {
-  const idle = S.daemonRestartView();
-  // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is «Motor local» with the
-  // «Último estado conocido» sub line. The button word stays the design's own; what changed in M6a is that the command
-  // behind it only RECONNECTS (Koda does not start, stop or relaunch the engine).
-  assert.equal(idle.title, 'Motor');
-  assert.equal(idle.rowTitle, 'Motor local');
-  assert.equal(idle.rowSub, 'Último estado conocido');
-  assert.equal(idle.action.label, 'Reiniciar');
-  assert.equal(idle.action.disabled, false);
-  assert.ok(idle.title.length > 0, 'the section names itself');
-  assert.ok(!('hint' in idle), 'the design gives the Motor row a sub line, not a hint paragraph');
-  const busy = S.daemonRestartView(true);
-  assert.equal(busy.action.label, 'Reiniciando…');
-  assert.equal(busy.action.disabled, true, 'one attempt at a time, from the button itself');
-  const ok = S.daemonRestartOutcome({ action: 'restart', ready: true });
-  assert.deepEqual([ok.tone, ok.icon], ['go', 'check']);
-  assert.equal(ok.say, 'Motor conectado.', 'connected is the only success there is');
-  const late = S.daemonRestartOutcome({ action: 'restart', ready: false });
-  assert.equal(late.tone, 'sun');
-  assert.match(late.say, /Reintentar/, 'an absent engine points at the one action that exists');
-  const failed = S.daemonRestartOutcome(null, { code: 'host_spawn_failed' });
-  assert.equal(failed.tone, 'red');
-  assert.ok(!failed.say.includes('host_spawn_failed'), 'no host text leaks into Ajustes');
-  // Neutral phrasing on purpose: #305's `portal_rejected` wording belongs to that worker,
-  // and neither tokens nor engine text may ever appear in this panel.
-  const all = JSON.stringify([idle, busy, ok, late, failed]);
-  assert.ok(!all.includes('portal'), 'the hotkey portal wording is not ours to write');
-  assert.ok(!all.includes('token') && !all.includes('sk-'));
-});
-
-test('#390 GD027 + K3-09 M6a: no restart verdict survives the spawn — the answer IS the engine state', () => {
-  // `daemon_action` answers `{action, ready, connection}`; there is no `outcome` any more and no child of ours whose fate
-  // it could describe, so no reply may ever read «reiniciado».
-  const connected = S.daemonRestartOutcome({ action: 'restart', ready: true, connection: 'connected' });
-  assert.deepEqual([connected.tone, connected.icon, connected.say], ['go', 'check', 'Motor conectado.']);
-  const absent = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon' });
-  assert.equal(absent.tone, 'sun');
-  assert.notEqual(absent.say, connected.say, 'an absent engine is never a success sentence');
-  // a legacy verdict field is ignored: even the old codes cannot resurrect «reiniciado» or a refusal of a foreign motor
-  for (const outcome of ['restarted', 'refused', 'timeout']) {
-    const view = S.daemonRestartOutcome({ action: 'restart', ready: false, outcome });
-    assert.equal(view.tone, 'sun', outcome);
-    assert.doesNotMatch(view.say, /reiniciad|ajeno/, outcome);
+// ---- Ajustes → Conexiones: the Motor row is state + «Reintentar» (K3-09 M6a-2) ----------------
+test('K3-09 M6a-2: the restart contract is gone from the view-model AND from every page that drew it', () => {
+  // The native review (lineage review-a2ceee41f20023a8) escalated the retained action: a «Reiniciar» that only reconnects
+  // and then says «Motor conectado.» is a lie. So there is no restart view-model, no restart word and no restart outcome:
+  // the Motor row shows the connection state and the ONE action that exists, «Reintentar».
+  assert.equal(S.daemonRestartView, undefined, 'no restart view-model survives');
+  assert.equal(S.daemonRestartOutcome, undefined, 'no restart outcome words survive');
+  assert.deepEqual(S.retryPayload(), { action: 'refresh' }, 'the one action is the closed connection refresh');
+  const needle = parts => parts.concat('');
+  const files = ['settings.js', 'settings-view.js', 'settings-app.js', 'vendor/coucou/hub/accounts.js', 'vendor/coucou/hub/accounts.ts'];
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(frontend, file), 'utf8').split('\n').filter(l => !l.trimStart().startsWith('//')).join('\n');
+    for (const forbidden of [needle(['daemon', '_action']), needle(['daemon', 'Restart']), needle(['Reiniciar', ' el motor'])]) {
+      assert(!text.includes(forbidden), `${file} still names ${forbidden}`);
+    }
   }
-  const legacy = S.daemonRestartOutcome({ action: 'restart', ready: true, outcome: 'refused' });
-  assert.equal(legacy.say, 'Motor conectado.', 'only the connection decides, never a stored verdict');
-  assert.equal(S.daemonRestartOutcome(null, { code: 'host_spawn_failed' }).tone, 'red');
-  const all = JSON.stringify([connected, absent]);
-  assert.ok(!all.includes('portal') && !all.includes('token') && !all.includes('sk-'), 'no foreign wording');
-  assert.ok(!/reiniciad/i.test(all), 'Koda never says it restarted something it does not own');
 });
 
 // ---- #336 F003/F004: island inactivity interaction -------------------------------------------------

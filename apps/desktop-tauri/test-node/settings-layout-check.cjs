@@ -399,7 +399,9 @@ test('S5 Chat replaces Conexiones: engine first, provider rows inside the matchi
   assert.equal(await r.page.locator('#chat-engine-slot-anthropic #provider-claude').count(), 1);
   assert.equal(await r.page.locator('#chat-engine-others #provider-pi').count(), 1);
   assert(await r.page.evaluate(() => !!(document.getElementById('chat-engine-others').compareDocumentPosition(document.getElementById('chat-extras')) & Node.DOCUMENT_POSITION_FOLLOWING)));
-  assert.equal(await r.page.locator('#engine-status button', { hasText: 'Reiniciar' }).count(), 1);
+  // K3-09 M6a-2: Koda does not restart the engine, so the banner carries the state and no control at all.
+  assert.equal(await r.page.locator('#engine-status button', { hasText: 'Reiniciar' }).count(), 0);
+  assert.equal(await r.page.evaluate(() => [...document.querySelectorAll('#engine-status button')].length), 0);
   assert.equal(await r.page.locator('#settings-filter').count(), 0);
   assert.doesNotMatch(await r.text('.hub-page'), /Configuración de proveedores|Conectores|Buscar proveedor/);
   // the first thing a person sees: the topmost visible element with an id inside the page

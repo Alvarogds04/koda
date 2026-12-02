@@ -109,37 +109,13 @@
 
   // ---- Ajustes → Conexiones: the Motor row (closed shape, OUR words only) --------------------
   // The engine never writes this panel (and #305's `portal_rejected` wording belongs to that worker — nothing here ever
-  // renders it). K3-09 M6a (human/coordinator decision): Koda no longer starts, stops or restarts the engine — it is a
-  // service of its own. The row keeps the honest last-known state and the ONE action that exists, «Reintentar». The
-  // `restart` command the vendored hub still sends now only DROPS the stale client and RECONNECTS, so its answer can say
-  // «conectado» or «no está» and never a restart that did not happen.
-  const DAEMON_RESTART = Object.freeze({
-    title: 'Motor',
-    rowTitle: 'Motor local',
-    rowSub: 'Último estado conocido',
-    label: 'Reiniciar',
-    busyLabel: 'Reiniciando…',
-    ok: 'Motor conectado.',
-    late: 'El motor no está; probá «Reintentar» cuando jesscore esté en marcha.',
-    failed: 'No se pudo hablar con el motor.',
-  });
-  // `busy` is the page's own in-flight flag: the button disables ITSELF while the attempt runs.
-  function daemonRestartView(busy) {
-    return {
-      title: DAEMON_RESTART.title,
-      rowTitle: DAEMON_RESTART.rowTitle,
-      rowSub: DAEMON_RESTART.rowSub,
-      action: { label: busy === true ? DAEMON_RESTART.busyLabel : DAEMON_RESTART.label, disabled: busy === true,
-        aria: 'Reiniciar el motor del agente' },
-    };
-  }
-  // K3-09 M6a: the answer is the ENGINE STATE (`{action, ready, connection}`) — there is no `outcome` any more, because
-  // there is no child of ours whose fate it could describe. `ready` is the connection truth, so success is only ever
-  // «está conectado».
-  function daemonRestartOutcome(result, error) {
-    if (!result || error) return { tone: 'red', icon: 'triangle', say: DAEMON_RESTART.failed };
-    if (result.ready === true) return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
-    return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
+  // renders it). K3-09 M6a-2 (native review lineage review-a2ceee41f20023a8): Koda does not start, stop or relaunch the
+  // engine — it is a service of its own — so there is NO restart control and NO restart verdict anywhere in this page or
+  // in the vendored hub. What the Motor row owns is its three words; the only action next to it is the one the
+  // connection already has, «Reintentar» (`retryPayload`, the closed `refresh`).
+  const MOTOR_ROW = Object.freeze({ title: 'Motor', rowTitle: 'Motor local', rowSub: 'Último estado conocido' });
+  function motorRowView() {
+    return { title: MOTOR_ROW.title, rowTitle: MOTOR_ROW.rowTitle, rowSub: MOTOR_ROW.rowSub };
   }
 
   // ---- providers / accounts --------------------------------------------------------------
@@ -855,6 +831,6 @@
   return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, accountRows, loginMethods, createValidity,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
-    daemonRestartView, daemonRestartOutcome, retryPayload,
+    motorRowView, retryPayload,
     THEME_MODES, THEME_LABELS, themeView };
 });

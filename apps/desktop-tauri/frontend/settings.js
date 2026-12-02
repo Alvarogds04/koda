@@ -695,7 +695,7 @@
   // still owes a person is the honest last-known state and the ONE action that exists, «Reintentar» (the closed
   // `refresh` of the connection, which connects at once; the keeper keeps its own schedule).
   function renderDaemonSection() {
-    const v = V.daemonRestartView(false);
+    const v = V.motorRowView();
     const sec = el('section', 'ssec'); sec.id = 'daemon-restart';
     sec.append(sectionTitle(v.title));
     // T7.2 design (ajustes-ventana-conexiones-*.png): one card row — «Motor local» over the
