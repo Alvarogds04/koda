@@ -204,9 +204,9 @@ fn a_present_with_the_journal_but_no_engine_proof_only_copies() {
 
 #[test]
 fn a_partial_keychain_with_a_journal_and_a_proved_answer_reaches_the_marker_machine_level() {
-    // MACHINE-level transition. The real convergence (a PARTIAL keychain, `proved` built from the JOURNALLED
-    // fingerprint, no re-restore) is proved end to end by
-    // `telegrammigration_host_tests::a_halfway_delete_converges_on_the_next_run_with_the_journalled_fingerprint`.
+    // MACHINE-level transition only: the recovery of a halfway delete (a PARTIAL keychain, a JOURNALLED fingerprint, no
+    // re-restore) is future work of the retirement slice — the copy-only host keeps no journal, so no host test proves
+    // it and this one must not be read as end-to-end.
     // First run: ownership was established (the restore was journalled), presence proved, one of the three deletions
     // refused, so no marker was written.
     let mut first = at_delete();

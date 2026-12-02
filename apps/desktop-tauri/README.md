@@ -2106,7 +2106,7 @@ there is no global state:
   read stops the run with `Surface(failed)` before anything is sent, and the unreadable file is never overwritten. It
   holds only the budget and a refusal: the ownership journal is not written in this slice.
 
-`run_once(&mut Ports, EngineState) -> Outcome` = plan, execute every `Action`, feed back exactly the one event per
+`run_once(&mut Ports, RunInput { engine, telegram }) -> Outcome` = plan, execute every `Action`, feed back the event per
 action, and keep the budget (`Migration::retries_left()`) across runs. `Outcome` is closed: `Nothing`, `CopyOnly`,
 `RetryLater { retries_left, code }`, `Surface(code)`, `Refused(code)` (a recorded refusal: the run did not start) and
 `AlreadyRan`. A `Once` guard makes a second run in one process a no-op before it touches a port. The run is COPY-ONLY
@@ -2116,12 +2116,37 @@ written, and the two retirement actions are answered as not done (`failed`) if t
 fingerprint helpers (`session_fingerprint`, `entry_digest`, `parse_stored_fingerprint` in `agentclient.rs`) are the
 contract for the later R28 slice and **are not used by the executor yet**.
 
-Wiring points for S2b-2b (not implemented): `daemonhost`/`agentconn` know whether a healthy engine owns the island and
+Wiring points for S2b-2b (U1 landed as the wire module below; the call itself is U2): `daemonhost`/`agentconn` know
+whether a healthy engine owns the island and
 whether it announced the secret lane (today: judged by a `bad_request` answer; `ready.features.secrets` when R23 lands),
 so the island start (or the settings page when it opens the chat/settings connection) calls `run_once` once with
 `EngineState`, the real `secrets::Keychain`, `FileState::new(island_root)`, a `Once` owned for the process' life, and an
 `Engine` adapter that writes the line on the existing connection and forwards the frames of the read plus every
 unsolicited `telegram_status` it receives — without ever feeding a broadcast as an answer.
+
+### S2b-2b-U1: the wire module
+
+`src/telegrammigration_wire.rs` is the pure seam between the settings view and the copy-only executor. Nothing calls it
+yet (U2 does, and U2 is what gates `settingshost`'s start-up restore and its `telegram_session` sink). It has no
+globals, no keychain and no socket:
+
+- `engine_state(&view) -> Option<EngineState>`: the view's own closed `connection`; ONLY `"connected"` is
+  `Reachable`. Anything else, an absent key or a non-string is `None` — the caller does not run and does not claim its
+  guard, instead of inventing an engine that is down. `NotNegotiated` is never read from a view: it is judged by the
+  engine's ANSWER (`bad_request`).
+- `telegram_state(&view) -> Option<TelegramState>`: the view's `telegram.state`, the four closed machine states. An
+  absent or off-contract state is `None` (R1-002: the machine is GIVEN the Telegram state, never a guessed
+  `disconnected`) and the caller waits for a view that carries one. The executor takes it as
+  `RunInput { engine, telegram }` — there is no default for either half.
+- `notice(&Outcome) -> Value`: exactly `{"state": "none"|"copied"|"retry"|"failed"|"refused", "code": <closed code or
+  null>}`. `CopyOnly` copies, `RetryLater` retries (its code, if any), `Refused` and a `Surface` code a retry cannot fix
+  (`session_conflict`, `session_lost`, `telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`,
+  `telegram_already_connected`) read as `refused`, everything else as `failed`. No free text, no value, no path.
+- `ConnEngine` implements `Engine` over an injected `send(line) -> bool`, an `mpsc::Receiver<Vec<Value>>` of bursts and a
+  timeout. `ask` drains everything already in the channel as a BROADCAST first, sends, and returns the first burst that
+  arrives within the timeout (whole, in order); a send failure or a timeout is `None` — a lost answer, never an empty
+  one. `broadcasts()` returns and clears the buffered + waiting frames. A disconnected channel is a lost answer, never a
+  panic.
 
 ### Not verified here
 

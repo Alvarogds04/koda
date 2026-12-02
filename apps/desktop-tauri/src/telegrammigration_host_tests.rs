@@ -176,8 +176,19 @@ fn run_with(
     once: &Once,
     state: EngineState,
 ) -> Outcome {
+    run_input(keychain, engine, journal, once, RunInput { engine: state, telegram: TelegramState::Disconnected })
+}
+
+/// Run with the inputs a real caller passes (the wire module builds them from the settings view).
+fn run_input(
+    keychain: &FakeKeychain,
+    engine: &mut FakeEngine,
+    journal: &mut dyn Journal,
+    once: &Once,
+    input: RunInput,
+) -> Outcome {
     let mut ports = Ports { keychain, engine, journal, once };
-    let outcome = run_once(&mut ports, state);
+    let outcome = run_once(&mut ports, input);
     assert!(keychain.mutations.borrow().is_empty(), "a run mutated the keychain: {:?}", keychain.mutations.borrow());
     outcome
 }
@@ -209,6 +220,31 @@ fn every_presence_only_copies_and_nothing_is_persisted() {
         assert!(journal.state.is_none(), "{frame}");
         assert_eq!(engine.asks.len(), 3, "presence, the restore, the fresh presence: {frame}");
     }
+}
+
+#[test]
+fn a_connected_telegram_takes_the_machines_own_branch_and_sends_nothing() {
+    // R1-002: the Telegram state is GIVEN, never assumed. A `connected` Telegram whose engine store is empty is the
+    // machine's own refusal (`telegram_already_connected`): the presence question is asked, and NO restore follows.
+    let keychain = FakeKeychain::complete();
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)])]);
+    let input = RunInput { engine: EngineState::Reachable, telegram: TelegramState::Connected };
+    assert_eq!(run_input(&keychain, &mut engine, &mut journal, &Once::new(), input), Outcome::Surface(Code::TelegramAlreadyConnected));
+    assert_eq!(engine.asks.len(), 1, "one presence question and no restore");
+    assert_eq!((keychain.entries(), journal.saves, journal.state.is_none()), (3, 0, true));
+}
+
+#[test]
+fn a_disconnected_telegram_takes_the_restore_path() {
+    // The same keychain and engine, a `disconnected` state: presence, the restore, then the fresh presence.
+    let keychain = FakeKeychain::complete();
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
+    let input = RunInput { engine: EngineState::Reachable, telegram: TelegramState::Disconnected };
+    assert_eq!(run_input(&keychain, &mut engine, &mut journal, &Once::new(), input), Outcome::CopyOnly);
+    assert_eq!(engine.asks.len(), 3, "presence, the restore, the fresh presence");
+    assert!(engine.asks[1].contains("telegram_session_restore"), "the restore line was written: {}", engine.asks[1]);
 }
 
 #[test]

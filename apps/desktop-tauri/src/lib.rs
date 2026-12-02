@@ -155,6 +155,9 @@ pub mod telegrammigration;
 /// journal), with the per-island state file `<island>/telegram-migration.json`. Fixtures only in this slice: nothing is
 /// wired into `main.rs`/`settingshost.rs` yet (S2b-2b).
 pub mod telegrammigration_host;
+/// K3-09 M3 (S2b-2b-U1): the WIRE module — the settings view mapped to the executor's inputs (no guessed engine or
+/// Telegram state), the closed notice the page shows, and the `Engine` adapter over a real connection. Pure; U2 calls it.
+pub mod telegrammigration_wire;
 pub mod provider_oauth;
 pub mod gmail_oauth;
 pub mod gmail_api;
