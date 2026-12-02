@@ -72,6 +72,8 @@ pub fn notice(outcome: &Outcome) -> Value {
     let (state, code) = match outcome {
         Outcome::Nothing | Outcome::AlreadyRan => ("none", None),
         Outcome::CopyOnly => ("copied", None),
+        // Nothing left is persisted by a `RetryLater`, but a `retry` notice promises the next start, so it is `refused`.
+        Outcome::RetryLater { retries_left, code } if *retries_left == 0 => ("refused", *code),
         Outcome::RetryLater { code, .. } => ("retry", *code),
         Outcome::Refused(code) => ("refused", Some(*code)),
         Outcome::Surface(code) if needs_a_person(*code) => ("refused", Some(*code)),

@@ -1991,7 +1991,7 @@ session while it stays authorised on Telegram — with no way to log it out. The
 
 | situation | actions | keychain |
 |---|---|---|
-| engine unreachable | `RetryLater` (≤ `RETRY_BUDGET`), then `Surface(unavailable)` | kept |
+| engine unreachable | `RetryLater` (≤ `RETRY_BUDGET`); the unit that spends the last of it surfaces `retry_budget_spent`, and a start that begins with 0 sends NOTHING | kept |
 | peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
 | the retry budget of the attempt is already 0 (unreachable, `unknown` presence, retryable refusal) | ONE `Surface` + `Done`: `unavailable` for the first two, the refusal's own code for the third | kept |
 | no keychain entry, engine holds a session (the host keeps no journal) | `AskSecretStatus` → `Surface(session_conflict)`: a session we cannot claim is never ours | empty, untouched |
@@ -2008,7 +2008,7 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | unsolicited `telegram_status{…}` (awaiting restore or awaiting presence, `connected` or not) | nothing at all: no phase moves, it never deletes and it never journals | kept / unchanged |
 | a status that is not `connected` read after the restore was sent | not an answer: the gate stays ARMED and the frame is `Event::TelegramState`; a following `connected`, `telegram_session` or closed-code `error` still answers | kept |
 | restore refused with `bad_request` | `Surface(unavailable)` | kept |
-| restore refused, retryable (`paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | `Surface(code)` + `RetryLater` (budget); on the last budget slot ONE `Surface(code)` and `Done` | kept |
+| restore refused, retryable (`paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | `Surface(code)` + `RetryLater` (budget); on the unit that spends the LAST of it, `Surface(retry_budget_spent)` + `RetryLater` (a persistence, not a promise) | kept |
 | restore refused, not retryable (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`, `telegram_already_connected`) | `Surface(code)` + `RecordRefused(code)` | kept |
 | restore refused with an `error` whose code is outside the closed set, or with `session_conflict`/`session_lost` | `Surface(unavailable)` + `RetryLater` (budget): retryable, NEVER recorded | kept |
 | engine connected with a session it did not persist (presence `absent`) | `Surface(telegram_already_connected)` | kept (the only durable copy) |
@@ -2044,7 +2044,8 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
    still counts. The machine caps anything above `RETRY_BUDGET` (3) and never raises what the context carries, so a
    host that forgets to decrement cannot loop for ever inside one attempt, but a host that always hands back 3 defeats
    the budget: the number it stores is the whole rule. A `RetryLater` is a retry by the NEXT start of the app: the
-   `Once` guard lives for the process' life (S2b-2b owns an explicit new guard for an in-process retry).
+   `Once` guard lives for the process' life (S2b-2b owns an explicit new guard), so the promise is only made while a
+   next start will ask: the LAST unit surfaces `retry_budget_spent`, and a zero-budget `RetryLater` never reads as `retry`.
 2. **Arm the answer gate with the send.** `RestoreAnswerGate`: `arm()` right after the `restore_line(...)` was written,
    then `offer(&burst)` with the frames of every read burst (a single frame is a burst of one). Only the index it
    answers may become `Event::RestoreAnswered(restore_outcome(Some(&burst[index])))`; every other `telegram_status` is
@@ -2142,7 +2143,8 @@ globals, no keychain and no socket:
   the Telegram state, never a guessed `disconnected`). The executor takes it as `RunInput { engine, telegram }` — there
   is no default for either half.
 - `notice(&Outcome) -> Value`: exactly `{"state": "none"|"copied"|"retry"|"failed"|"refused", "code": <closed code or
-  null>}`. `CopyOnly` copies, `RetryLater` retries (its code, if any), `Refused` and a `Surface` code a retry cannot fix
+  null>}`. `CopyOnly` copies, `RetryLater` retries (its code, if any) — unless its `retries_left` is 0, which reads as
+  `refused` (the persistence of a spent budget, not a promise); `Refused` and a `Surface` code a retry cannot fix
   (`session_conflict`, `session_lost`, `telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`,
   `telegram_already_connected`) read as `refused`, everything else as `failed`. No free text, no value, no path.
 - `ConnEngine` implements `Engine` over an injected `send(line) -> bool`, an `mpsc::Receiver<Vec<Value>>` of bursts and a
@@ -2179,9 +2181,10 @@ restore, the budget never goes below zero, and a start that finds **0 sends noth
 `telegramMigration` = `{"state":"refused","code":"retry_budget_spent"}`, the state file byte-identical, no recorded
 refusal, no keychain mutation. So the whole cost of a foreign generic refusal is at most `RETRY_BUDGET` budgeted starts
 × 2 asks, and after that the migration stays silent until a person clears the state file (DEUDA-0.3). The sentence the
-page shows for `retry_budget_spent` promises **no** retry, because the machine will not make one. We pay that bounded
-cost rather than accept an irreversible refusal produced by somebody else's frame: the opposite mistake cannot be undone
-by the app, and R29 (an echoed `reqId`) is the real fix. Pinned by
+page shows for `retry_budget_spent` promises **no** retry, because the machine will not make one, and «se va a
+reintentar la próxima vez» is said only by starts that still HAVE a next attempt (3 → 2 → 1). We pay that bounded cost
+rather than accept an irreversible refusal produced by somebody else's frame — the opposite mistake the app cannot undo —
+and R29 (an echoed `reqId`) is the real fix. Pinned by
 `telegrammigration::tests::a_spent_budget_sends_nothing_on_every_combination` and
 `telegrammigration_host::tests::a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_recorded`.
 
@@ -2203,7 +2206,8 @@ agent slot is held (exactly one request in flight), never from the reader or the
 - claims at most once per process (`Once`, kept in a `LazyLock`) and records the closed `notice` of that run in
   `telegramMigration` — `{state, code}`, `null` until then, never through `last_error`;
 - writes its state file next to the island (copy-only: no keychain entry is written or deleted); a `RetryLater` is
-  retried by the next start of the app, not inside this one (R3-002);
+  retried by the next start of the app, not inside this one (R3-002) — and only while the budget lasts: the last unit
+  shows `retry_budget_spent`, and a start that begins with 0 does not ask at all (V2);
 - takes `ConnEngine` over the one connection: `send` is a `UiCommand::Wire` write (`Ok` = accepted), frames come from
   `AgentConn::with_frame_tap` (called by the reader BEFORE the state fold, so it sees a `telegram_session` the sink also
   consumes), and the ask timeout is the explicit `MIGRATION_ASK_TIMEOUT` (3 s).

@@ -78,7 +78,9 @@ fn the_notice_is_closed_and_carries_only_a_state_and_a_closed_code() {
         (Outcome::AlreadyRan, json!({ "state": "none", "code": null })),
         (Outcome::CopyOnly, json!({ "state": "copied", "code": null })),
         (Outcome::RetryLater { retries_left: 2, code: Some(Code::RateLimited) }, json!({ "state": "retry", "code": "rate_limited" })),
-        (Outcome::RetryLater { retries_left: 0, code: None }, json!({ "state": "retry", "code": null })),
+        // nothing left is the host persisting the zero, never a promise: both read as `refused`, never as `retry`
+        (Outcome::RetryLater { retries_left: 0, code: None }, json!({ "state": "refused", "code": null })),
+        (Outcome::RetryLater { retries_left: 0, code: Some(Code::RetryBudgetSpent) }, json!({ "state": "refused", "code": "retry_budget_spent" })),
         (Outcome::Surface(Code::Failed), json!({ "state": "failed", "code": "failed" })),
         (Outcome::Surface(Code::Unavailable), json!({ "state": "failed", "code": "unavailable" })),
         (Outcome::Surface(Code::SessionConflict), json!({ "state": "refused", "code": "session_conflict" })),

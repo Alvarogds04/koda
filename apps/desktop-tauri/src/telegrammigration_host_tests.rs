@@ -337,7 +337,9 @@ fn an_unreachable_engine_spends_the_persisted_budget_and_a_spent_one_asks_nothin
     for left in [RETRY_BUDGET, RETRY_BUDGET - 1, 1] {
         let mut engine = FakeEngine::default();
         let outcome = run_with(&keychain, &mut engine, &mut journal, &Once::new(), EngineState::Unreachable);
-        assert_eq!(outcome, Outcome::RetryLater { retries_left: left - 1, code: None });
+        // the unit that spends the LAST of the budget surfaces the exhaustion (no retry is promised); the others retry
+        let code = if left == 1 { Some(Code::RetryBudgetSpent) } else { None };
+        assert_eq!(outcome, Outcome::RetryLater { retries_left: left - 1, code });
         assert_eq!(journal_state(&journal).retry_budget, left - 1);
         assert!(engine.asks.is_empty(), "an unreachable engine is never sent anything");
         assert_eq!(keychain.entries(), 3);
@@ -889,9 +891,11 @@ fn a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_rec
     }
     // the budget is SPENT one unit per start, strictly decreasing, and it stops at zero
     assert_eq!(budgets, vec![2, 1, 0, 0, 0], "RETRY_BUDGET is {} and the file must show it being spent", RETRY_BUDGET);
-    for (start, left) in [2u8, 1, 0].into_iter().enumerate() {
+    for (start, left) in [2u8, 1].into_iter().enumerate() {
         assert_eq!(outcomes[start], Outcome::RetryLater { retries_left: left, code: Some(Code::Unavailable) }, "start {}", start + 1);
     }
+    // the start that spends the LAST unit persists the zero AND says the exhaustion: no retry is promised for it
+    assert_eq!(outcomes[2], Outcome::RetryLater { retries_left: 0, code: Some(Code::RetryBudgetSpent) }, "start 3 spends the last unit");
     // once it is spent the run says so ONCE and asks nothing: no retry is promised, and nothing is resent for ever
     assert_eq!(outcomes[3], Outcome::Surface(Code::RetryBudgetSpent), "budget 0: nothing is asked, and the person is told");
     assert_eq!(outcomes[4], Outcome::Surface(Code::RetryBudgetSpent), "a later start is the same silent start");

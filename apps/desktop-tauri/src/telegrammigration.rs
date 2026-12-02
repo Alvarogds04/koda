@@ -694,8 +694,14 @@ impl Migration {
     /// Rule (i): one [`Action::RetryLater`] while the budget lasts; when it does not, one closed code and the run ENDS
     /// (`Done`). Callers keep the phase when the retry means «ask the same question again» (the retry is then repeated by
     /// the host inside the same attempt); a path that ends its attempt sets `Done` itself.
+    ///
+    /// The unit spent here may be the LAST one: then no next attempt exists, so the answer surfaces
+    /// [`Code::RetryBudgetSpent`], and the [`Action::RetryLater`] is only how the host persists the zero (`refused`).
     fn retry_or_give_up(&mut self) -> Vec<Action> {
         if self.spend_retry() {
+            if self.retries_left == 0 {
+                return vec![Action::Surface(Code::RetryBudgetSpent), Action::RetryLater];
+            }
             return vec![Action::RetryLater];
         }
         self.phase = Phase::Done;
@@ -720,8 +726,12 @@ impl Migration {
     fn refused_restore(&mut self, code: Code) -> Vec<Action> {
         let code = if code.engine_sent() { code } else { Code::Unavailable };
         if code.retryable() {
-            let mut actions = vec![Action::Surface(code)];
-            if self.spend_retry() {
+            // The last unit spent persists 0, so the next start sends NOTHING (V2): the transient code must not travel
+            // with a retry promise nobody keeps, and the exhaustion is said NOW.
+            let spent = self.spend_retry();
+            let surfaced = if spent && self.retries_left == 0 { Code::RetryBudgetSpent } else { code };
+            let mut actions = vec![Action::Surface(surfaced)];
+            if spent {
                 actions.push(Action::RetryLater);
             }
             actions
