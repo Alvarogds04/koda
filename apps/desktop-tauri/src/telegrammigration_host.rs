@@ -10,7 +10,8 @@
 //! - the **journal** ([`Journal`]): the per-island state file `<island>/telegram-migration.json` ([`FileState`]).
 //!
 //! The loop is the seam `apps/desktop-tauri/README.md` («The seam S2b (the host) must implement») describes: ask
-//! presence → restore with the gate armed → persist the ownership journal and wait for its ack → ask presence AGAIN.
+//! presence → restore with the gate armed → acknowledge IN MEMORY (this slice writes no ownership journal) → ask
+//! presence AGAIN.
 //! Every answer is fed back as exactly one [`Event`], and the machine decides what is next.
 //!
 //! ## Why copy-only (and why the keychain is read-only)
@@ -69,7 +70,7 @@
 //! atomic-rename semantics are only proven on Linux).
 
 use crate::agentclient::{parse_secret_status, restore_line, restore_outcome, secret_status_answer, RestoreAnswerGate, SecretId};
-use crate::secrets::{SecretStore, StoreError};
+use crate::secrets::StoreError;
 use crate::telegrammigration::{
     Action, Code, Context, DeleteReport, EngineState, Event, KeychainState, Migration, StatusAnswer, TelegramState, Triple,
     KEYCHAIN_ENTRIES, RETRY_BUDGET,
@@ -100,6 +101,10 @@ pub trait Keychain {
 
 impl Keychain for crate::secrets::Keychain {
     fn read(&self, key: &str) -> Result<Option<String>, StoreError> {
+        // The store is in scope HERE and nowhere else in this module: the port above is read-only, and with the name
+        // local to this function a `write`/`delete` added to the executor cannot resolve without an explicit, visible
+        // path (C1 — the retirement slice is what will need one, and it will need a decision with it).
+        use crate::secrets::SecretStore;
         SecretStore::read(self, key)
     }
 }
@@ -420,10 +425,18 @@ pub struct Ports<'a> {
     pub once: &'a Once,
 }
 
-/// Execute the migration once. `engine` is the host-judged state of the peer (README «The peer that has no secret
-/// lane»): an unreachable engine spends the budget, a peer without the lane surfaces `unavailable`, and neither sends
-/// anything.
-pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
+/// What the host knows BEFORE the run, and therefore what the machine is GIVEN: the engine's reachability (README «The
+/// peer that has no secret lane») and the Telegram state of this moment (R1-002). There is no default for either: a
+/// caller that cannot read one of them does not run at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunInput {
+    pub engine: EngineState,
+    pub telegram: TelegramState,
+}
+
+/// Execute the migration once. An unreachable engine spends the budget, a peer without the lane surfaces `unavailable`,
+/// and neither sends anything; a Telegram that is already `connected` takes the machine's own branch (no restore).
+pub fn run_once(ports: &mut Ports<'_>, input: RunInput) -> Outcome {
     if !ports.once.claim() {
         return Outcome::AlreadyRan;
     }
@@ -449,8 +462,8 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
     };
     let ctx = Context {
         keychain,
-        engine,
-        telegram: TelegramState::Disconnected,
+        engine: input.engine,
+        telegram: input.telegram,
         marker: state.migrated,
         // No ownership journal exists in this slice: the machine always starts ownerless.
         restore_acknowledged: false,

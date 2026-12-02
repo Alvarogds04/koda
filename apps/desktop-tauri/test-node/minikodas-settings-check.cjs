@@ -104,6 +104,107 @@ test('the logout sentence says the account WAS disconnected and only the keychai
   assert.ok(!/[0-9a-f]{32}|AQAA/.test(say), `never a secret: ${say}`);
 });
 
+// ---- U3: the one-time migration's note (the host's closed `telegramMigration`) ---------------------------
+test('the migration note: one sentence per closed state and code, and the copy is announced as KEPT', () => {
+  const S = M.MIGRATION_SENTENCES;
+  const nextStart = { tone: 'sun', say: S.retry };
+  const cases = [
+    [{ state: 'none', code: null }, null],
+    [{ state: 'copied', code: null }, { tone: 'go', say: S.copied }],
+    [{ state: 'retry', code: null }, nextStart],
+    [{ state: 'failed', code: 'failed' }, { tone: 'sun', say: S.failed }],
+    [{ state: 'failed', code: 'unavailable' }, { tone: 'sun', say: S.unavailable }],
+    [{ state: 'failed', code: 'bad_request' }, { tone: 'sun', say: S.bad_request }],
+    // the engine could not answer now: the NEXT start, never an immediate retry or a button
+    [{ state: 'failed', code: 'rate_limited' }, nextStart],
+    [{ state: 'failed', code: 'paused' }, nextStart],
+    [{ state: 'failed', code: 'telegram_flood_wait' }, nextStart],
+    [{ state: 'failed', code: 'telegram_unavailable' }, nextStart],
+    // C7: the machine records `telegram_failed` as a PERMANENT refusal, so the page must not promise a retry
+    [{ state: 'failed', code: 'telegram_failed' }, { tone: 'sun', say: S.telegram_failed }],
+    // and a retry state always says the NEXT start, whatever closed code it carries
+    [{ state: 'retry', code: 'failed' }, nextStart],
+    [{ state: 'retry', code: 'rate_limited' }, nextStart],
+    [{ state: 'refused', code: 'session_conflict' }, { tone: 'sun', say: S.session_conflict }],
+    [{ state: 'refused', code: 'session_lost' }, { tone: 'sun', say: S.session_lost }],
+    [{ state: 'refused', code: 'telegram_session_invalid' }, { tone: 'sun', say: S.telegram_session_invalid }],
+    [{ state: 'refused', code: 'telegram_credentials_invalid' }, { tone: 'sun', say: S.telegram_credentials_invalid }],
+    [{ state: 'refused', code: 'store_not_private' }, { tone: 'sun', say: S.store_not_private }],
+    [{ state: 'refused', code: 'telegram_already_connected' }, { tone: 'sun', say: S.telegram_already_connected }],
+    // V2: the retries are spent — said once, with no retry promised
+    [{ state: 'refused', code: 'retry_budget_spent' }, { tone: 'sun', say: S.retry_budget_spent }],
+  ];
+  for (const [input, want] of cases) assert.deepEqual(M.migrationNote(input), want, JSON.stringify(input));
+  // every closed wire code says something, and never the code itself
+  const codes = ['bad_request', 'store_not_private', 'unavailable', 'failed', 'rate_limited', 'paused', 'telegram_session_invalid',
+    'telegram_credentials_invalid', 'telegram_already_connected', 'telegram_flood_wait', 'telegram_unavailable', 'telegram_failed',
+    'session_conflict', 'session_lost', 'retry_budget_spent'];
+  for (const code of codes) {
+    const note = M.migrationNote({ state: 'refused', code });
+    assert.ok(note && typeof note.say === 'string' && note.say.length > 20, `${code} must say something`);
+    assert.ok(!note.say.includes(code), `${code}: the code is never shown (${note.say})`);
+  }
+  // the copy-only promise, in words a person can check
+  assert.match(S.copied, /no se borró nada/, 'the copy sentence says nothing was deleted');
+  assert.doesNotMatch(S.copied, /se borró la copia|se eliminó|borramos la copia/, 'and never that the copy was deleted');
+  assert.match(S.session_conflict, /no cambi[oó] nada/, 'a conflict changed nothing on this computer');
+  assert.match(S.session_lost, /[Vv]olv[eé] a iniciar sesi[oó]n/, 'a lost session points at the person, not at a button');
+  assert.doesNotMatch(S.session_lost, /Toc[aá]|bot[oó]n|Reintentar/, 'and offers no recovery action in this version');
+  assert.match(S.retry, /pr[oó]xima vez que abras Koda/);
+  assert.doesNotMatch(S.retry, /ahora mismo|enseguida|Toc[aá]|bot[oó]n/);
+  // C7: the codes the run records as PERMANENT refusals never borrow the retry promise (`telegram_failed` is one)
+  for (const code of ['telegram_session_invalid', 'telegram_credentials_invalid', 'store_not_private', 'failed', 'telegram_failed', 'telegram_already_connected', 'bad_request', 'retry_budget_spent']) {
+    const say = M.migrationNote({ state: 'refused', code }).say;
+    assert.notEqual(say, S.retry, `${code} is recorded as permanent: its sentence must not promise a retry`);
+    assert.doesNotMatch(say, /pr[oó]xima vez que abras Koda/, `${code}: ${say}`);
+  }
+  // the closed code list is separate from the sentence table, and the five state names are not codes
+  // 14 codes the machine's wire can carry + the island's own «the retries are spent»
+  assert.equal(M.MIGRATION_CODES.length, 15, 'every code a notice may carry has a sentence path');
+  // (`failed` is BOTH a state and a code — the code of a run that could not finish; the other three are only states)
+  for (const state of ['none', 'copied', 'retry', 'refused']) {
+    assert.equal(M.MIGRATION_CODES.includes(state), false, `${state} is a state, never a code`);
+  }
+  for (const code of M.MIGRATION_CODES) {
+    assert.ok(code in S || ['rate_limited', 'paused', 'telegram_flood_wait', 'telegram_unavailable'].includes(code), `${code} needs a sentence`);
+  }
+});
+
+test('the migration note shows NOTHING for anything off-contract', () => {
+  const bad = [null, undefined, 'copied', 42, true, [], {}, { state: 'copied' }, { code: null },
+    { state: 'copied', code: null, extra: 1 }, { state: 'made_up', code: null }, { state: '<b>x</b>', code: null },
+    { state: 'copied', code: 'failed' }, { state: 'failed', code: null },
+    { state: 'refused', code: null }, { state: 'refused', code: 'made_up' }, { state: 'failed', code: 7 },
+    { state: 'refused', code: '<b>x</b>' }, { state: null, code: null },
+    // the advisory: `copied`/`retry`/`none` are STATES, never codes — a notice that mixes them up shows nothing
+    { state: 'failed', code: 'copied' }, { state: 'refused', code: 'retry' }, { state: 'failed', code: 'none' }];
+  for (const input of bad) assert.equal(M.migrationNote(input), null, `${JSON.stringify(input)} must show nothing`);
+});
+
+test('the migration note never outranks a daemon note, a flood wait or a red daemon error', () => {
+  const migration = M.migrationNote({ state: 'copied', code: null });
+  const quiet = { notice: '', minutes: 0 };
+  const red = { tone: 'red', say: M.errorSentence('telegram_session_invalid', null) };
+  assert.deepEqual(M.bandNote(red, quiet, migration), red, 'a daemon error wins');
+  assert.deepEqual(M.bandNote(null, { notice: 'Telegram pidió esperar un rato.', minutes: 0 }, migration), { tone: 'sun', say: 'Telegram pidió esperar un rato.' }, 'the daemon notice wins');
+  assert.deepEqual(M.bandNote(null, { notice: '', minutes: 4 }, migration), { tone: 'sun', say: M.errorSentence('telegram_flood_wait', { retryAfterMinutes: 4 }) }, 'a flood wait wins');
+  assert.deepEqual(M.bandNote(null, quiet, migration), migration, 'with nothing above it, the migration note shows');
+  assert.equal(M.bandNote(null, quiet, null), null, 'no migration, no note');
+  // idempotence, and the red tone is never replaced by the informational one
+  assert.deepEqual(M.bandNote(red, quiet, migration), M.bandNote(red, quiet, migration));
+  assert.notEqual(M.bandNote(red, quiet, migration).tone, 'go');
+  assert.equal(M.bandNote({ tone: 'sun', say: 'nota de la página' }, { notice: 'aviso del motor', minutes: 0 }, migration).say, 'nota de la página');
+});
+
+test('the page folds the closed field and paints it through the one band, last', () => {
+  const src = read('minikodas-settings.js');
+  assert.match(src, /migration = api\.migrationNote\(next\.telegramMigration\)/, "apply folds the host's closed field");
+  const paint = src.slice(src.indexOf('function paintTelegram'), src.indexOf('function paintTranscription'));
+  assert.match(paint, /api\.bandNote\(note, t, migration\)/, 'the band is computed in ONE place');
+  assert.doesNotMatch(paint, /migration\.say/, 'the migration sentence is never painted beside the band');
+  assert.match(paint, /!band &&/, 'the «restaurando» line only fills an empty band');
+});
+
 // ---- the card's state ------------------------------------------------------------------------------------
 test('the step comes from the daemon state, never from the click', () => {
   const states = [

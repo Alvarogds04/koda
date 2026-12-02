@@ -230,19 +230,19 @@ pub fn parse_secret_status(frame: &Value, expected: &SecretId) -> Option<SecretS
 ///   `Unknown`. A lost or unreadable answer is never `Absent`: `Absent` is a claim about the engine's store.
 ///
 /// `proved` is ALWAYS `false` from here, and deliberately so: the frame layer can map PRESENCE, but the ownership proof
-/// is not in the frame's shape — it is the host's comparison of R28's `stored.fp` with the fingerprint it journalled
-/// when it acknowledged the restore ([`crate::telegrammigration_host::presence_proved`], called only on the FRESH
-/// answer). A host that feeds `Event::SecretStatus` without that step can never delete anything: the migration answers
-/// `Nothing` (copy-only), which is the safe default when the engine proves nothing.
+/// is not in the frame's shape — it is the host's comparison of R28's `stored.fp` against a fingerprint it journalled,
+/// and the copy-only executor keeps no journal at all, so it never claims one. A host that feeds
+/// `Event::SecretStatus` without that step can never delete anything: the migration answers `Nothing` (copy-only),
+/// which is the safe default when the engine proves nothing.
 pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate::telegrammigration::StatusAnswer {
     use crate::telegrammigration::StatusAnswer;
     let Some(frame) = reply else {
         return StatusAnswer::Unknown;
     };
     if let Some(status) = parse_secret_status(frame, expected) {
-        // The engine's OWN ownership proof (R28 `stored.fp`) travels with the answer but is NOT this function's: the host
-        // attaches it only for the presence question it just asked (`telegrammigration_host::presence_proved`). Here a
-        // `present` is the presence fact and nothing else, so it is never `proved`.
+        // The engine's OWN ownership proof (R28 `stored.fp`) travels with the answer but is NOT this function's: only the
+        // (unwritten) retirement slice compares it. Here a `present` is the presence fact and nothing else, so it is
+        // never `proved`.
         return if status.present { StatusAnswer::Present { proved: false } } else { StatusAnswer::Absent };
     }
     match secret_error_code(frame) {

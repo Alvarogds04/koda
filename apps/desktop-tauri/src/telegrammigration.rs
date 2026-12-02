@@ -263,6 +263,10 @@ pub enum Code {
     /// The journal says the engine acknowledged OUR restore and its store is EMPTY: the engine lost the session (its
     /// keystore was reset, or the person logged out there). Nothing is re-sent, nothing is deleted (rule l).
     SessionLost,
+    /// V2: the persisted retry budget is spent and no refusal was recorded, so a start sends NOTHING at all — not even
+    /// the presence ask (a foreign generic refusal costs retries, and it can never become a permanent record). The island's
+    /// own reading, never on the wire: it says «Koda stopped trying until a person clears the state» (DEUDA-0.3).
+    RetryBudgetSpent,
 }
 
 impl Code {
@@ -283,14 +287,16 @@ impl Code {
             Code::TelegramFailed => "telegram_failed",
             Code::SessionConflict => "session_conflict",
             Code::SessionLost => "session_lost",
+            Code::RetryBudgetSpent => "retry_budget_spent",
         }
     }
 
     /// Whether the ENGINE can send this code. `session_conflict` and `session_lost` are the island's own readings of a
-    /// fact the engine never reports as an error, so an `error` frame carrying one of them is not a documented refusal:
-    /// the machine reads it as `unavailable` (retryable, never journalled) instead of disabling the migration forever.
+    /// fact the engine never reports as an error, and `retry_budget_spent` is a conclusion of this host, never a frame —
+    /// so an `error` carrying one of them is not a documented refusal: the machine reads it as `unavailable` (retryable,
+    /// never journalled) instead of disabling the migration forever.
     pub fn engine_sent(self) -> bool {
-        !matches!(self, Code::SessionConflict | Code::SessionLost)
+        !matches!(self, Code::SessionConflict | Code::SessionLost | Code::RetryBudgetSpent)
     }
 
     /// The closed set and nothing else: an unknown code is `None` (never invented into `failed` here — the caller
@@ -538,6 +544,14 @@ impl Migration {
             self.phase = Phase::Done;
             return vec![Action::Nothing];
         }
+        // V2 (R4-001): the budget is spent and nothing was recorded as a refusal. NOTHING is sent from here on — the
+        // presence ask included — because asking again can only replay the same timed-out restore on every start for
+        // ever. This is not `Nothing`: the island says so with its OWN code, so the person is told Koda stopped trying
+        // and that nothing on this computer changed, and no retry is promised (the budget is the promise that was spent).
+        if self.retries_left == 0 {
+            self.phase = Phase::Done;
+            return vec![Action::Surface(Code::RetryBudgetSpent)];
+        }
         match ctx.engine {
             // Nothing may be sent and nothing may be proved: the triple stays exactly where it is.
             EngineState::Unreachable => self.retry_or_give_up(),
@@ -680,8 +694,14 @@ impl Migration {
     /// Rule (i): one [`Action::RetryLater`] while the budget lasts; when it does not, one closed code and the run ENDS
     /// (`Done`). Callers keep the phase when the retry means «ask the same question again» (the retry is then repeated by
     /// the host inside the same attempt); a path that ends its attempt sets `Done` itself.
+    ///
+    /// The unit spent here may be the LAST one: then no next attempt exists, so the answer surfaces
+    /// [`Code::RetryBudgetSpent`], and the [`Action::RetryLater`] is only how the host persists the zero (`refused`).
     fn retry_or_give_up(&mut self) -> Vec<Action> {
         if self.spend_retry() {
+            if self.retries_left == 0 {
+                return vec![Action::Surface(Code::RetryBudgetSpent), Action::RetryLater];
+            }
             return vec![Action::RetryLater];
         }
         self.phase = Phase::Done;
@@ -706,8 +726,12 @@ impl Migration {
     fn refused_restore(&mut self, code: Code) -> Vec<Action> {
         let code = if code.engine_sent() { code } else { Code::Unavailable };
         if code.retryable() {
-            let mut actions = vec![Action::Surface(code)];
-            if self.spend_retry() {
+            // The last unit spent persists 0, so the next start sends NOTHING (V2): the transient code must not travel
+            // with a retry promise nobody keeps, and the exhaustion is said NOW.
+            let spent = self.spend_retry();
+            let surfaced = if spent && self.retries_left == 0 { Code::RetryBudgetSpent } else { code };
+            let mut actions = vec![Action::Surface(surfaced)];
+            if spent {
                 actions.push(Action::RetryLater);
             }
             actions

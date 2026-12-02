@@ -79,6 +79,79 @@
     return Object.prototype.hasOwnProperty.call(SENTENCES, code) ? SENTENCES[code] : SENTENCES.failed;
   }
 
+  // ---- U3: the one-time migration's own closed field ------------------------------------------------------------
+  // `view.telegramMigration` is the HOST's closed notice of the one copy of the Telegram session into the engine:
+  // `{ state: none|copied|retry|failed|refused, code: <closed code>|null }`. It is NEVER the daemon's `last_error`, it never
+  // carries free text, and this page only ever chooses one of these sentences — or shows nothing.
+  const MIGRATION_STATES = Object.freeze(['none', 'copied', 'retry', 'failed', 'refused']);
+  const MIGRATION_KEYS = Object.freeze(['state', 'code']);
+  const MIGRATION_SENTENCES = Object.freeze({
+    // the copy landed: the session now lives in the engine, and the old copy on THIS computer was not touched
+    copied: 'La sesión de Telegram que usaba Koda ahora también está en el motor. La copia anterior en este equipo quedó como estaba: no se borró nada.',
+    // once per process: a retry is the NEXT start of Koda, never a button and never «ahora»
+    retry: 'La sesión de Telegram se va a pasar al motor la próxima vez que abras Koda.',
+    failed: 'No se pudo pasar la sesión de Telegram al motor. La copia de este equipo sigue como estaba.',
+    // the engine could not finish the Telegram step and, like every refusal of this run, it is not retried by itself
+    telegram_failed: 'El motor no pudo completar el paso de Telegram y no lo va a reintentar solo. La copia de este equipo sigue como estaba.',
+    unavailable: 'El motor no respondió cuando Koda quiso pasarle la sesión de Telegram. La copia de este equipo sigue como estaba: se va a reintentar la próxima vez que abras Koda.',
+    bad_request: 'El motor no entendió el pedido de pasarle la sesión de Telegram. La copia de este equipo sigue como estaba.',
+    session_conflict: 'El motor ya tiene una sesión de Telegram: puede ser la misma de antes o la de otra cuenta. Koda no la reemplazó y no cambió nada en este equipo.',
+    session_lost: 'El motor avisó que ya no tiene la sesión de Telegram y Koda no cambió nada en este equipo. Volvé a iniciar sesión en Telegram si hace falta.',
+    telegram_session_invalid: 'La sesión guardada de Telegram ya no sirve, así que no se pasó al motor. No se cambió nada en este equipo: volvé a conectar.',
+    telegram_credentials_invalid: 'Telegram no aceptó el api_id o el api_hash, así que la sesión no se pasó al motor. Revisalos y volvé a conectar.',
+    store_not_private: 'El almacén de secretos del motor no es privado, así que la sesión de Telegram no se pasó. No se cambió nada en este equipo.',
+    telegram_already_connected: 'El motor ya tiene una cuenta de Telegram conectada, así que Koda no le pasó la de este equipo. No se cambió nada.',
+    // V2: the retries are spent — Koda stopped trying, and it will not try again by itself.
+    retry_budget_spent: 'Koda intentó pasar la sesión de Telegram al motor varias veces y dejó de intentarlo: no lo va a reintentar solo. La copia de este equipo sigue como estaba.',
+  });
+  /** The machine's RETRYABLE refusal codes: the «next start» sentence, never an immediate retry (`Code::retryable`). Every
+   *  other refusal is recorded as permanent by the run, and `telegram_failed` is one of them. */
+  const MIGRATION_BUSY = Object.freeze(['rate_limited', 'paused', 'telegram_flood_wait', 'telegram_unavailable']);
+  /** The closed codes a notice may carry (`Code::as_str`). A `code` outside this list is off-contract — and `copied` and
+   *  `retry` are STATES, never codes, so `{failed, "copied"}` is not a code we know. */
+  const MIGRATION_CODES = Object.freeze(['bad_request', 'store_not_private', 'unavailable', 'failed', 'rate_limited', 'paused',
+    'telegram_session_invalid', 'telegram_credentials_invalid', 'telegram_already_connected', 'telegram_flood_wait',
+    'telegram_unavailable', 'telegram_failed', 'session_conflict', 'session_lost', 'retry_budget_spent']);
+
+  /**
+   * The ONE line of the Telegram card's live band, in priority order: the page's own note (an error, a login outcome)
+   * wins, then the daemon's own notice, then its flood wait, and only then the migration's informational note (U3).
+   * Pure, so the order is a test and not a comment.
+   */
+  function bandNote(note, telegram, migration) {
+    if (note && typeof note.say === 'string' && note.say) return { tone: typeof note.tone === 'string' ? note.tone : '', say: note.say };
+    if (telegram && telegram.notice) return { tone: 'sun', say: telegram.notice };
+    if (telegram && telegram.minutes) return { tone: 'sun', say: errorSentence('telegram_flood_wait', { retryAfterMinutes: telegram.minutes }) };
+    if (migration && typeof migration.say === 'string' && migration.say) return { tone: typeof migration.tone === 'string' ? migration.tone : '', say: migration.say };
+    return null;
+  }
+
+  /**
+   * The migration note for the closed `telegramMigration` field: `{tone, say}` or `null` (show nothing). Closed on
+   * purpose — an unknown state, an unknown code, a non-object or an extra key is `null`, so no raw code and no free text
+   * from the host can ever reach the band. `none` is the normal case and says nothing.
+   */
+  function migrationNote(migration) {
+    if (!migration || typeof migration !== 'object' || Array.isArray(migration)) return null;
+    if (Object.keys(migration).some(key => !MIGRATION_KEYS.includes(key))) return null;
+    // exactly the two keys the host sends: `code` is null when the run has none, never absent
+    if (!Object.prototype.hasOwnProperty.call(migration, 'state') || !Object.prototype.hasOwnProperty.call(migration, 'code')) return null;
+    if (!MIGRATION_STATES.includes(migration.state)) return null;
+    const code = migration.code === null || migration.code === undefined ? null : typeof migration.code === 'string' ? migration.code : undefined;
+    if (code === undefined) return null;
+    const state = migration.state;
+    if (state === 'none') return null;
+    if (state === 'copied') return code === null ? { tone: 'go', say: MIGRATION_SENTENCES.copied } : null;
+    // The retry is the NEXT start whatever closed code came with it: the state is the promise, the code only refines it.
+    if (state === 'retry') {
+      return code !== null && !MIGRATION_CODES.includes(code) ? null : { tone: 'sun', say: MIGRATION_SENTENCES.retry };
+    }
+    // `failed`/`refused` name their sentence by the CLOSED wire code, never by a state name.
+    if (code === null || !MIGRATION_CODES.includes(code)) return null;
+    if (MIGRATION_BUSY.includes(code)) return { tone: 'sun', say: MIGRATION_SENTENCES.retry };
+    return Object.prototype.hasOwnProperty.call(MIGRATION_SENTENCES, code) ? { tone: 'sun', say: MIGRATION_SENTENCES[code] } : null;
+  }
+
   // ---- the Telegram card's state ------------------------------------------------------------------------------
   /**
    * The folded `telegram` view + the host's two booleans → what the card draws. The step is derived from the daemon's
@@ -372,6 +445,7 @@
 
   return Object.freeze({
     API_ID_MAX, CODE_MAX, PASSWORD_MAX, MODEL_MAX, MODES, LANGUAGES, STATES, SENTENCES,
+    MIGRATION_STATES, MIGRATION_CODES, MIGRATION_SENTENCES, migrationNote, bandNote,
     errorSentence, telegramView, accountLine, connectedSentence,
     apiIdProblem, apiHashProblem, phoneProblem, codeProblem, passwordProblem, modelProblem,
     loginStartPayload, codePayload, passwordPayload,
@@ -398,6 +472,8 @@ function mount(api) {
   let credentials = false;
   let sessionStored = false;
   let telegram = api.telegramView(null, false);
+  // U3: the migration's own note ({ tone, say }) or null. Informational: it never hides a daemon error or a red note.
+  let migration = null;
   let transcription = api.transcriptionView(null, []);
   let note = null;        // { tone: 'go'|'sun'|'red', say } — a sentence of OURS
   let busy = false;
@@ -549,11 +625,13 @@ function mount(api) {
     connectedName.textContent = api.oneLine(api.accountLine(t.account)) || 'Tu cuenta de Telegram';
     disconnect.disabled = busy;
     // the outcome: our sentence for the closed code, or the daemon's own notice (bounded, and never free text of Telegram)
-    const say = note && note.say ? note.say : t.notice || (t.minutes ? api.errorSentence('telegram_flood_wait', { retryAfterMinutes: t.minutes }) : '');
-    live.textContent = say;
-    live.dataset.tone = note && note.tone ? note.tone : t.notice ? 'sun' : '';
+    // U3: the migration note is informational and comes LAST (see `bandNote`) — a daemon error, its own notice, a flood
+    // wait or a page note always win, and a red note is never replaced by it.
+    const band = api.bandNote(note, t, migration);
+    live.textContent = band ? band.say : '';
+    live.dataset.tone = band ? band.tone : '';
     // a stored triple with no session in the daemon is an honest wait, not a silent one
-    if (!note && t.state === 'disconnected' && t.credentials) live.textContent = 'Guardamos tu sesión de Telegram: Koda la está restaurando.';
+    if (!band && t.state === 'disconnected' && t.credentials) live.textContent = 'Guardamos tu sesión de Telegram: Koda la está restaurando.';
   }
   function paintTranscription() {
     const v = transcription;
@@ -649,6 +727,7 @@ function mount(api) {
     credentials = next.telegramCredentials === true;
     sessionStored = next.telegramSessionStored === true;
     telegram = api.telegramView(next.telegram, credentials, sessionStored);
+    migration = api.migrationNote(next.telegramMigration);
     // N6: the kept number belongs to a login IN FLIGHT. The folded step is null only once the account is connected, so this
     // drops it when a login succeeds, including one another window completed. A login that ends back at «disconnected»
     // keeps it until the next telegram_login_start overwrites it; that is harmless because «Pedir otro» is only enabled at

@@ -32,6 +32,11 @@ pub const ISLAND_DIRNAME: &str = ".abito";
 /// never sent back to the daemon inside any other frame.
 pub type SessionSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// K3-09 M3 (S2b-2b-U2): every burst of parsed frames this reader read, handed over BEFORE the state fold — so a frame
+/// the fold consumes (the `telegram_session` reply the sink takes) is still seen by the island's one-time migration. A
+/// no-op by default, so a connection nobody wired behaves exactly as before.
+pub type FrameTap = Arc<dyn Fn(&[Value]) + Send + Sync>;
+
 /// The reader's exit guard, shared shape for both connections: a reader may wipe the
 /// writer and report the loss only when its OWN flag is still false AND its connection
 /// epoch is still the current one. An old reader can then never touch a newer
@@ -76,6 +81,8 @@ pub struct AgentConn {
     /// K2-13 (S20): where a `telegram_session` reply goes (the keychain, through the host). A no-op by default, so a
     /// connection created without a keychain never holds a session either.
     session_sink: SessionSink,
+    /// K3-09 M3 (S2b-2b-U2): the migration's ear on the bursts this reader parses (a no-op unless the host wires one).
+    frame_tap: FrameTap,
 }
 
 /// `<island>/runtime/session.json` for the configured island root.
@@ -194,7 +201,14 @@ impl AgentConn {
             epoch: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(changed),
             session_sink: sink,
+            frame_tap: Arc::new(|_: &[Value]| {}),
         }
+    }
+
+    /// K3-09 M3 (S2b-2b-U2): a connection that also hands every burst to `tap` (see [`FrameTap`]).
+    pub fn with_frame_tap(mut self, tap: FrameTap) -> AgentConn {
+        self.frame_tap = tap;
+        self
     }
 
     pub fn startup_failed(&self, reason: crate::daemonhost::StartupFailure) {
@@ -278,11 +292,14 @@ impl AgentConn {
 
     fn spawn_reader(&self, mut reader: UnixStream, mut buf: FrameBuffer, pending: Vec<Value>, stop: Arc<AtomicBool>, epochs: Arc<AtomicU64>, epoch: u64) {
         let (state, changed, writer, sink) = (self.state.clone(), self.changed.clone(), self.writer.clone(), self.session_sink.clone());
+        let tap = self.frame_tap.clone();
         let _ = reader.set_read_timeout(Some(Duration::from_millis(500)));
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             // the handshake burst: frames that arrived in the same read as `ready`
             if !pending.is_empty() {
+                // K3-09 M3 (S2b-2b-U2): the migration sees the burst BEFORE the fold takes the session out of it.
+                tap(&pending);
                 let (emit, session) = {
                     let mut st = state.lock().expect("agent state lock");
                     let before = serde_json::to_value(&*st).unwrap_or(Value::Null);
@@ -316,6 +333,8 @@ impl AgentConn {
                         if frames.is_empty() {
                             continue;
                         }
+                        // K3-09 M3 (S2b-2b-U2): before the fold, same reason as the handshake burst.
+                        tap(&frames);
                         // emit the view only when at least one complete frame CHANGED the
                         // state — bursts coalesce into one emission, idle reads into none
                         let (emit, session) = {
