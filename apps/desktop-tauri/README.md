@@ -1919,17 +1919,27 @@ session while it stays authorised on Telegram — with no way to log it out. The
   CONFIRMS the write (`Action::RecordRestoreAcknowledged` → `Event::JournalWritten(ok)`) before `AskSecretStatus` is
   even emitted, so a crash between the restore and the delete converges on the next run through the journal and never
   through presence alone, and a journal that is not on disk can never open the deletion path.
-- `present:true` + journal ⇒ the keychain copy is a redundant copy ⇒ delete it (`DeleteKeychainEntries`, then the
-  marker). `present:true` without the journal ⇒ `Surface(session_conflict)`: no restore, no deletion, NO marker, so a
-  later run (and the person) can still decide. The island never invents UI for it: `session_conflict` is a closed code
-  with no sentence in this slice.
+- `present:true` + journal + **an engine proof of ownership** ⇒ the keychain copy is a redundant copy ⇒ delete it
+  (`DeleteKeychainEntries`, then the marker). `present:true` without the journal ⇒ `Surface(session_conflict)`: no
+  restore, no deletion, NO marker, so a later run (and the person) can still decide. The island never invents UI for
+  it: `session_conflict` is a closed code with no sentence in this slice.
+- **R1-001 — a fresh presence does NOT prove the session is ours.** A broadcast `connected` of another client, read in a
+  DIFFERENT burst than our real answer, can be taken as that answer (the gate's honest limit), so the journal itself
+  may describe a session we never put there; presence then proves «the engine holds A session», the other client's.
+- **`Context::ownership_proof` is the third fact**, and it is a fingerprint of the stored session the host compares
+  with the keychain triple's. **No engine protocol carries one yet** (asked of Jesscore), so the host leaves it `false`.
+- **Copy-only mode, the S2b-2 default.** With `ownership_proof:false`, `present:true` + a durable journal answers
+  `Nothing` (phase `done`): the keychain is KEPT, no marker is written, the engine's copy stays as the copy it is. The
+  migration only COPIES until the engine can prove ownership; a later run converges once it can.
 
 ### The invariants (each has a test and a mutation)
 
 1. **Delete only after proof AND ownership.** A deletion needs a fresh `present:true` for
-   `{telegram,session}` AND the ownership journal, and the journal of THIS run only counts once the host confirmed the
-   write (`Event::JournalWritten(true)`). Never on a failed restore, never on `unknown`, never on an ownerless presence,
-   never while the engine is unreachable, never on a journal the host could not confirm.
+   `{telegram,session}`, the ownership journal AND `Context::ownership_proof`, and the journal of THIS run only counts
+   once the host confirmed the write (`Event::JournalWritten(true)`). Never on a failed restore, never on `unknown`,
+   never on an ownerless presence, never while the engine is unreachable, never on a journal the host could not
+   confirm, and never without the engine's proof of ownership: a fresh presence proves a session exists, not that it is
+   ours (R1-001). Missing the proof the run is copy-only (`Nothing`, keychain kept, no marker).
 2. **A rotated session is never lost.** Telegram re-authorises on restore and the engine answers with a NEW session
    (already written to its own store). The rotated session replaces the keychain entry `telegram-session` BEFORE
    anything else: store first, journal second, presence question third. If that write fails, nothing is deleted and
@@ -1987,19 +1997,20 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
 | the retry budget of the attempt is already 0 (unreachable, `unknown` presence, retryable refusal) | ONE `Surface` + `Done`: `unavailable` for the first two, the refusal's own code for the third | kept |
 | no keychain entry, engine holds a session, no journal | `AskSecretStatus` → `Surface(session_conflict)` | untouched |
-| no keychain entry, engine holds OUR session (journal) | `AskSecretStatus` → delete (no-ops) → `WriteMarker` | empty |
+| no keychain entry, engine holds OUR session (journal + proof) | `AskSecretStatus` → delete (no-ops) → `WriteMarker` | empty |
 | no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
 | partial triple, presence `absent` | `AskSecretStatus` → `Nothing` | kept (partial) |
-| partial triple, presence `present` + journal | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
+| partial triple, presence `present` + journal + proof | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
 | partial triple, presence `present`, no journal | `AskSecretStatus` → `Surface(session_conflict)` | kept (partial) |
-| both copies exist (journal) | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
+| both copies exist (journal + proof) | `AskSecretStatus` → `DeleteKeychainEntries` → `WriteMarker` | retired |
+| **journalled restore + `present` + NO ownership proof (today's default)** | `AskSecretStatus` → `Nothing`, phase `done`: no deletion, NO marker | kept (copy-only; converges in a later run once the engine can prove ownership) |
 | engine holds a DIFFERENT session (no journal) | `AskSecretStatus` → `Surface(session_conflict)`, no marker | kept |
 | restore answered `Ok` | `RecordRestoreAcknowledged` → host confirms → `AskSecretStatus` → delete → marker | retired after the proof |
 | restore answered `Ok`, the host could not confirm the journal write (`JournalWritten(false)`) | `Surface(failed)`, nothing else: no presence, no deletion, no marker, flag stays FALSE | kept |
 | restore answered `Ok`, presence still `absent` (journal durable) | `Surface(session_lost)` | kept (the only durable copy) |
 | restore answered with a rotated session | `StoreRotatedSession` → `RecordRestoreAcknowledged` → host confirms → `AskSecretStatus` → delete | retired after the proof |
 | rotated session cannot be stored | `Surface(failed)`, nothing journalled | kept |
-| crash between the restore and the delete | the journal is there ⇒ the next run deletes and marks | retired on the next run |
+| crash between the restore and the delete | the journal is there ⇒ the next run deletes and marks (with the proof) | retired on the next run |
 | unsolicited `telegram_status{…}` (awaiting restore or awaiting presence, `connected` or not) | nothing at all: no phase moves, it never deletes and it never journals | kept / unchanged |
 | a status that is not `connected` read after the restore was sent | not an answer: the gate stays ARMED and the frame is `Event::TelegramState`; a following `connected`, `telegram_session` or closed-code `error` still answers | kept |
 | restore refused with `bad_request` | `Surface(unavailable)` | kept |
@@ -2009,7 +2020,7 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | engine connected with a session it did not persist (presence `absent`) | `Surface(telegram_already_connected)` | kept (the only durable copy) |
 | journal present but the store is empty | `Surface(session_lost)`: the engine lost our session, nothing is re-sent | kept |
 | status ask answers `rate_limited` / `unavailable` / `store_not_private` / `failed` / an unknown frame | `Unknown` → `RetryLater` (budget), never `Absent` | kept |
-| halfway delete (one entry refuses) | `Surface(failed)`, no marker | the next run reads `Partial`, asks presence, `present` + journal ⇒ deletes the leftovers and writes the marker |
+| halfway delete (one entry refuses) | `Surface(failed)`, no marker | the next run reads `Partial`, asks presence, `present` + journal + proof ⇒ deletes the leftovers and writes the marker |
 | crash between delete and marker | the next run re-deletes (no-op) and writes the marker | empty |
 
 ### The seam S2b (the host) must implement
@@ -2044,10 +2055,12 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
    cached presence: not the `present:false` read before the restore, not an answer from an earlier attempt, not one
    carried across a reconnect or an app start. The engine-side answer to that fresh ask is the second, independent
    gate on the only durable copy of our session. The late-broadcast ambiguity the answer gate cannot resolve (a
-   broadcast `connected` landing in a DIFFERENT read than the real answer, taken as the answer) is accepted ONLY on
-   that condition: even a wrongly taken `connected` buys nothing but a journal write and a fresh presence question,
-   and it can never delete anything by itself. The journal stays unclearable by the island (DEUDA-0.3): only a person
-   clears it, and the host must never do it on its own.
+   broadcast `connected` landing in a DIFFERENT read than the real answer, taken as the answer) is accepted ONLY
+   because of the third fact: **a gate-named frame is NOT a proof of ownership.** A wrongly taken `connected` buys a
+   journal write and a fresh presence question and nothing else — and with `ownership_proof:false` (today) even that
+   fresh presence deletes nothing. Fill `Context::ownership_proof` with `false` until the engine protocol carries the
+   proof; hard-coding `true` re-opens R1-001 exactly as the false sentence in this section used to. The journal stays
+   unclearable by the island (DEUDA-0.3): only a person clears it, and the host must never do it on its own.
 4. **On every action.** Execute it, feed back ONE event:
    - `AskSecretStatus` → send `SecretId::telegram_session().status_line()` (one request in flight per connection) and
      feed `Event::SecretStatus(secret_status_answer(&id, reply))`. A timeout is `None` → `Unknown`.

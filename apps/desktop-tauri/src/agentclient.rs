@@ -352,8 +352,11 @@ impl RestoreAnswerGate {
     /// ever reaching [`restore_outcome`], whose refusal is a `failed` the machine would record for ever.
     ///
     /// Honest limit: a broadcast `telegram_status{connected}` that arrives after the arm in a DIFFERENT read than the
-    /// real answer is still indistinguishable at the wire level, and this gate takes it. Within ONE burst it can do
-    /// better without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
+    /// real answer is still indistinguishable at the wire level, and this gate takes it. A frame this gate NAMES
+    /// therefore proves only «the engine answered something connected», NEVER that the session the engine stores is
+    /// OURS: it opens a journal write and a fresh presence question and nothing else (the migration never deletes
+    /// without `Context::ownership_proof`, which no engine protocol provides yet). Within ONE burst it can do better
+    /// without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
     /// `connected` status, which the engine also broadcasts.
     pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {
         if !self.in_flight {

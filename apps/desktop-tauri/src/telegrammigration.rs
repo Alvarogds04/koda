@@ -18,8 +18,9 @@
 //!     (Jesscore, 1-dic), so `present:true` proves «the engine holds a session» and not «the engine holds ours» — it
 //!     may be another Telegram account's. The other half is the ownership journal ([`Context::restore_acknowledged`]):
 //!     a restore of THIS triple was sent into an empty store and answered by the engine, and the host wrote that down
-//!     ([`Action::RecordRestoreAcknowledged`]). With the journal, a presence proof deletes; without it the island does
-//!     NOT delete and does NOT restore: it surfaces [`Code::SessionConflict`] and leaves everything for the person
+//!     ([`Action::RecordRestoreAcknowledged`]). With the journal AND the engine's own proof of ownership (rule m), a
+//!     presence proof deletes; with either fact missing the island does NOT delete: without the journal it does not
+//!     restore either, it surfaces [`Code::SessionConflict`] and leaves everything for the person
 //!     (deleting our copy there would leave our session authorised on Telegram with no way to log it out).
 //! (b) **A rotated session is not lost.** Telegram re-authorises the session on restore and the engine answers with a
 //!     NEW one (`telegram_session`), already written to its own SecretStore. Koda keeps its keychain copy: the rotated
@@ -35,8 +36,9 @@
 //! (d) **Ownership is journalled, presence is not ownership.** (d') The engine already holds a session and there is no
 //!     journal: no restore is sent over it and nothing is deleted — [`Code::SessionConflict`], the keychain untouched and
 //!     no marker, so the person can decide. (d'') The engine holds a session and the journal says a restore of ours was
-//!     acknowledged: ownership is established, so the deletions (and the marker) proceed — a crash between the restore
-//!     and the delete converges through the JOURNAL, never through presence alone.
+//!     acknowledged: ownership is established, so the deletions (and the marker) proceed — but only with the engine's
+//!     own ownership proof (rule m); a crash between the restore and the delete converges through the JOURNAL, never
+//!     through presence alone.
 //! (e) **Idempotent: every halfway state converges.** A «migrated» marker answers [`Action::Nothing`]. A crash between
 //!     the deletions and the marker converges on the next run (the keychain reads empty, the journal is there, the
 //!     engine answers `present:true`, the idempotent deletions are re-issued and the marker is written). A halfway
@@ -80,6 +82,14 @@
 //!     and stops. It is not a permanent refusal ([`Action::RecordRefused`] is for the codes the engine sends) and the
 //!     keychain keeps the only durable copy. Clearing the journal so the person may choose to restore again is a
 //!     person-initiated action that does not exist yet.
+//! (m) **Deletion also needs the ENGINE's proof of ownership; until it exists the migration only COPIES.** The journal
+//!     says a restore of ours was acknowledged, not that the session the engine holds NOW is the one we restored
+//!     (R1-001: a broadcast `connected` of another client can be taken as our answer, so a fresh `present:true` may be
+//!     THAT client's session). [`Context::ownership_proof`] carries the missing fact — a fingerprint of the stored
+//!     session the host compares with the keychain triple's — and no engine protocol has one yet (asked of Jesscore).
+//!     While it is `false`, `present:true` with a durable journal answers [`Action::Nothing`] and the run ends: no
+//!     deletion, no marker, keychain kept. That is the «copy-only» mode and the S2b-2 default, so a later run converges
+//!     once the engine can prove ownership.
 //!
 //! ## The peer that has no secret lane
 //!
@@ -397,6 +407,11 @@ pub struct Context {
     /// The OWNERSHIP JOURNAL: a restore of THIS triple was sent into an empty store, the engine answered it, and the
     /// host wrote that down BEFORE asking the final presence. Without it a `present:true` is not ours to delete.
     pub restore_acknowledged: bool,
+    /// Whether the ENGINE PROVED that the session it stores is OURS (rule m): for example a fingerprint of the stored
+    /// session the host compares with the keychain triple's. No such proof exists in the engine protocol yet (asked of
+    /// Jesscore), so the host leaves this `false` and the migration only COPIES — a `present:true` with a durable journal
+    /// answers [`Action::Nothing`] and the keychain keeps the only durable copy of our session.
+    pub ownership_proof: bool,
     /// How many [`Action::RetryLater`] this run may still answer (rule i). The host passes the REMAINING attempts it
     /// persisted, not the full budget: `plan` caps anything larger at [`RETRY_BUDGET`] and never raises it, and
     /// [`Migration::retries_left`] is the number the host persists after the run.
@@ -464,6 +479,8 @@ pub struct Migration {
     telegram: TelegramState,
     /// The ownership journal: `plan` reads it, a restore answered by the engine sets it (rule a).
     restore_acknowledged: bool,
+    /// The engine's ownership proof this run was planned with (rule m).
+    ownership_proof: bool,
     /// How many [`Action::RetryLater`] this run may still answer (rule i).
     retries_left: u8,
 }
@@ -475,6 +492,7 @@ impl Default for Migration {
             triple: None,
             telegram: TelegramState::Disconnected,
             restore_acknowledged: false,
+            ownership_proof: false,
             retries_left: RETRY_BUDGET,
         }
     }
@@ -514,6 +532,7 @@ impl Migration {
         self.triple = ctx.keychain.triple().cloned();
         self.telegram = ctx.telegram;
         self.restore_acknowledged = ctx.restore_acknowledged;
+        self.ownership_proof = ctx.ownership_proof;
         self.retries_left = ctx.retry_budget.min(RETRY_BUDGET);
         // (e) the one-time move already happened.
         if ctx.marker {
@@ -565,7 +584,14 @@ impl Migration {
                     // (d') a session we did not put there: no restore, no deletion, no marker. The person decides.
                     return vec![Action::Surface(Code::SessionConflict)];
                 }
-                // (d'') ownership established: the engine holds OUR session, so the keychain copy is redundant.
+                // (m) the journal says we restored into an empty store, but a fresh `present:true` proves «a session
+                // exists», never «it is ours» (R1-001: another client's `connected` can be taken as our answer).
+                // Copy-only until the engine PROVES the stored session is ours: nothing is deleted, no marker is
+                // written, and a later run converges once that proof exists.
+                if !self.ownership_proof {
+                    return vec![Action::Nothing];
+                }
+                // (d'') ownership established and proved: the keychain copy is redundant.
                 self.phase = Phase::AwaitingDelete;
                 vec![Action::DeleteKeychainEntries]
             }
