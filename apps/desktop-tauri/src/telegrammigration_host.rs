@@ -70,7 +70,7 @@
 //! atomic-rename semantics are only proven on Linux).
 
 use crate::agentclient::{parse_secret_status, restore_line, restore_outcome, secret_status_answer, RestoreAnswerGate, SecretId};
-use crate::secrets::{SecretStore, StoreError};
+use crate::secrets::StoreError;
 use crate::telegrammigration::{
     Action, Code, Context, DeleteReport, EngineState, Event, KeychainState, Migration, StatusAnswer, TelegramState, Triple,
     KEYCHAIN_ENTRIES, RETRY_BUDGET,
@@ -101,6 +101,10 @@ pub trait Keychain {
 
 impl Keychain for crate::secrets::Keychain {
     fn read(&self, key: &str) -> Result<Option<String>, StoreError> {
+        // The store is in scope HERE and nowhere else in this module: the port above is read-only, and with the name
+        // local to this function a `write`/`delete` added to the executor cannot resolve without an explicit, visible
+        // path (C1 — the retirement slice is what will need one, and it will need a decision with it).
+        use crate::secrets::SecretStore;
         SecretStore::read(self, key)
     }
 }

@@ -41,9 +41,10 @@ fn only_a_connected_view_is_a_reachable_engine() {
 fn every_closed_telegram_state_is_read_and_nothing_else_is_guessed() {
     for (view, expected) in [
         (json!({ "telegram": { "state": "disconnected" } }), Some(TelegramState::Disconnected)),
-        (json!({ "telegram": { "state": "awaiting_code" } }), Some(TelegramState::AwaitingCode)),
-        (json!({ "telegram": { "state": "awaiting_password" } }), Some(TelegramState::AwaitingPassword)),
         (json!({ "telegram": { "state": "connected" } }), Some(TelegramState::Connected)),
+        // C2 item 9: an interactive login owns the connection — `None`, so nothing runs and nothing is claimed.
+        (json!({ "telegram": { "state": "awaiting_code" } }), None),
+        (json!({ "telegram": { "state": "awaiting_password" } }), None),
         // R1-002: an absent or off-contract state is `None`, never a guessed `Disconnected`.
         (json!({}), None),
         (json!({ "telegram": {} }), None),
@@ -54,6 +55,18 @@ fn every_closed_telegram_state_is_read_and_nothing_else_is_guessed() {
     ] {
         assert_eq!(telegram_state(&view), expected, "{view}");
     }
+}
+
+/// C2 item 9: a login in flight owns the Telegram connection, so a run must not start (its restore would cancel it).
+#[test]
+fn a_login_in_flight_is_never_a_state_a_run_starts_from() {
+    for state in ["awaiting_code", "awaiting_password"] {
+        let view = json!({ "connection": "connected", "telegram": { "state": state } });
+        assert_eq!(telegram_state(&view), None, "{state}: a restore here would cancel the person's own login");
+    }
+    // and the two states nobody is driving still read as themselves
+    assert_eq!(telegram_state(&json!({ "telegram": { "state": "disconnected" } })), Some(TelegramState::Disconnected));
+    assert_eq!(telegram_state(&json!({ "telegram": { "state": "connected" } })), Some(TelegramState::Connected));
 }
 
 // ---- the notice -----------------------------------------------------------------------------------------------------
@@ -224,6 +237,59 @@ fn only_the_frames_the_request_can_be_answered_with_answer_it() {
             kind => assert_eq!(kind, expected, "{bursts:?}"),
         }
         assert_eq!(engine.broadcasts().len(), bursts.len() - 1, "everything before it is a broadcast: {bursts:?}");
+    }
+}
+
+/// C5: an unrelated `error` of THIS connection must not be taken as the restore's answer. Only the codes the restore can
+/// be refused with answer it; the generic ones any other request can produce (`failed`, `bad_request`, `unavailable`), the
+/// island's own readings and an unknown code are broadcasts, and the wait goes on for the real answer.
+#[test]
+fn only_a_code_this_request_can_be_refused_with_answers_the_restore() {
+    let accepted = ["telegram_session_invalid", "telegram_credentials_invalid", "telegram_already_connected",
+        "telegram_flood_wait", "telegram_unavailable", "telegram_failed", "rate_limited", "paused", "store_not_private"];
+    for code in accepted {
+        let (tx, rx) = mpsc::channel();
+        let reply = tx.clone();
+        let send = Box::new(move |_line: &str| reply.send(vec![json!({ "type": "error", "code": code })]).is_ok());
+        let mut engine = ConnEngine::new(send, rx, ms(50));
+        let answer = engine.ask(&restore()).expect("this error IS the restore's answer");
+        assert_eq!(answer[0]["type"], json!("error"), "{code}");
+        assert_eq!(answer[0]["code"], json!(code), "{code}");
+    }
+    for code in ["failed", "bad_request", "unavailable", "session_conflict", "session_lost", "telegram_made_up"] {
+        let (tx, rx) = mpsc::channel();
+        let reply = tx.clone();
+        let send = Box::new(move |_line: &str| {
+            // the unrelated error first, then the real answer: the error must have been a broadcast
+            reply.send(vec![json!({ "type": "error", "code": code })]).is_ok()
+                && reply.send(vec![json!({ "type": "telegram_status", "state": "connected" })]).is_ok()
+        });
+        let mut engine = ConnEngine::new(send, rx, ms(50));
+        let answer = engine.ask(&restore()).expect("the status after the unrelated error is the answer");
+        assert_eq!(answer[0]["type"], json!("telegram_status"), "{code} must not answer a restore");
+        assert_eq!(engine.broadcasts().len(), 1, "and it is kept as a broadcast: {code}");
+    }
+}
+
+/// C5 for the presence question: the ONLY error that answers it is the `bad_request` a peer without the secret lane
+/// sends. Any other code is another request's refusal.
+#[test]
+fn only_bad_request_answers_the_presence_question() {
+    let (tx, rx) = mpsc::channel();
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| reply.send(vec![json!({ "type": "error", "code": "bad_request" })]).is_ok());
+    let mut engine = ConnEngine::new(send, rx, ms(50));
+    assert_eq!(engine.ask(&presence()).expect("this is how a peer without the lane answers")[0]["code"], json!("bad_request"));
+    for code in ["unavailable", "rate_limited", "failed", "store_not_private"] {
+        let (tx, rx) = mpsc::channel();
+        let reply = tx.clone();
+        let send = Box::new(move |_line: &str| {
+            reply.send(vec![json!({ "type": "error", "code": code })]).is_ok() && reply.send(status()).is_ok()
+        });
+        let mut engine = ConnEngine::new(send, rx, ms(50));
+        let answer = engine.ask(&presence()).expect("the real status behind it is the answer");
+        assert_eq!(answer[0]["type"], json!("secret_status"), "{code} must not answer the presence ask");
+        assert_eq!(engine.broadcasts().len(), 1, "and it is kept as a broadcast: {code}");
     }
 }
 

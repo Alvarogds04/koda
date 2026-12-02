@@ -97,6 +97,10 @@ static TELEGRAM_MIGRATION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static TELEGRAM_MIGRATION_FRAMES: Mutex<Option<std::sync::mpsc::Sender<Vec<Value>>>> = Mutex::new(None);
 /// The closed notice the page shows (`telegramMigration`): `null` until the run happened.
 static TELEGRAM_MIGRATION: Mutex<Option<Value>> = Mutex::new(None);
+/// K3-09 V1 (item 8, R23): what the engine's LAST handshake said about `ready.features.secrets`: `0` nothing heard yet,
+/// `1` announced, `2` announced without it (or with a non-boolean). Written only from a `ready` frame of this connection,
+/// read only by the migration gate: an engine that does not announce a store is not asked to hold one.
+static TELEGRAM_ENGINE_STORE: AtomicU8 = AtomicU8::new(0);
 
 /// Clears [`TELEGRAM_MIGRATION_IN_FLIGHT`] on EVERY exit path of a run — the normal one, an early return after it started,
 /// and an unwind. A flag that outlived the run would silently discard the session of the next explicit login (R1-001).
@@ -142,6 +146,17 @@ fn session_stored_view(flag: SessionStored, credentials: bool) -> bool {
     }
 }
 
+/// The closed notice the page shows, or `null` before the run.
+fn current_migration_notice() -> Value {
+    TELEGRAM_MIGRATION.lock().expect("migration notice lock").clone().unwrap_or(Value::Null)
+}
+
+/// The ONLY key of the view the migration writes (item 5d): the closed notice. Never `last_error` — that belongs to the
+/// daemon — and nothing else. A helper so a test proves it on a BUILT view instead of on source text.
+fn publish_migration_notice(view: &mut Value, notice: Value) {
+    view["telegramMigration"] = notice;
+}
+
 /// The two booleans the page may know about the Telegram credentials — whether the triple exists, and whether the session
 /// this connection uses is really in the OS keychain. Never one of the values. Computed in ONE place so the command reply
 /// and the emitted `agent:state` can never drift apart (the event used to carry neither, and the page's flag flipped
@@ -153,7 +168,7 @@ fn telegram_flags(view: &mut Value) {
     view["telegramSessionStored"] = Value::Bool(stored);
     // K3-09 M3 (S2b-2b-U2): the closed notice of the ONE migration run — `{state, code}`, never a value — and `null`
     // until it ran. It never travels through `last_error`, which belongs to the daemon.
-    view["telegramMigration"] = TELEGRAM_MIGRATION.lock().expect("migration notice lock").clone().unwrap_or(Value::Null);
+    publish_migration_notice(view, current_migration_notice());
 }
 
 /// K2-13 N1: what the host does when the daemon says the stored session is dead (AUTH_KEY_UNREGISTERED and friends): the
@@ -209,6 +224,44 @@ fn store_legacy_session(
     (!run_in_flight).then(|| secrets::accept_session(store, guard, session))
 }
 
+/// Whether this binary has the executor at all (item 2, option A). The state file is an atomic rename PLUS a directory
+/// `sync_all`, which is unix-only, so the run is wired on unix only: on Windows nothing runs, nothing is claimed and the
+/// legacy keychain bridge behaves exactly as it does today (the page needs no change — `telegramMigration` stays `null`).
+fn migration_supported() -> bool {
+    cfg!(unix)
+}
+
+/// `ready.features.secrets`: `true` ONLY when the engine says so. An engine that omits the key, sends `false` or sends a
+/// non-boolean is an engine without a store to hand the session to (R23) — the same closed reading `enginenotices` makes
+/// of `features.notices`.
+fn ready_announces_store(frame: &Value) -> bool {
+    frame.get("type").and_then(Value::as_str) == Some("ready")
+        && frame.get("features").and_then(|f| f.get("secrets")).and_then(Value::as_bool) == Some(true)
+}
+
+/// Records what a burst of the reader's frames says about the store. Only a `ready` frame speaks for it, and the last one
+/// wins: a reconnect to an engine without the lane turns the gate back off.
+fn note_engine_store(frames: &[Value]) {
+    for frame in frames {
+        if frame.get("type").and_then(Value::as_str) != Some("ready") {
+            continue;
+        }
+        TELEGRAM_ENGINE_STORE.store(if ready_announces_store(frame) { 1 } else { 2 }, Ordering::SeqCst);
+    }
+}
+
+/// Whether THIS engine announced a secret store to hand the session to.
+fn migration_engine_ready() -> bool {
+    TELEGRAM_ENGINE_STORE.load(Ordering::SeqCst) == 1
+}
+
+/// Whether this call may run the migration at all: the OS has the executor, and the engine announced a store. Both are
+/// prerequisites of the RUN, never of the process: a later handshake can turn the second one on, and the first never
+/// changes.
+fn migration_may_run() -> bool {
+    migration_supported() && migration_engine_ready()
+}
+
 /// What the command path must know BEFORE it may run the migration: the engine reachability and the Telegram state the
 /// view carries. `None` ⇒ the run does not happen and nothing is claimed (the legacy bridge keeps working exactly as it
 /// does today), because the executor may never guess either half (R1-002).
@@ -216,9 +269,14 @@ fn migration_inputs(view: &Value) -> Option<RunInput> {
     Some(RunInput { engine: engine_state(view)?, telegram: telegram_state(view)? })
 }
 
-/// Claim the ONE run of this process. `None` means «do not run»: the view does not say what the engine and Telegram are
-/// (and nothing is claimed), or the run was already spent.
-fn claim_migration_with(view: &Value, claimed: &AtomicBool, owns_restore: &AtomicBool) -> Option<RunInput> {
+/// Claim the ONE run of this process. `None` means «do not run»: this OS has no executor or the engine announced no store
+/// ([`migration_may_run`]), the view does not say what the engine and Telegram are, or the run was already spent. In every
+/// one of them NOTHING is claimed and no notice is published, so the legacy bridge keeps working as it does today.
+fn claim_migration_with(view: &Value, may_run: bool, claimed: &AtomicBool, owns_restore: &AtomicBool) -> Option<RunInput> {
+    if !may_run {
+        // Item 2/8: no executor on this OS, or no `ready.features.secrets` from this engine. Checked BEFORE the claim.
+        return None;
+    }
     let input = migration_inputs(view)?;
     if claimed.swap(true, Ordering::SeqCst) {
         return None;
@@ -737,6 +795,9 @@ pub(crate) fn agent_conn(handle: &AppHandle) -> AgentConn {
     // K3-09 M3 (S2b-2b-U2): the migration's ear on this connection's bursts. Outside a run the frames go nowhere, so a
     // burst that arrives between two asks is never replayed as an answer.
     let frame_tap: koda_island::agentconn::FrameTap = Arc::new(|frames: &[Value]| {
+        // Item 8: the handshake is the only thing that can turn the migration on, and it is read BEFORE the fold (the tap
+        // runs first) so a burst carrying `ready` counts even when the fold changes nothing else.
+        note_engine_store(frames);
         let sender = TELEGRAM_MIGRATION_FRAMES.lock().expect("migration frames lock").clone();
         if let Some(sender) = sender {
             let _ = sender.send(frames.to_vec());
@@ -784,7 +845,8 @@ fn telegram_restore_if_needed(conn: &AgentConn, telegram: &Value) -> bool {
 /// the island (`telegram-migration.json`); the run is COPY-ONLY, so no keychain entry is written or deleted.
 fn run_telegram_migration(conn: &AgentConn, view: &Value) {
     let Some(root) = island_root_now() else { return }; // no island, no state file: the legacy path stays
-    let Some(input) = claim_migration_with(view, &TELEGRAM_MIGRATION_CLAIMED, &TELEGRAM_MIGRATION_OWNS_RESTORE) else {
+    let Some(input) = claim_migration_with(view, migration_may_run(), &TELEGRAM_MIGRATION_CLAIMED, &TELEGRAM_MIGRATION_OWNS_RESTORE)
+    else {
         return;
     };
     // The sink stands aside only while this guard lives (every exit path clears it): a session arriving after the run is
@@ -1280,12 +1342,17 @@ mod telegram_migration_tests {
     //! run itself (one `AgentConn`, the reader's tap and the island's state file) is integration work: see README
     //! «S2b-2b-U2: wiring».
     use super::telegram_revoked_session_tests::TinyStore;
-    use super::{claim_migration_with, legacy_restore_allowed, outcome_owns_the_session, store_legacy_session, RunInFlight};
+    use super::{
+        claim_migration_with, legacy_restore_allowed, migration_engine_ready, migration_may_run, migration_owns_restore,
+        migration_run_in_flight, migration_supported, note_engine_store, outcome_owns_the_session, publish_migration_notice,
+        ready_announces_store, store_legacy_session, RunInFlight, TELEGRAM_ENGINE_STORE, TELEGRAM_MIGRATION_IN_FLIGHT,
+        TELEGRAM_MIGRATION_OWNS_RESTORE,
+    };
     use koda_island::secrets::{LoginGuard, SessionReply, TELEGRAM_SESSION};
     use koda_island::telegrammigration::Code;
     use koda_island::telegrammigration_host::{Outcome, RunInput};
     use koda_island::telegrammigration::{EngineState, TelegramState};
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const STORED: &str = "AQAAAAAsession0123456789+/base64==";
@@ -1344,7 +1411,7 @@ mod telegram_migration_tests {
         // a `None` gate never gets this far: the claim answers `None` and no guard exists to set it
         let claimed = AtomicBool::new(false);
         let owns = AtomicBool::new(false);
-        assert!(claim_migration_with(&json!({}), &claimed, &owns).is_none());
+        assert!(claim_migration_with(&json!({}), true, &claimed, &owns).is_none());
         assert!(!flag.load(Ordering::SeqCst), "nothing was set on a view that says nothing");
     }
 
@@ -1376,19 +1443,19 @@ mod telegram_migration_tests {
             json!({"connection": "connected", "telegram": {"state": "connecting"}}),
         ];
         for view in &guesses {
-            assert!(claim_migration_with(view, &claimed, &active).is_none(), "{view}");
+            assert!(claim_migration_with(view, true, &claimed, &active).is_none(), "{view}");
             assert!(!claimed.load(Ordering::SeqCst), "the ONE run is not spent on a guess: {view}");
             assert!(!active.load(Ordering::SeqCst), "and the legacy bridge keeps working: {view}");
         }
         // the whole closed answer; then the ONE run is spent and the bridge stands aside while it runs
         let view = json!({"connection": "connected", "telegram": {"state": "disconnected"}});
         assert_eq!(
-            claim_migration_with(&view, &claimed, &active),
+            claim_migration_with(&view, true, &claimed, &active),
             Some(RunInput { engine: EngineState::Reachable, telegram: TelegramState::Disconnected }),
             "both gates present: the run is given exactly them"
         );
         assert!(claimed.load(Ordering::SeqCst) && active.load(Ordering::SeqCst));
-        assert!(claim_migration_with(&view, &claimed, &active).is_none(), "and only once per process");
+        assert!(claim_migration_with(&view, true, &claimed, &active).is_none(), "and only once per process");
     }
 
     /// The bridge stands aside only when the executor really took the session: an engine without the secret lane, a
@@ -1432,12 +1499,126 @@ mod telegram_migration_tests {
         assert!(source.contains(&needle(&["with_frame_tap(frame_", "tap)"])), "the tap is installed on the one connection");
         // the person-visible field is the closed notice, never a daemon error
         assert!(source.contains("view[\"telegramMigration\"] = "), "the notice has its own closed field");
-        assert!(!source.contains("view[\"last_error\"]"), "and never travels through the daemon's own error field");
+        // a WRITE needle, assembled here so this test's own reads of that key cannot satisfy it
+        assert!(
+            !source.contains(&needle(&["view[\"last", "_error\"] = "])),
+            "and never travels through the daemon's own error field"
+        );
         // the tap runs BEFORE the fold, so it still sees the frame the fold takes the session out of
         let agentconn = include_str!("agentconn.rs");
         let tap = agentconn.find("tap(&frames);").expect("the reader taps each read burst");
         let fold = agentconn.find("for f in &frames {").expect("the reader folds the burst");
         assert!(tap < fold, "a tap after the fold would lose the `telegram_session` the sink consumes");
+        // V1 items 2 + 8: the OS and the engine's own announcement gate the run, and they are read BEFORE the claim
+        assert!(source.contains(&needle(&["cfg!", "(unix)"])), "the executor is wired on unix only");
+        assert!(
+            source.contains(&needle(&["migration_may_run()", ", &TELEGRAM_MIGRATION_CLAIMED"])),
+            "the run reads both prerequisites before claiming"
+        );
+        let claim = source.find(&needle(&["fn claim_migration_with"])).expect("the claim");
+        let gate = source[claim..].find(&needle(&["if !may_run"])).expect("the prerequisite gate");
+        let swap = source[claim..].find(&needle(&["claimed.", "swap(true"])).expect("the swap that spends the ONE run");
+        assert!(gate < swap, "a prerequisite checked after the claim would spend the ONE run on an engine that cannot take it");
+        assert!(source.contains(&needle(&["note_engine_store(frames", ");"])), "the handshake is what turns the gate on");
+        // V1 item 5d: the notice has its own publisher, and never the daemon's field
+        assert!(source.contains(&needle(&["publish_migration_notice(view, current_migration_notice", "())"])), "one publisher");
+        // V1 item 4: the wire gate answers `None` for a login in flight
+        let wire = include_str!("telegrammigration_wire.rs");
+        assert!(
+            wire.contains(&needle(&["\"awaiting_code\" | \"awaiting_password\" =", "> None"])),
+            "a login in flight is not a state a run starts from"
+        );
+    }
+
+    /// Item 5c: the two flags answer two DIFFERENT questions — the single-flag version of this was R1-001. Setting one
+    /// must never make the other read true.
+    #[test]
+    fn the_restore_flag_and_the_in_flight_flag_are_two_separate_statics() {
+        // Only this test touches these two statics: every other test drives LOCAL atomics, so nothing here races.
+        TELEGRAM_MIGRATION_OWNS_RESTORE.store(true, Ordering::SeqCst);
+        assert!(migration_owns_restore());
+        assert!(!migration_run_in_flight(), "owning the restore is not «a run is in flight»");
+        TELEGRAM_MIGRATION_OWNS_RESTORE.store(false, Ordering::SeqCst);
+        TELEGRAM_MIGRATION_IN_FLIGHT.store(true, Ordering::SeqCst);
+        assert!(migration_run_in_flight());
+        assert!(!migration_owns_restore(), "and a run in flight does not own the restore by itself");
+        TELEGRAM_MIGRATION_IN_FLIGHT.store(false, Ordering::SeqCst);
+        assert!(!migration_run_in_flight() && !migration_owns_restore());
+    }
+
+    /// Item 5d: the notice goes to ONE key of the view, and the daemon's `last_error` is left exactly as it was.
+    #[test]
+    fn the_notice_is_published_through_its_own_key_only() {
+        let mut view = json!({"connection": "connected", "last_error": {"code": "telegram_flood_wait", "n": 4}});
+        let before = view["last_error"].clone();
+        publish_migration_notice(&mut view, json!({"state": "copied", "code": null}));
+        assert_eq!(view["telegramMigration"], json!({"state": "copied", "code": null}));
+        assert_eq!(view["last_error"], before, "the daemon's error field is not the migration's");
+        // the empty case is an explicit null, never an absent key
+        publish_migration_notice(&mut view, Value::Null);
+        assert_eq!(view.get("telegramMigration"), Some(&Value::Null));
+        assert_eq!(view["last_error"], before);
+    }
+
+    /// Item 8 (R23): only a `ready` that says `features.secrets === true` opens the gate. An absent key, `false`, a
+    /// non-boolean and any other frame are «this engine has no store».
+    #[test]
+    fn only_a_ready_frame_that_announces_the_store_turns_the_gate_on() {
+        assert!(ready_announces_store(&json!({"type": "ready", "features": {"secrets": true, "notices": true}})));
+        for no in [
+            json!({"type": "ready", "features": {"notices": true}}),
+            json!({"type": "ready", "features": {"secrets": false}}),
+            json!({"type": "ready", "features": {"secrets": "true"}}),
+            json!({"type": "ready", "features": {"secrets": 1}}),
+            json!({"type": "ready"}),
+            json!({"type": "ready", "features": []}),
+            json!({"type": "agent_state", "features": {"secrets": true}}),
+            json!({"features": {"secrets": true}}),
+            json!({}),
+        ] {
+            assert!(!ready_announces_store(&no), "not a `ready` with a boolean `secrets`: {no}");
+        }
+    }
+
+    /// Item 8: the announcement belongs to the connection that made it. The last `ready` wins, and a reconnect to an
+    /// engine without the lane turns the gate back off; nothing else can turn it on.
+    #[test]
+    fn the_engine_gate_follows_the_last_handshake() {
+        assert!(migration_supported(), "this suite runs where the executor is wired");
+        TELEGRAM_ENGINE_STORE.store(0, Ordering::SeqCst);
+        assert!(!migration_engine_ready(), "nothing heard yet: no store, no run");
+        note_engine_store(&[json!({"type": "ready", "features": {"secrets": true}})]);
+        assert!(migration_engine_ready());
+        assert!(migration_may_run(), "with the OS and an announced store, nothing else stands in the way");
+        note_engine_store(&[json!({"type": "ready", "features": {"secrets": false}})]);
+        assert!(!migration_engine_ready(), "the new handshake does not announce it: no run");
+        assert!(!migration_may_run(), "and the run is off again, without waiting for a restart");
+        note_engine_store(&[json!({"type": "telegram_status", "state": "connected"})]);
+        assert!(!migration_engine_ready(), "only a `ready` frame speaks for it");
+        TELEGRAM_ENGINE_STORE.store(0, Ordering::SeqCst);
+    }
+
+    /// Items 2 + 8 + 4: with no executor on this OS, no announced store, or a login in flight, the ONE run is neither
+    /// started nor claimed — and the very same view claims it once the prerequisite holds.
+    #[test]
+    fn no_store_no_executor_or_a_login_in_flight_claims_nothing() {
+        let view = json!({"connection": "connected", "telegram": {"state": "disconnected"}});
+        let claimed = AtomicBool::new(false);
+        let owns = AtomicBool::new(false);
+        assert!(
+            claim_migration_with(&view, false, &claimed, &owns).is_none(),
+            "no store announced / no executor on this OS: nothing runs"
+        );
+        assert!(!claimed.load(Ordering::SeqCst), "and the ONE run is not spent");
+        assert!(!owns.load(Ordering::SeqCst), "the legacy bridge keeps working exactly as today");
+        // item 4: a login in flight is a `None` from the wire gate, and it is checked BEFORE the claim
+        for state in ["awaiting_code", "awaiting_password"] {
+            let login = json!({"connection": "connected", "telegram": {"state": state}});
+            assert!(claim_migration_with(&login, true, &claimed, &owns).is_none(), "{state}");
+            assert!(!claimed.load(Ordering::SeqCst), "{state}: nothing claimed, so a later view still can");
+        }
+        // the store gate is the only difference: the same view runs once the prerequisite holds
+        assert!(claim_migration_with(&view, true, &claimed, &owns).is_some(), "the prerequisites are the whole difference");
     }
 }
 

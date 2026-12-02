@@ -120,7 +120,11 @@ test('the migration note: one sentence per closed state and code, and the copy i
     [{ state: 'failed', code: 'paused' }, nextStart],
     [{ state: 'failed', code: 'telegram_flood_wait' }, nextStart],
     [{ state: 'failed', code: 'telegram_unavailable' }, nextStart],
-    [{ state: 'failed', code: 'telegram_failed' }, nextStart],
+    // C7: the machine records `telegram_failed` as a PERMANENT refusal, so the page must not promise a retry
+    [{ state: 'failed', code: 'telegram_failed' }, { tone: 'sun', say: S.telegram_failed }],
+    // and a retry state always says the NEXT start, whatever closed code it carries
+    [{ state: 'retry', code: 'failed' }, nextStart],
+    [{ state: 'retry', code: 'rate_limited' }, nextStart],
     [{ state: 'refused', code: 'session_conflict' }, { tone: 'sun', say: S.session_conflict }],
     [{ state: 'refused', code: 'session_lost' }, { tone: 'sun', say: S.session_lost }],
     [{ state: 'refused', code: 'telegram_session_invalid' }, { tone: 'sun', say: S.telegram_session_invalid }],
@@ -146,14 +150,31 @@ test('the migration note: one sentence per closed state and code, and the copy i
   assert.doesNotMatch(S.session_lost, /Toc[aá]|bot[oó]n|Reintentar/, 'and offers no recovery action in this version');
   assert.match(S.retry, /pr[oó]xima vez que abras Koda/);
   assert.doesNotMatch(S.retry, /ahora mismo|enseguida|Toc[aá]|bot[oó]n/);
+  // C7: the codes the run records as PERMANENT refusals never borrow the retry promise (`telegram_failed` is one)
+  for (const code of ['telegram_session_invalid', 'telegram_credentials_invalid', 'store_not_private', 'failed', 'telegram_failed', 'telegram_already_connected', 'bad_request']) {
+    const say = M.migrationNote({ state: 'refused', code }).say;
+    assert.notEqual(say, S.retry, `${code} is recorded as permanent: its sentence must not promise a retry`);
+    assert.doesNotMatch(say, /pr[oó]xima vez que abras Koda/, `${code}: ${say}`);
+  }
+  // the closed code list is separate from the sentence table, and the five state names are not codes
+  assert.equal(M.MIGRATION_CODES.length, 14, 'the machine has 14 closed codes');
+  // (`failed` is BOTH a state and a code — the code of a run that could not finish; the other three are only states)
+  for (const state of ['none', 'copied', 'retry', 'refused']) {
+    assert.equal(M.MIGRATION_CODES.includes(state), false, `${state} is a state, never a code`);
+  }
+  for (const code of M.MIGRATION_CODES) {
+    assert.ok(code in S || ['rate_limited', 'paused', 'telegram_flood_wait', 'telegram_unavailable'].includes(code), `${code} needs a sentence`);
+  }
 });
 
 test('the migration note shows NOTHING for anything off-contract', () => {
   const bad = [null, undefined, 'copied', 42, true, [], {}, { state: 'copied' }, { code: null },
     { state: 'copied', code: null, extra: 1 }, { state: 'made_up', code: null }, { state: '<b>x</b>', code: null },
-    { state: 'copied', code: 'failed' }, { state: 'retry', code: 'rate_limited' }, { state: 'failed', code: null },
+    { state: 'copied', code: 'failed' }, { state: 'failed', code: null },
     { state: 'refused', code: null }, { state: 'refused', code: 'made_up' }, { state: 'failed', code: 7 },
-    { state: 'refused', code: '<b>x</b>' }, { state: null, code: null }];
+    { state: 'refused', code: '<b>x</b>' }, { state: null, code: null },
+    // the advisory: `copied`/`retry`/`none` are STATES, never codes — a notice that mixes them up shows nothing
+    { state: 'failed', code: 'copied' }, { state: 'refused', code: 'retry' }, { state: 'failed', code: 'none' }];
   for (const input of bad) assert.equal(M.migrationNote(input), null, `${JSON.stringify(input)} must show nothing`);
 });
 

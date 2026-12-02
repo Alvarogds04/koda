@@ -13,9 +13,11 @@
 //!   so an answer is recognised by the SHAPE its request can be answered with: a burst is the answer only when it carries
 //!   a frame of that closed set, and a burst without one is entirely a broadcast (buffered, one deadline).
 //!
-//! **Accepted limit** (R3-001/R4-001), until the engine echoes a request id (R29): the wire carries none, so at this
+//! **Accepted limit** (R3-001/R4-001/C5), until the engine echoes a request id (R29): the wire carries none, so at this
 //! layer another client's `telegram_status{connected}` is indistinguishable from a restore reply, and a LATE reply to a
-//! timed-out ask can match the next ask by shape. It is safe TODAY only because the executor is copy-only: it never
+//! timed-out ask can match the next ask by shape. The `error` case is narrowed by [`answers_a_restore`] (only the codes
+//! this request can be refused with answer it), but a related-looking `telegram_*` error produced by ANOTHER request is
+//! still indistinguishable until R29. It is safe TODAY only because the executor is copy-only: it never
 //! deletes or writes a keychain entry, never writes `migrated`, and persists only a retry budget or a refusal — so the
 //! worst a misattributed answer causes is a wrongly judged ATTEMPT (a retry, `session_conflict` or `failed` shown to the
 //! person), never a lost credential. The real fix is an echoed `reqId` on those replies (R29); until then the retirement
@@ -47,12 +49,18 @@ pub fn engine_state(view: &Value) -> Option<EngineState> {
 /// The Telegram state the machine starts from, read from the view's `telegram.state`. `None` when the view carries no
 /// closed state at all (no `telegram`, no `state`, an unknown or a non-string one): the caller waits for a view that
 /// does, because guessing `disconnected` is exactly the R1-002 defect.
+///
+/// `awaiting_code`/`awaiting_password` are `None` on purpose (C2 item 9): an interactive login IN FLIGHT owns the
+/// Telegram connection, and the daemon's `restore()` starts by cancelling the pending login — a migration run there would
+/// kill the login the person is in the middle of. The run then waits for a later view (a login that finished, or none
+/// started), and the legacy restore is gated by its own `restore_allowed` for the same reason.
 pub fn telegram_state(view: &Value) -> Option<TelegramState> {
     match view.get("telegram")?.get("state").and_then(Value::as_str)? {
+        // Nobody is driving Telegram: these are the states a restore may start from.
         "disconnected" => Some(TelegramState::Disconnected),
-        "awaiting_code" => Some(TelegramState::AwaitingCode),
-        "awaiting_password" => Some(TelegramState::AwaitingPassword),
         "connected" => Some(TelegramState::Connected),
+        // A login in flight: not now, and nothing is claimed (see above).
+        "awaiting_code" | "awaiting_password" => None,
         _ => None,
     }
 }
@@ -97,22 +105,42 @@ enum Expected {
     Restore,
 }
 
+/// The closed code an `error` frame carries, when it is one of the machine's own (an unknown code is not a code).
+fn error_code(frame: &Value) -> Option<Code> {
+    Code::from_wire(frame.get("code").and_then(Value::as_str)?)
+}
+
+/// The closed codes the ENGINE can answer `telegram_session_restore` with. An `error` carrying one of these while we wait
+/// for the restore is OURS; the generic ones — `failed`, `bad_request`, `unavailable` — are what ANY other request of this
+/// connection (our own refresh, the reply of the command that triggered the run) can produce, so such a frame is somebody
+/// else's refusal: a broadcast, and the wait goes on (C5). `store_not_private` closes the Telegram step, `rate_limited`
+/// and `paused` are the engine's own flow control, and the `telegram_*` family is Telegram's report.
+/// `session_conflict`/`session_lost` never arrive from an engine at all ([`Code::engine_sent`]).
+fn answers_a_restore(code: Code) -> bool {
+    code.engine_sent() && !matches!(code, Code::Failed | Code::BadRequest | Code::Unavailable)
+}
+
 impl Expected {
     fn accepts(&self, frame: &Value) -> bool {
         let kind = frame.get("type").and_then(Value::as_str);
         match self {
             Expected::Presence { scope, name } => match kind {
-                Some("error") => true,
+                // A peer without the secret lane answers `bad_request` (README «The peer that has no secret lane»). Any
+                // OTHER error is another request's refusal: not ours, so it is buffered and the wait goes on (C5).
+                Some("error") => error_code(frame) == Some(Code::BadRequest),
                 Some("secret_status") => {
                     frame.get("scope").and_then(Value::as_str) == Some(scope.as_str())
                         && frame.get("name").and_then(Value::as_str) == Some(name.as_str())
                 }
                 _ => false,
             },
-            Expected::Restore => {
-                matches!(kind, Some("telegram_session" | "error"))
-                    || (kind == Some("telegram_status") && frame.get("state").and_then(Value::as_str) == Some("connected"))
-            }
+            Expected::Restore => match kind {
+                Some("telegram_session") => true,
+                // Only the codes this request can be refused with (C5): a generic `error` is a broadcast.
+                Some("error") => error_code(frame).is_some_and(answers_a_restore),
+                Some("telegram_status") => frame.get("state").and_then(Value::as_str) == Some("connected"),
+                _ => false,
+            },
         }
     }
 }

@@ -91,6 +91,8 @@
     // once per process: a retry is the NEXT start of Koda, never a button and never «ahora»
     retry: 'La sesión de Telegram se va a pasar al motor la próxima vez que abras Koda.',
     failed: 'No se pudo pasar la sesión de Telegram al motor. La copia de este equipo sigue como estaba.',
+    // the engine could not finish the Telegram step and, like every refusal of this run, it is not retried by itself
+    telegram_failed: 'El motor no pudo completar el paso de Telegram y no lo va a reintentar solo. La copia de este equipo sigue como estaba.',
     unavailable: 'El motor no respondió cuando Koda quiso pasarle la sesión de Telegram. La copia de este equipo sigue como estaba: se va a reintentar la próxima vez que abras Koda.',
     bad_request: 'El motor no entendió el pedido de pasarle la sesión de Telegram. La copia de este equipo sigue como estaba.',
     session_conflict: 'El motor ya tiene una sesión de Telegram: puede ser la misma de antes o la de otra cuenta. Koda no la reemplazó y no cambió nada en este equipo.',
@@ -100,8 +102,14 @@
     store_not_private: 'El almacén de secretos del motor no es privado, así que la sesión de Telegram no se pasó. No se cambió nada en este equipo.',
     telegram_already_connected: 'El motor ya tiene una cuenta de Telegram conectada, así que Koda no le pasó la de este equipo. No se cambió nada.',
   });
-  /** Codes the engine could not answer with right now: the «next start» sentence, never an immediate retry. */
-  const MIGRATION_BUSY = Object.freeze(['rate_limited', 'paused', 'telegram_flood_wait', 'telegram_unavailable', 'telegram_failed']);
+  /** The machine's RETRYABLE refusal codes: the «next start» sentence, never an immediate retry (`Code::retryable`). Every
+   *  other refusal is recorded as permanent by the run, and `telegram_failed` is one of them. */
+  const MIGRATION_BUSY = Object.freeze(['rate_limited', 'paused', 'telegram_flood_wait', 'telegram_unavailable']);
+  /** The closed codes a notice may carry (`Code::as_str`). A `code` outside this list is off-contract — and `copied` and
+   *  `retry` are STATES, never codes, so `{failed, "copied"}` is not a code we know. */
+  const MIGRATION_CODES = Object.freeze(['bad_request', 'store_not_private', 'unavailable', 'failed', 'rate_limited', 'paused',
+    'telegram_session_invalid', 'telegram_credentials_invalid', 'telegram_already_connected', 'telegram_flood_wait',
+    'telegram_unavailable', 'telegram_failed', 'session_conflict', 'session_lost']);
 
   /**
    * The ONE line of the Telegram card's live band, in priority order: the page's own note (an error, a login outcome)
@@ -132,10 +140,14 @@
     const state = migration.state;
     if (state === 'none') return null;
     if (state === 'copied') return code === null ? { tone: 'go', say: MIGRATION_SENTENCES.copied } : null;
-    if (state === 'retry') return code === null ? { tone: 'sun', say: MIGRATION_SENTENCES.retry } : null;
+    // The retry is the NEXT start whatever closed code came with it: the state is the promise, the code only refines it.
+    if (state === 'retry') {
+      return code !== null && !MIGRATION_CODES.includes(code) ? null : { tone: 'sun', say: MIGRATION_SENTENCES.retry };
+    }
+    // `failed`/`refused` name their sentence by the CLOSED wire code, never by a state name.
+    if (code === null || !MIGRATION_CODES.includes(code)) return null;
     if (MIGRATION_BUSY.includes(code)) return { tone: 'sun', say: MIGRATION_SENTENCES.retry };
-    if (code !== null && Object.prototype.hasOwnProperty.call(MIGRATION_SENTENCES, code)) return { tone: 'sun', say: MIGRATION_SENTENCES[code] };
-    return null;
+    return Object.prototype.hasOwnProperty.call(MIGRATION_SENTENCES, code) ? { tone: 'sun', say: MIGRATION_SENTENCES[code] } : null;
   }
 
   // ---- the Telegram card's state ------------------------------------------------------------------------------
@@ -431,7 +443,7 @@
 
   return Object.freeze({
     API_ID_MAX, CODE_MAX, PASSWORD_MAX, MODEL_MAX, MODES, LANGUAGES, STATES, SENTENCES,
-    MIGRATION_STATES, MIGRATION_SENTENCES, migrationNote, bandNote,
+    MIGRATION_STATES, MIGRATION_CODES, MIGRATION_SENTENCES, migrationNote, bandNote,
     errorSentence, telegramView, accountLine, connectedSentence,
     apiIdProblem, apiHashProblem, phoneProblem, codeProblem, passwordProblem, modelProblem,
     loginStartPayload, codePayload, passwordPayload,

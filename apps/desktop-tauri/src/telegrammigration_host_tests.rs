@@ -794,3 +794,26 @@ fn a_failed_write_keeps_the_previous_state_untouched() {
     assert_eq!(file.load(), Ok(Some(first)), "and it is still the state the host reads");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// C1: the executor is COPY-ONLY, and the type is not the only guard — this reads the module's own production half and
+/// refuses any call that could mutate a credential. The needles are assembled at run time so this test's own text can
+/// never satisfy them (a positive `contains` on a literal that the assertion also carries is vacuous).
+#[test]
+fn the_executor_module_cannot_write_or_delete_a_credential() {
+    let needle = |parts: &[&str]| parts.concat();
+    // The tests live in their own file, so this module's own source IS its production half (plus two `#[cfg(test)]`
+    // seams that carry none of these needles).
+    let source = include_str!("telegrammigration_host.rs");
+    for parts in [
+        &["SecretStore", "::", "write"][..],
+        &["SecretStore", "::", "delete"][..],
+        &[".", "delete", "("][..],
+        &["forget_telegram"][..],
+        &["accept_session"][..],
+        // the store name is local to the read-only port impl, so this is what a mutation would have to spell out
+        &["use crate::secrets::SecretStore", ";", "\n\n"] [..],
+    ] {
+        assert!(!source.contains(&needle(parts)), "the executor must not mutate a credential: {}", needle(parts));
+    }
+    assert!(source.contains(&needle(&["fn read(&self, key: &str)"])), "and it still reads the one key it needs");
+}

@@ -1954,8 +1954,10 @@ session while it stays authorised on Telegram — with no way to log it out. The
    keychain copy (and the journal that would make a crash converge) is a later slice.
 6. **Every failure keeps the triple and surfaces only a closed code** — never a value, never free text. A refusal no
    later run can fix (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`,
-   `telegram_already_connected`) is also `RecordRefused(code)`d so the host does not re-send the same restore on
-   every start. Only a code the ENGINE can send is ever recorded: an error outside the closed set is `unavailable`
+   `telegram_failed`, `telegram_already_connected`, `bad_request` — everything `Code::engine_sent` that is not
+   `Code::retryable`) is also `RecordRefused(code)`d so the host does not re-send the same restore on every start. The
+   page mirrors exactly that split: only `rate_limited`, `paused`, `telegram_flood_wait` and `telegram_unavailable`
+   borrow the «next time Koda starts» sentence (C7: `telegram_failed` used to, and must not). Only a code the ENGINE can send is ever recorded: an error outside the closed set is `unavailable`
    (retryable), and `session_conflict`/`session_lost` are the island's own readings, so no foreign code can disable
    the migration for ever.
 7. **No secret in any `Debug`/`Display`/error.** `SecretValue` prints `<redacted>`, `Triple` redacts both credentials,
@@ -1992,9 +1994,8 @@ session while it stays authorised on Telegram — with no way to log it out. The
 | engine unreachable | `RetryLater` (≤ `RETRY_BUDGET`), then `Surface(unavailable)` | kept |
 | peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
 | the retry budget of the attempt is already 0 (unreachable, `unknown` presence, retryable refusal) | ONE `Surface` + `Done`: `unavailable` for the first two, the refusal's own code for the third | kept |
-| no keychain entry, engine holds a session (the host keeps no journal) | `AskSecretStatus` → `Surface(session_conflict)` | untouched |
+| no keychain entry, engine holds a session (the host keeps no journal) | `AskSecretStatus` → `Surface(session_conflict)`: a session we cannot claim is never ours | empty, untouched |
 | the engine holds a REPLACEMENT session (another account, a re-authorisation) | `AskSecretStatus` → `Surface(session_conflict)`: the keychain is never compared and never touched | untouched, no marker |
-| no keychain entry, the engine holds a session | `AskSecretStatus` → `Nothing`: nothing to copy, nothing to retire | empty |
 | no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
 | partial triple, presence `absent` | `AskSecretStatus` → `Nothing` | kept (partial) |
 | partial triple, presence `present` | `AskSecretStatus` → `Surface(session_conflict)` | kept (partial) |
@@ -2134,10 +2135,12 @@ globals, no keychain and no socket:
   `Reachable`. Anything else, an absent key or a non-string is `None` — the caller does not run and does not claim its
   guard, instead of inventing an engine that is down. `NotNegotiated` is never read from a view: it is judged by the
   engine's ANSWER (`bad_request`).
-- `telegram_state(&view) -> Option<TelegramState>`: the view's `telegram.state`, the four closed machine states. An
-  absent or off-contract state is `None` (R1-002: the machine is GIVEN the Telegram state, never a guessed
-  `disconnected`) and the caller waits for a view that carries one. The executor takes it as
-  `RunInput { engine, telegram }` — there is no default for either half.
+- `telegram_state(&view) -> Option<TelegramState>`: the view's `telegram.state`. `disconnected` and `connected` are what
+  a run may start from; `awaiting_code` and `awaiting_password` are `None` (C2 item 9) because an interactive login IN
+  FLIGHT owns the Telegram connection and the daemon's `restore()` starts by cancelling the pending login — the run then
+  waits for a later view and claims nothing. An absent or off-contract state is `None` too (R1-002: the machine is GIVEN
+  the Telegram state, never a guessed `disconnected`). The executor takes it as `RunInput { engine, telegram }` — there
+  is no default for either half.
 - `notice(&Outcome) -> Value`: exactly `{"state": "none"|"copied"|"retry"|"failed"|"refused", "code": <closed code or
   null>}`. `CopyOnly` copies, `RetryLater` retries (its code, if any), `Refused` and a `Surface` code a retry cannot fix
   (`session_conflict`, `session_lost`, `telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`,
@@ -2145,7 +2148,11 @@ globals, no keychain and no socket:
 - `ConnEngine` implements `Engine` over an injected `send(line) -> bool`, an `mpsc::Receiver<Vec<Value>>` of bursts and a
   timeout. The wire has no request id, so `ask` accepts only the two requests the executor sends (an unknown one is
   never written), drains what already arrived as a BROADCAST, sends, and returns the first burst carrying a frame that
-  request can be answered with — `secret_status`/`error`, or `telegram_session`/`error`/`telegram_status{connected}` —
+  request can be answered with — for `secret_status` a `secret_status` about the secret the line asked for or an
+  `error{bad_request}` (the peer without the secret lane), for `telegram_session_restore` a `telegram_session`, a
+  `telegram_status{connected}` or an `error` carrying a code THAT REQUEST can be refused with (`store_not_private`,
+  `rate_limited`, `paused`, the `telegram_*` family; C5: the generic `failed`/`bad_request`/`unavailable` any other
+  request of this connection can produce are broadcasts, so an unrelated refusal is never taken for ours) —
   whole and in order; a burst without one is a broadcast and the whole wait is ONE deadline. A send failure or a timeout
   is `None`, never an empty answer. The deadline bounds the wait, never the reading: a reply already queued is read even
   when no time is left. Three hardenings: a presence answer must be about the secret the line asked for (another
@@ -2153,21 +2160,32 @@ globals, no keychain and no socket:
   only COUNTED (`dropped_sessions`), never returned or printed; and one ask reads at most 64 queued bursts between
   deadline checks, its buffer keeping the newest 256 frames.
 
-**Accepted limit** (R3-001/R4-001), until the engine echoes a request id (R29): the wire has none, so another client's
-`telegram_status{connected}` is indistinguishable from a restore reply here, and a late reply to a timed-out ask can
-match the next ask by shape. It is safe today only because the run is copy-only — no keychain entry is written or
-deleted, `migrated` is never written, only a retry budget or a refusal is persisted — so the worst a misattributed answer
-causes is a wrongly judged attempt (a retry, `session_conflict` or `failed` the person sees), never a lost credential.
-The real fix is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
+**Accepted limit** (R3-001/R4-001/C5), until the engine echoes a request id (R29): the wire has none, so another
+client's `telegram_status{connected}` is indistinguishable from a restore reply here, and a late reply to a timed-out ask
+can match the next ask by shape. C5 narrowed the `error` case (only the codes that request can be refused with answer
+it, so the generic refusals of our own refresh no longer count), but a RELATED-LOOKING `telegram_*` error produced by
+another request of this connection is still indistinguishable until R29. It is safe today only because the run is
+copy-only — no keychain entry is written or deleted, `migrated` is never written, only a retry budget or a refusal is
+persisted — so the worst a misattributed answer causes is a wrongly judged attempt (a retry, `session_conflict` or
+`failed` the person sees), never a lost credential — PROVIDED the adapter keeps narrowing by code; the moment deletion
+is added, a permanent refusal recorded off another request's error would disable the retirement for ever. The real fix
+is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
 
 ### S2b-2b-U2: wiring
 
 The one-time move runs from the **command path**, inside `agent_action`'s blocking body: after `conn.command`, while the
 agent slot is held (exactly one request in flight), never from the reader or the keeper thread. `run_telegram_migration`:
 
-- runs ONLY when the fresh view says both what the engine is (`engine_state`) and what Telegram is (`telegram_state`).
-  With a `None` gate nothing is sent, the `Once` is **not** claimed and nothing is published — the executor may never
-  guess either half (R1-002);
+- is **unix only** (`migration_supported()` = `cfg!(unix)`): the state file is an atomic rename plus a directory
+  `sync_all`, and Windows has neither, so there the run does not happen at all — nothing is claimed, nothing is
+  published and the legacy bridge is untouched. macOS is unix and runs it (UNVERIFIED at runtime);
+- runs only against an engine that announced a store: the tap records `ready.features.secrets` from the handshake
+  (`true` and only `true`; an absent key, `false` or a non-boolean is «no store»), and without it the run does not
+  execute, claims nothing and publishes nothing — `telegramMigration` stays `null` (R23). It is retried when a later
+  handshake announces the key, so an old engine simply never runs the migration (C8);
+- runs ONLY when the fresh view says both what the engine is (`engine_state`) and what Telegram is (`telegram_state`,
+  which is `None` while a login is in flight). With a `None` gate nothing is sent, the `Once` is **not** claimed and
+  nothing is published — the executor may never guess either half (R1-002);
 - claims at most once per process (`Once`, kept in a `LazyLock`) and records the closed `notice` of that run in
   `telegramMigration` — `{state, code}`, `null` until then, never through `last_error`;
 - writes its state file next to the island (copy-only: no keychain entry is written or deleted); a `RetryLater` is
@@ -2192,13 +2210,33 @@ settings action waits up to the ask timeout; `agentconn_win.rs` is `cargo check`
 `frontend/minikodas-settings.js` reads the closed `telegramMigration` field through `migrationNote()`: one sentence of ours
 per `state`, and for `failed`/`refused` per closed `code` (all 14 wire codes are covered). `none`, an unknown state, an
 unknown code, a non-object, an extra or a missing key give **nothing** — never a raw code, never free text from the host.
-`copied` says the session now lives in the engine **and that the old copy here was not touched**; `retry` and the transient
-codes say the next time Koda starts, never «ahora»; `session_conflict`/`session_lost` say nothing here changed, no button.
+`copied` says the session now lives in the engine **and that the old copy here was not touched**; a `retry` state always
+says the next time Koda starts, whatever code it carries, and so do the four codes the run records as retryable
+(`rate_limited`, `paused`, `telegram_flood_wait`, `telegram_unavailable`) — never «ahora»; `session_conflict`/`session_lost`
+say nothing here changed, no button. `telegram_failed` has its own sentence with **no retry promised**, because the
+machine records it as a permanent refusal (C7). The closed code list (`MIGRATION_CODES`) is separate from the sentence
+table, so a notice that puts a state name in `code` (`{failed, "copied"}`) shows nothing.
 
 Painted in the card's one live band through `bandNote()`, **always last**: a page note, the daemon's notice and its flood
 wait all win, and it never replaces a red `telegram_session_invalid` line. No clear action and no file to delete are
 offered: the old keychain copy is untouched here (DEUDA-0.3 owns the person-initiated clear). Covered by
 `test-node/minikodas-settings-check.cjs` — every state and code, the off-contract shapes, the order, idempotence.
+
+### Known behaviour (verified)
+
+What an independent verifier confirmed on this tree, so nobody has to rediscover it:
+
+- `session_conflict` is shown to everyone whose engine already holds a session, including a person whose own earlier
+  copy put it there: with no ownership journal a `present` we cannot claim is a conflict.
+- After an outcome that OWNS the restore (`CopyOnly`, `Nothing`, a refusal, a conflict) the legacy restore stays off for
+  the rest of the process, so a later logout does not re-restore in that same session.
+- An engine without `ready.features.secrets` is never asked anything: no run, no claim, no notice, legacy path as today;
+  with the lane but no announcement, the same. Windows does not run the migration at all (unix only).
+- The run holds the settings agent slot for its duration — up to ~9 s in the pathological case (three 3 s asks). No
+  total-run budget exists; an operator decision is pending.
+- **Not fixed here (C8):** an engine answering `bad_request` to a secret frame is recorded by the daemon CLIENT as
+  `last_error`, so the page may show its generic «Faltó un dato…» note on a first read against an old daemon. That is a
+  client-side notice, not a migration refusal; its owner decision is pending.
 
 ### Not verified here
 
