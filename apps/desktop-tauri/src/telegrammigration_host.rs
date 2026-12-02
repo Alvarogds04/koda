@@ -39,7 +39,9 @@
 //!    confirmed only when the directory step of the rename succeeded (a failed first one is unlinked, never left to be
 //!    trusted).
 //! 5. **Never twice in one process.** [`Once`] is the guard: the second call answers [`Outcome::AlreadyRan`] before it
-//!    can touch a port. It is injected so the test can prove it.
+//!    can touch a port. It is injected so the test can prove it, and because it lives for the process' life a
+//!    `RetryLater` is retried by the NEXT start of the app (or an explicit new guard owned by S2b-2b), never inside the
+//!    same process.
 //! 6. **No credential in any `Debug`.** The session only travels inside [`Keychain`] reads and the restore line; nothing
 //!    in [`Outcome`], [`MigrationState`] or this module's log-less path prints it.
 //! 7. **A marked island is done before the keychain is read.** A `migrated:true` journal answers `Nothing` even when the
@@ -184,9 +186,10 @@ impl FileState {
     /// created here). A state nobody can read is NEVER replaced (the run that found it stops first; this is the second
     /// lock, the same rule the specialists store follows).
     pub fn save(&mut self, state: &MigrationState) -> Result<(), StateError> {
-        // Whether a state already existed decides what an UNCONFIRMED save may remove (see the unix branch below).
+        // Whether a state already existed decides what an UNCONFIRMED save may do (see the unix branch below), and the
+        // bytes it held are what a failed directory step must put back: the state file is ≤ [`STATE_MAX_BYTES`].
         #[cfg_attr(not(unix), allow(unused_variables))]
-        let had_state = self.load()?.is_some();
+        let previous = self.load()?.is_some().then(|| std::fs::read(self.path()).ok()).flatten();
         let text = state_text(state);
         if text.len() > STATE_MAX_BYTES {
             return Err(StateError);
@@ -230,9 +233,16 @@ impl FileState {
             #[cfg(not(test))]
             let dir_failure = 0u8;
             if sync_directory(&self.dir, dir_failure).is_err() {
-                // An UNCONFIRMED save never leaves a journal a later run would trust: unlink it if it was the FIRST.
-                if !had_state {
-                    let _ = std::fs::remove_file(self.path());
+                // An UNCONFIRMED save never leaves a journal a later run would trust: the PREVIOUS bytes go back through
+                // the same atomic path, and with no previous state the file is removed. Only a CONFIRMED journal may
+                // establish ownership, so a `restoreAcknowledged:true` nobody confirmed must not survive the failure.
+                match &previous {
+                    Some(bytes) => {
+                        let _ = restore_previous(&self.dir, bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(self.path());
+                    }
                 }
                 return Err(StateError);
             }
@@ -256,6 +266,27 @@ impl FileState {
             Ok(())
         }
     }
+}
+
+/// Put back the bytes of the state a failed directory step replaced. BEST EFFORT, and deliberately without the failure
+/// seam: this repairs a failure already reported, it does not confirm a new write.
+fn restore_previous(dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = dir.join(format!(".{STATE_FILE}.{}.restore", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file); // Windows cannot rename a file that is still open
+    std::fs::rename(&tmp, dir.join(STATE_FILE))?;
+    let _ = sync_directory(dir, 0);
+    Ok(())
 }
 
 /// Open the directory and `sync_all` it, so the rename is durable (`injected` is the test seam: 1 = open, 2 = sync).
@@ -285,21 +316,30 @@ fn state_text(state: &MigrationState) -> String {
 }
 
 /// STRICT parse: every deviation is an error, never a default and never «migrated».
+/// The file's closed shape, so `serde` enforces it: `deny_unknown_fields` refuses an unknown key, a missing one and a
+/// wrong type, and serde's generated visitor refuses a DUPLICATE key (a `serde_json::Value` would silently keep the last
+/// one, so `{"migrated":false,"migrated":true}` could read as «migrated»).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawState {
+    version: u64,
+    migrated: bool,
+    #[serde(rename = "restoreAcknowledged")]
+    restore_acknowledged: bool,
+    refused: Option<String>,
+    #[serde(rename = "retryBudget")]
+    retry_budget: u64,
+}
+
 fn parse_state(text: &str) -> Result<MigrationState, StateError> {
-    let value: Value = serde_json::from_str(text).map_err(|_| StateError)?;
-    let object = value.as_object().ok_or(StateError)?;
-    if object.len() != 5 {
+    let raw: RawState = serde_json::from_str(text).map_err(|_| StateError)?;
+    if raw.version != 1 || raw.retry_budget > RETRY_BUDGET as u64 {
         return Err(StateError);
     }
-    if object.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err(StateError);
-    }
-    let migrated = object.get("migrated").and_then(Value::as_bool).ok_or(StateError)?;
-    let restore_acknowledged = object.get("restoreAcknowledged").and_then(Value::as_bool).ok_or(StateError)?;
-    let refused = match object.get("refused").ok_or(StateError)? {
-        Value::Null => None,
-        raw => {
-            let code = Code::from_wire(raw.as_str().ok_or(StateError)?).ok_or(StateError)?;
+    let refused = match raw.refused {
+        None => None,
+        Some(wire) => {
+            let code = Code::from_wire(&wire).ok_or(StateError)?;
             // Only what `RecordRefused` may ever write: a code the ENGINE sends and no later run can fix. A retryable
             // code or the island's own readings there would mean the file was not written by this host.
             if !code.engine_sent() || code.retryable() {
@@ -308,11 +348,7 @@ fn parse_state(text: &str) -> Result<MigrationState, StateError> {
             Some(code)
         }
     };
-    let retry_budget = object.get("retryBudget").and_then(Value::as_u64).ok_or(StateError)?;
-    if retry_budget > RETRY_BUDGET as u64 {
-        return Err(StateError);
-    }
-    Ok(MigrationState { migrated, restore_acknowledged, refused, retry_budget: retry_budget as u8 })
+    Ok(MigrationState { migrated: raw.migrated, restore_acknowledged: raw.restore_acknowledged, refused, retry_budget: raw.retry_budget as u8 })
 }
 
 /// The journal port: the state file, or a fake in tests. A `save` is SYNCHRONOUS and `Ok` IS the confirmation the machine
@@ -448,13 +484,13 @@ pub fn run_once(ports: &mut Ports<'_>, engine: EngineState) -> Outcome {
                     }
                 }
                 Action::RetryLater => {
-                    // Best effort on purpose: a budget nobody could persist makes the next run start from the last
-                    // number it saw, and the run still ends (the machine caps it and the host backs off between runs).
+                    // A budget nobody could persist is NOT counted: with an unwritable state the next launch would
+                    // resend for ever, so the persistence failure ends the retry loop as `failed` (rule 4).
                     let next = MigrationState { retry_budget: migration.retries_left(), ..state.clone() };
-                    if ports.journal.save(&next).is_ok() {
-                        state = next;
+                    if ports.journal.save(&next).is_err() {
+                        return Outcome::Surface(Code::Failed);
                     }
-                    return Outcome::RetryLater { retries_left: state.retry_budget, code: surfaced.take() };
+                    return Outcome::RetryLater { retries_left: next.retry_budget, code: surfaced.take() };
                 }
                 Action::AskSecretStatus => events.extend(ask_presence(ports, &migration, &mut copy_only)),
                 Action::SendRestore(triple) => events.extend(send_restore(ports, &mut gate, triple)),

@@ -690,6 +690,9 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3,\"extra\":true}",
         "{\"version\":1,\"migrated\":\"yes\",\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":0,\"refused\":null,\"retryBudget\":3}",
+        // A DUPLICATE key is refused: a `Value` would keep the last one and read the first of these as «migrated».
+        "{\"version\":1,\"migrated\":false,\"migrated\":true,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreAcknowledged\":true,\"refused\":null,\"retryBudget\":3}",
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":7,\"retryBudget\":3}",
         // A retryable code, or one only the island can read, is not a refusal the host writes.
         "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":\"rate_limited\",\"retryBudget\":3}",
@@ -725,7 +728,7 @@ fn a_failed_directory_step_is_never_a_confirmation() {
     for (tag, kind, bursts, engine, expected, written, kept) in [
         ("dirs-ack", 1, vec![burst(&[status(false)]), burst(&[connected()])], EngineState::Reachable, Outcome::Surface(Code::Failed), false, 3),
         ("dirs-refusal", 1, vec![burst(&[status(false)]), burst(&[error("telegram_session_invalid")])], EngineState::Reachable, Outcome::Surface(Code::Failed), false, 3),
-        ("dirs-budget", 2, Vec::new(), EngineState::Unreachable, Outcome::RetryLater { retries_left: RETRY_BUDGET, code: None }, false, 3),
+        ("dirs-budget", 2, Vec::new(), EngineState::Unreachable, Outcome::Surface(Code::Failed), false, 3),
     ] {
         let dir = fresh_dir(tag);
         let mut file = FileState::new(&dir);
@@ -747,8 +750,41 @@ fn an_unconfirmed_first_journal_is_removed_and_a_previous_state_stays() {
     file.save(&previous).expect("the first confirmed save");
     fail_dir(2);
     assert_eq!(file.save(&MigrationState { retry_budget: 1, ..previous.clone() }), Err(StateError));
-    assert_eq!(FileState::new(&dir).load().map(|state| state.is_some_and(|state| state.retry_budget == 1)), Ok(true), "kept, not unlinked");
+    assert_eq!(FileState::new(&dir).load().map(|state| state.is_some_and(|state| state.retry_budget == 2)), Ok(true), "the PREVIOUS bytes are back, never the unconfirmed new state");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_unconfirmed_acknowledgement_never_survives_a_failed_directory_step() {
+    // R1-001: a budget-only state exists, the restore is acknowledged and the DIRECTORY step of that save fails. The
+    // previous bytes go back, so the next start sees no acknowledgement nobody confirmed: it restores again instead of
+    // trusting the engine's store (copy-only) or declaring our session lost.
+    let dir = fresh_dir("unconfirmed-ack");
+    let budget_only = MigrationState { retry_budget: 2, ..MigrationState::default() };
+    FileState::new(&dir).save(&budget_only).expect("the budget-only state");
+    let keychain = FakeKeychain::complete();
+    fail_dir(1);
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()])]);
+    assert_eq!(run(&keychain, &mut engine, &mut FileState::new(&dir)), Outcome::Surface(Code::Failed));
+    assert_eq!(FileState::new(&dir).load(), Ok(Some(budget_only)), "the unconfirmed acknowledgement is gone");
+    assert_eq!(keychain.entries(), 3);
+    // A fresh process (fresh guard, fresh FileState): presence, restore, presence. Three asks = the restore happened.
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
+    assert_eq!(run(&keychain, &mut engine, &mut FileState::new(&dir)), Outcome::CopyOnly);
+    assert_eq!(engine.asks.len(), 3, "the restore is attempted again: no unconfirmed ownership");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_budget_nobody_could_persist_ends_the_run_as_failed() {
+    // R1-002: an unwritable state must not promise a retry it cannot remember, or an unreachable engine would resend on
+    // every launch for ever.
+    let keychain = FakeKeychain::complete();
+    let mut journal = FakeJournal { fail_save: true, ..FakeJournal::default() };
+    let mut engine = FakeEngine::default();
+    assert_eq!(run_with(&keychain, &mut engine, &mut journal, &Once::new(), EngineState::Unreachable), Outcome::Surface(Code::Failed));
+    assert_eq!((journal.saves, journal.state.is_none(), keychain.entries()), (1, true, 3));
+    assert!(engine.asks.is_empty(), "nothing is sent on a budget that could not be written");
 }
 
 #[test]

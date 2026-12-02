@@ -3,11 +3,9 @@
 //! Everything here is a fake: no keychain, no socket, no clock, no engine. The fixtures are made-up credentials that
 //! exist only in this file, so a failure can never print (or point at) a real account.
 //!
-//! These are MACHINE-level tests: `StatusAnswer::Present { proved }` is an INPUT, and «proved» is the HOST's
-//! construction (R28 `stored.fp` == the journalled `restoreFingerprint`, see `telegrammigration_host::presence_proved`).
-//! Injecting `proved:true` here proves a transition, not that the host can reach it: the end-to-end rows (a partial or
-//! EMPTY keychain converging after a halfway delete or a crash) are proved with the real construction in
-//! `telagrammigration_host_tests` — named `..._converges_on_the_next_run...`.
+//! These are MACHINE-level tests: `StatusAnswer::Present { proved }` is an INPUT, so injecting `proved:true` proves a
+//! transition, never that a production caller can reach it. Host proof construction and retirement recovery after a
+//! halfway delete or a crash are FUTURE work (the retirement slice): the copy-only executor never builds a proof.
 use crate::agentclient::SecretValue;
 use crate::telegrammigration::{
     Action, Code, Context, DeleteReport, EngineState, Event, KeychainState, Migration, RestoreOutcome, StatusAnswer,

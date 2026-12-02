@@ -2044,7 +2044,8 @@ Nothing of this is wired yet; this is what the host executor owes the machine, i
    the retry a NEW run with a new `plan`; an `unknown` presence keeps the question in the same run so a late answer
    still counts. The machine caps anything above `RETRY_BUDGET` (3) and never raises what the context carries, so a
    host that forgets to decrement cannot loop for ever inside one attempt, but a host that always hands back 3 defeats
-   the budget: the number it stores is the whole rule.
+   the budget: the number it stores is the whole rule. A `RetryLater` is a retry by the NEXT start of the app: the
+   `Once` guard lives for the process' life (S2b-2b owns an explicit new guard for an in-process retry).
 2. **Arm the answer gate with the send.** `RestoreAnswerGate`: `arm()` right after the `restore_line(...)` was written,
    then `offer(&burst)` with the frames of every read burst (a single frame is a burst of one). Only the index it
    answers may become `Event::RestoreAnswered(restore_outcome(Some(&burst[index])))`; every other `telegram_status` is
