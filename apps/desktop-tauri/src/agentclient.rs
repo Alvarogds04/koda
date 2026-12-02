@@ -228,18 +228,68 @@ pub fn parse_secret_status(frame: &Value, expected: &SecretId) -> Option<SecretS
 /// - everything else — no frame at all (a timeout), any other closed error (`rate_limited`, `unavailable`,
 ///   `store_not_private`, `failed`), an unknown code, a malformed frame, or a reply about ANOTHER secret — is
 ///   `Unknown`. A lost or unreadable answer is never `Absent`: `Absent` is a claim about the engine's store.
+///
+/// `proved` is ALWAYS `false` from here, and deliberately so: the frame layer can map PRESENCE, but the ownership proof
+/// is not in the frame's shape — it is the host's comparison of R28's `stored.fp` with the fingerprint it journalled
+/// when it acknowledged the restore ([`crate::telegrammigration_host::presence_proved`], called only on the FRESH
+/// answer). A host that feeds `Event::SecretStatus` without that step can never delete anything: the migration answers
+/// `Nothing` (copy-only), which is the safe default when the engine proves nothing.
 pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate::telegrammigration::StatusAnswer {
     use crate::telegrammigration::StatusAnswer;
     let Some(frame) = reply else {
         return StatusAnswer::Unknown;
     };
     if let Some(status) = parse_secret_status(frame, expected) {
-        return if status.present { StatusAnswer::Present } else { StatusAnswer::Absent };
+        // The engine's OWN ownership proof (R28 `stored.fp`) travels with the answer but is NOT this function's: the host
+        // attaches it only for the presence question it just asked (`telegrammigration_host::presence_proved`). Here a
+        // `present` is the presence fact and nothing else, so it is never `proved`.
+        return if status.present { StatusAnswer::Present { proved: false } } else { StatusAnswer::Absent };
     }
     match secret_error_code(frame) {
         Some("bad_request") => StatusAnswer::NotNegotiated,
         _ => StatusAnswer::Unknown,
     }
+}
+
+/// Jesscore R28: the UNSALTED fingerprint of a stored Telegram triple, as the engine returns it in `stored.fp` to the
+/// connection that asked. It is the only proof of ownership the migration accepts (README «The invariants» 1/rule m):
+/// lowercase hex of the first 16 bytes of `SHA-256("abito.telegram.stored/v1" NUL apiId decimal NUL apiHash NUL
+/// session)`. `api_id` is the DECIMAL text, exactly as it travels on the wire, so the host and the engine hash the same
+/// bytes. It is a hash, not a secret: nothing here ever prints the session, and the caller never sends the result back.
+/// **Not used by the executor yet**: the copy-only host claims no proof (README «S2b-2a»); this is the R28 contract.
+pub fn session_fingerprint(api_id: &str, api_hash: &str, session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"abito.telegram.stored/v1");
+    hasher.update([0u8]);
+    hasher.update(api_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(api_hash.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(session.as_bytes());
+    hasher.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The per-ENTRY digest that binds a deletion to the entries WE migrated: lowercase hex of the first 16 bytes of
+/// `SHA-256("koda.telegram.entry/v1" NUL name NUL value)`, `name` one of `apiId`, `apiHash`, `session`. The engine's
+/// `stored.fp` says what the ENGINE holds; this says which keychain ENTRY may be deleted, so a replaced triple (another
+/// account, or a session the person re-authorised) is never deleted. A hash: no caller prints the value it digests.
+/// **Not used yet**: the read-only host has no deletion to bind (README «S2b-2a»).
+pub fn entry_digest(name: &str, value: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let bytes = [b"koda.telegram.entry/v1".as_slice(), &[0], name.as_bytes(), &[0], value.as_bytes()].concat();
+    Sha256::digest(&bytes)[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The OPTIONAL `stored:{"fp":"<32 lowercase hex>"}` of a reply of the asking connection (R28), or `None` for anything
+/// else. A malformed fingerprint is NEVER proof: it is ignored, exactly like an absent one, so a broken or hostile
+/// engine cannot turn a `present:true` into a deletion. The caller decides WHICH reply may carry it — this parser has
+/// no opinion about broadcasts, and a host that claims a proof reads it only from a presence answer it just asked for
+/// (the copy-only executor reads it nowhere: it claims none).
+pub fn parse_stored_fingerprint(frame: &Value) -> Option<&str> {
+    let fingerprint = frame.get("stored")?.get("fp")?.as_str()?;
+    let shaped = fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    shaped.then_some(fingerprint)
 }
 
 /// The closed code of a refused secret frame, or `None` for anything else.
@@ -355,7 +405,8 @@ impl RestoreAnswerGate {
     /// real answer is still indistinguishable at the wire level, and this gate takes it. A frame this gate NAMES
     /// therefore proves only «the engine answered something connected», NEVER that the session the engine stores is
     /// OURS: it opens a journal write and a fresh presence question and nothing else (the migration never deletes
-    /// without `Context::ownership_proof`, which no engine protocol provides yet). Within ONE burst it can do better
+    /// without `StatusAnswer::Present { proved }`, and that proof is the host's comparison of R28's `stored.fp` with the
+    /// fingerprint it JOURNALLED, never with the keychain). Within ONE burst it can do better
     /// without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
     /// `connected` status, which the engine also broadcasts.
     pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {

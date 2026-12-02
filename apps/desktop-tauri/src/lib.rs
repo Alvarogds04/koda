@@ -151,6 +151,10 @@ pub mod secrets;
 /// (presence-only `secret_status`, one `telegram_session_restore`, deletions only after the engine proved it kept the
 /// session). Pure decision, no I/O: the host executes the actions (S2).
 pub mod telegrammigration;
+/// K3-09 M3 (S2b-2a): the HOST EXECUTOR that drives the pure migration against injected ports (keychain, engine,
+/// journal), with the per-island state file `<island>/telegram-migration.json`. Fixtures only in this slice: nothing is
+/// wired into `main.rs`/`settingshost.rs` yet (S2b-2b).
+pub mod telegrammigration_host;
 pub mod provider_oauth;
 pub mod gmail_oauth;
 pub mod gmail_api;

@@ -778,9 +778,9 @@ mod telegram_frames {
 /// 4. the restore line is built only from parts the daemon's own validation accepts.
 mod secret_frames {
     use koda_island::agentclient::{
-        parse_restore_refusal, parse_rotated_session, parse_secret_status, restore_line, restore_outcome, secret_error_code,
-        secret_id_ok, secret_put_line, secret_status_answer, SecretId, SecretValue, SECRET_VALUE_MAX_BYTES,
-        TELEGRAM_SECRET_NAME, TELEGRAM_SECRET_SCOPE,
+        parse_restore_refusal, parse_rotated_session, parse_secret_status, parse_stored_fingerprint, restore_line,
+        entry_digest, restore_outcome, secret_error_code, secret_id_ok, secret_put_line, secret_status_answer, session_fingerprint,
+        SecretId, SecretValue, SECRET_VALUE_MAX_BYTES, TELEGRAM_SECRET_NAME, TELEGRAM_SECRET_SCOPE,
     };
     use koda_island::telegrammigration::{Code, RestoreOutcome, StatusAnswer};
     use serde_json::{json, Value};
@@ -874,6 +874,91 @@ mod secret_frames {
         }
     }
 
+    // ----- Jesscore R28: the ownership fingerprint ---------------------------------------------------------------
+
+    const API_ID: &str = "20405128";
+    const ROTATED: &str = "AQAAAAArotated0123456789+/base64sessionstring==";
+    /// Derived OUTSIDE this crate (`sha256sum`) for `abito.telegram.stored/v1\0 20405128 \0 <HASH> \0 <SESSION>`.
+    const SESSION_FP: &str = "6b19abc974aedf269c0d3c57ec1bce89";
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn the_session_fingerprint_is_the_documented_unsalted_sha256_prefix() {
+        // A fixed vector derived independently (sha256sum over the exact byte string) AND a second construction of the
+        // same bytes in this test: a change in the separators, the order, the domain tag or the digest length fails.
+        assert_eq!(session_fingerprint(API_ID, HASH, SESSION), SESSION_FP);
+        use sha2::{Digest, Sha256};
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"abito.telegram.stored/v1");
+        bytes.push(0);
+        bytes.extend_from_slice(API_ID.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(HASH.as_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(SESSION.as_bytes());
+        let digest = Sha256::digest(&bytes);
+        assert_eq!(&hex(&digest)[..32], SESSION_FP, "a second construction of the same bytes must hash the same");
+        assert_eq!(session_fingerprint(API_ID, HASH, SESSION), hex(&digest)[..32]);
+        // Shape: 32 lowercase hex and nothing else.
+        let fp = session_fingerprint(API_ID, HASH, SESSION);
+        assert_eq!(fp.len(), 32);
+        assert!(fp.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{fp}");
+    }
+
+    #[test]
+    fn two_sessions_never_share_a_fingerprint_and_no_fingerprint_carries_a_session() {
+        let ours = session_fingerprint(API_ID, HASH, SESSION);
+        let rotated = session_fingerprint(API_ID, HASH, ROTATED);
+        assert_ne!(ours, rotated, "a rotated session is a different session");
+        assert_ne!(session_fingerprint("20405129", HASH, SESSION), ours, "the api id is hashed too");
+        assert_ne!(session_fingerprint(API_ID, &HASH.replace('8', "9"), SESSION), ours, "and so is the hash");
+        for secret in [SESSION, ROTATED] {
+            assert!(!ours.contains(secret) && !rotated.contains(secret), "a fingerprint never carries the session");
+        }
+        assert!(!format!("{ours:?}").contains(SESSION));
+    }
+
+    #[test]
+    fn the_entry_digest_is_the_documented_domain_plus_name_plus_value() {
+        // Vectors derived OUTSIDE this crate (`sha256sum`) over `koda.telegram.entry/v1\0 <name> \0 <value>`.
+        assert_eq!(entry_digest("apiId", API_ID), "bda1067de101a2e03b072363524b41e9");
+        assert_eq!(entry_digest("apiHash", HASH), "7865bc3c3fb5cbbd7367ae9c2ebc4a08");
+        assert_eq!(entry_digest("session", SESSION), "7c490fe9a6307b2db2edbec710feefb9");
+    }
+
+    #[test]
+    fn different_names_never_share_an_entry_digest() {
+        // The name is part of the input: a value can never be moved from one entry to another and still match.
+        assert_ne!(entry_digest("apiId", "X"), entry_digest("session", "X"));
+        assert_ne!(entry_digest("apiHash", SESSION), entry_digest("session", SESSION));
+    }
+
+    #[test]
+    fn the_stored_fingerprint_of_a_reply_is_parsed_closed() {
+        let reply = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true,
+                            "stored": { "fp": SESSION_FP } });
+        assert_eq!(parse_stored_fingerprint(&reply), Some(SESSION_FP));
+        // A malformed fingerprint is NEVER proof: absent, another type, the wrong case, the wrong length, not hex.
+        for bad in [
+            json!({ "type": "secret_status", "present": true }),
+            json!({ "type": "secret_status", "present": true, "stored": null }),
+            json!({ "type": "secret_status", "present": true, "stored": SESSION_FP }),
+            json!({ "type": "secret_status", "present": true, "stored": {} }),
+            json!({ "type": "secret_status", "present": true, "stored": { "fp": SESSION_FP.to_uppercase() } }),
+            json!({ "type": "secret_status", "present": true, "stored": { "fp": &SESSION_FP[..31] } }),
+            json!({ "type": "secret_status", "present": true, "stored": { "fp": format!("{SESSION_FP}0") } }),
+            json!({ "type": "secret_status", "present": true, "stored": { "fp": "gg19abc974aedf269c0d3c57ec1bce89" } }),
+            json!({ "type": "secret_status", "present": true, "stored": { "fp": 7 } }),
+            json!({ "type": "secret_status", "present": true, "stored": { "fingerprint": SESSION_FP } }),
+        ] {
+            assert_eq!(parse_stored_fingerprint(&bad), None, "must ignore {bad}");
+        }
+        assert_eq!(parse_stored_fingerprint(&json!("secret_status")), None);
+    }
+
     #[test]
     fn a_reply_about_another_secret_is_never_our_presence() {
         // R4-004: `secret_put`/`secret_status`/`secret_delete` all answer with a `secret_status` frame carrying THEIR id,
@@ -887,7 +972,7 @@ mod secret_frames {
         let about_own = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true });
         assert!(parse_secret_status(&about_own, &other).is_none());
         assert_eq!(secret_status_answer(&other, Some(&about_own)), StatusAnswer::Unknown);
-        assert_eq!(secret_status_answer(&id, Some(&about_own)), StatusAnswer::Present);
+        assert_eq!(secret_status_answer(&id, Some(&about_own)), StatusAnswer::Present { proved: false });
         // A `secret_delete` reply (present:false) about another id must not delete anything: it is not our `absent`.
         let deleted_elsewhere = json!({ "type": "secret_status", "scope": "connectors", "name": "nan.api_key", "present": false });
         assert_ne!(secret_status_answer(&id, Some(&deleted_elsewhere)), StatusAnswer::Absent);
@@ -901,7 +986,7 @@ mod secret_frames {
         let id = SecretId::telegram_session();
         let present = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true });
         let absent = json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false });
-        assert_eq!(secret_status_answer(&id, Some(&present)), StatusAnswer::Present);
+        assert_eq!(secret_status_answer(&id, Some(&present)), StatusAnswer::Present { proved: false });
         assert_eq!(secret_status_answer(&id, Some(&absent)), StatusAnswer::Absent);
         assert_eq!(secret_status_answer(&id, None), StatusAnswer::Unknown, "a timeout is not an empty store");
         for code in ["rate_limited", "unavailable", "store_not_private", "failed"] {
