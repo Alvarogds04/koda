@@ -1,10 +1,11 @@
-//! K3-09 M3 (S2b-2a) — the HOST EXECUTOR against fixtures: fake keychain, fake engine scripts, fake/real journal.
+//! K3-09 M3 (S2b-2a) — the COPY-ONLY HOST EXECUTOR against fixtures: read-only fake keychain, fake engine scripts,
+//! fake/real journal.
 //!
 //! Everything here is made up: no OS keychain, no socket, no engine, no Telegram account. The state file is the only
-//! real I/O and it lives in a private temp dir that the test removes.
+//! real I/O and it lives in a private temp dir that the test removes. Every run() call asserts that the keychain was
+//! never mutated: the read-only port has no write/delete, and the fake keeps a tripwire for the day one comes back.
 use super::*;
-use crate::agentclient::{self, SecretId, SecretValue};
-use crate::secrets::{self, SecretStore, StoreError};
+use crate::secrets::{self, StoreError};
 use crate::telegrammigration::RETRY_BUDGET;
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -16,30 +17,20 @@ const API_ID: &str = "20405128";
 const HASH: &str = "8f3c1d9ae2b74c05d61fa8b3c0e7d294";
 const SESSION: &str = "AQAAAAAabcdef0123456789+/base64sessionstring==";
 const ROTATED: &str = "AQAAAAArotated0123456789+/base64sessionstring==";
-/// A session another writer stores while our restore is in flight (a re-authorisation, the person's).
-const REPLACEMENT: &str = "AQAAAAAreplacement0123456789+/base64sessionstring==";
 /// Derived OUTSIDE this crate (`sha256sum`) from `abito.telegram.stored/v1\0 20405128 \0 <HASH> \0 <SESSION>`, first 16
 /// bytes. The known-answer test in `tests/agentclient_frames.rs` pins the same vector.
 const OUR_FP: &str = "6b19abc974aedf269c0d3c57ec1bce89";
-const ROTATED_FP: &str = "6d5f616b97649ca4ccb99febbafac22b";
 const FOREIGN_FP: &str = "ffffffffffffffffffffffffffffffff";
-
-fn our_entries() -> [String; 3] {
-    [entry_digest("apiId", API_ID), entry_digest("apiHash", HASH), entry_digest("session", SESSION)]
-}
 
 // ---- the fakes ---------------------------------------------------------------------------------------------------
 
-/// The OS keychain, faked with interior mutability (`SecretStore` reads take `&self`). Never a real keychain.
+/// The OS keychain, faked: the executor only ever READS it. Never a real keychain.
 struct FakeKeychain {
     entries: RefCell<HashMap<&'static str, String>>,
-    fail_delete: Option<&'static str>,
     fail_read: bool,
-    fail_write: bool,
-    written: RefCell<Vec<String>>,
-    /// A writer racing us: on this 1-based read of `telegram-session` the entry BECOMES this value.
-    replace_session_on_read: Option<(usize, &'static str)>,
-    session_reads: RefCell<usize>,
+    /// Every mutation that was ever attempted. The port cannot write, so the only way to fill it is the tripwire below
+    /// — which panics. Tests assert it stays empty after every run.
+    mutations: RefCell<Vec<String>>,
 }
 
 impl FakeKeychain {
@@ -50,7 +41,7 @@ impl FakeKeychain {
             entries.insert(secrets::TELEGRAM_API_HASH, hash.to_owned());
             entries.insert(secrets::TELEGRAM_SESSION, session.to_owned());
         }
-        FakeKeychain { entries: RefCell::new(entries), fail_delete: None, fail_read: false, fail_write: false, written: RefCell::new(Vec::new()), replace_session_on_read: None, session_reads: RefCell::new(0) }
+        FakeKeychain { entries: RefCell::new(entries), fail_read: false, mutations: RefCell::new(Vec::new()) }
     }
     fn complete() -> FakeKeychain {
         FakeKeychain::new(Some((API_ID, HASH, SESSION)))
@@ -61,54 +52,33 @@ impl FakeKeychain {
     fn entries(&self) -> usize {
         self.entries.borrow().len()
     }
-    fn replacing_session_on_read(mut self, at: usize, replacement: &'static str) -> FakeKeychain {
-        self.replace_session_on_read = Some((at, replacement));
-        self
+    /// The three entries as they are, so a test can prove a run left them byte-identical.
+    fn snapshot(&self) -> HashMap<&'static str, String> {
+        self.entries.borrow().clone()
     }
-    fn failing_delete(mut self, key: &'static str) -> FakeKeychain {
-        self.fail_delete = Some(key);
-        self
+    fn unreadable() -> FakeKeychain {
+        FakeKeychain { fail_read: true, ..FakeKeychain::complete() }
+    }
+    /// The tripwire for a port this slice does not have: if a later slice re-adds a keychain mutation, its call lands
+    /// here and every test that reaches it panics with the attempt recorded.
+    #[allow(dead_code)]
+    fn write(&self, key: &str, _value: &str) -> Result<(), StoreError> {
+        self.mutations.borrow_mut().push(format!("write {key}"));
+        panic!("the executor must never write a keychain entry");
+    }
+    #[allow(dead_code)]
+    fn delete(&self, key: &str) -> Result<(), StoreError> {
+        self.mutations.borrow_mut().push(format!("delete {key}"));
+        panic!("the executor must never delete a keychain entry");
     }
 }
 
-/// The keychain names this file fakes, as `&'static str` (the fake's map key).
-fn telegram_key(key: &str) -> Option<&'static str> {
-    crate::telegrammigration::KEYCHAIN_ENTRIES.into_iter().find(|name| *name == key)
-}
-
-impl SecretStore for FakeKeychain {
+impl Keychain for FakeKeychain {
     fn read(&self, key: &str) -> Result<Option<String>, StoreError> {
         if self.fail_read {
             return Err(StoreError::Unavailable);
         }
-        if key == secrets::TELEGRAM_SESSION {
-            let mut reads = self.session_reads.borrow_mut();
-            *reads += 1;
-            if self.replace_session_on_read.is_some_and(|(at, _)| *reads == at) {
-                let (_, replacement) = self.replace_session_on_read.expect("checked just above");
-                self.entries.borrow_mut().insert(secrets::TELEGRAM_SESSION, replacement.to_owned());
-            }
-        }
         Ok(self.entries.borrow().get(key).cloned())
-    }
-    fn write(&self, key: &str, value: &str) -> Result<(), StoreError> {
-        if self.fail_write {
-            return Err(StoreError::Failed);
-        }
-        self.written.borrow_mut().push(key.to_owned());
-        if let Some(name) = telegram_key(key) {
-            self.entries.borrow_mut().insert(name, value.to_owned());
-        }
-        Ok(())
-    }
-    fn delete(&self, key: &str) -> Result<(), StoreError> {
-        if self.fail_delete == Some(key) {
-            return Err(StoreError::Failed);
-        }
-        if let Some(name) = telegram_key(key) {
-            self.entries.borrow_mut().remove(name);
-        }
-        Ok(())
     }
 }
 
@@ -117,13 +87,10 @@ impl SecretStore for FakeKeychain {
 struct FakeJournal {
     state: Option<MigrationState>,
     fail_save: bool,
-    /// The 1-based index of the save call that fails (a crash between the journal and the marker, for example).
+    /// The 1-based index of the save call that fails.
     fail_save_at: Option<usize>,
     corrupt: bool,
     saves: usize,
-    /// The durability re-confirmation fails (a journal that is visible but not on disk).
-    fail_confirm: bool,
-    confirms: usize,
 }
 
 impl FakeJournal {
@@ -145,13 +112,6 @@ impl Journal for FakeJournal {
             return Err(JournalError);
         }
         self.state = Some(state.clone());
-        Ok(())
-    }
-    fn confirm_durable(&mut self) -> Result<(), JournalError> {
-        self.confirms += 1;
-        if self.fail_confirm {
-            return Err(JournalError);
-        }
         Ok(())
     }
 }
@@ -207,7 +167,8 @@ fn burst(frames: &[Value]) -> Option<Vec<Value>> {
 }
 const TIMEOUT: Option<Vec<Value>> = None;
 
-/// Run the executor once. A fresh `Once` per call unless the test wants the same guard.
+/// Run the executor once. A fresh `Once` per call unless the test wants the same guard. The keychain is asserted
+/// untouched on the way out: the read-only port makes a mutation impossible and this keeps it impossible in practice.
 fn run_with(
     keychain: &FakeKeychain,
     engine: &mut FakeEngine,
@@ -216,7 +177,9 @@ fn run_with(
     state: EngineState,
 ) -> Outcome {
     let mut ports = Ports { keychain, engine, journal, once };
-    run_once(&mut ports, state)
+    let outcome = run_once(&mut ports, state);
+    assert!(keychain.mutations.borrow().is_empty(), "a run mutated the keychain: {:?}", keychain.mutations.borrow());
+    outcome
 }
 
 fn run(keychain: &FakeKeychain, engine: &mut FakeEngine, journal: &mut dyn Journal) -> Outcome {
@@ -228,60 +191,17 @@ fn journal_state(journal: &FakeJournal) -> MigrationState {
     journal.state.clone().expect("the state file was written")
 }
 
-// ---- (a) R1-001/R3-001: a MATCHING fingerprint from the fresh answer is what deletes and marks ------------------
-
-/// End to end: the engine answers the restore, the executor journals the fingerprint of the triple it sent, the FRESH
-/// presence answer carries that same fingerprint, and only then are the three entries deleted and the marker written.
-/// This is the test that connects `secret_status_answer`'s `proved:false` (the frame layer has no proof) with
-/// `presence_proved` (the host's construction): nothing deletes without it.
-#[test]
-fn a_matching_fingerprint_from_the_fresh_answer_deletes_and_marks_the_island() {
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![
-        burst(&[status(false)]),
-        burst(&[connected()]),
-        burst(&[status_stored(true, OUR_FP)]),
-    ]);
-    let outcome = run(&keychain, &mut engine, &mut journal);
-
-    assert_eq!(outcome, Outcome::Nothing);
-    assert_eq!(
-        engine.asks,
-        vec![
-            SecretId::telegram_session().status_line(),
-            agentclient::restore_line(API_ID.parse().unwrap(), HASH, &SecretValue::new(SESSION).unwrap()).unwrap(),
-            SecretId::telegram_session().status_line(),
-        ],
-        "one presence question, the restore, and the fresh presence question — in that order"
-    );
-    assert_eq!(keychain.entries(), 0, "all three entries are retired");
-    let saved = journal_state(&journal);
-    assert!(saved.migrated, "the marker is the last thing written");
-    assert!(saved.restore_acknowledged, "the journal was confirmed BEFORE the fresh question");
-    assert_eq!(saved.restore_fingerprint.as_deref(), Some(OUR_FP), "the proof of the triple we sent is journalled with the ack");
-    assert_eq!(saved.refused, None);
-    assert_eq!(saved.retry_budget, RETRY_BUDGET, "a successful run spends no budget");
+/// A journal that recorded a restore of OUR triple: the executor never builds a proof on top of it.
+fn acknowledged() -> MigrationState {
+    MigrationState { restore_acknowledged: true, ..MigrationState::default() }
 }
 
-#[test]
-fn the_journal_is_on_disk_before_the_fresh_presence_question() {
-    // Rule (k): the machine asks for the journal write and waits. The executor persists it synchronously and only then
-    // feeds the ack that opens the presence question; the fake journal records the order.
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Nothing);
-    assert_eq!(journal.saves, 2, "one journal write and one marker write");
-    assert!(journal.state.as_ref().is_some_and(|s| s.restore_acknowledged && s.migrated));
-}
-
-// ---- (b)/(c) no proof, or somebody else's -----------------------------------------------------------------------
+// ---- the copy-only core -------------------------------------------------------------------------------------------
 
 #[test]
 fn without_a_stored_fingerprint_the_run_only_copies() {
-    // Today's engine: R28 is not shipped, so no reply carries `stored`. The migration COPIES: keychain intact,
-    // no marker, and the outcome says so.
+    // Today's engine: R28 is not shipped, so no reply carries `stored`. The migration COPIES: keychain intact, no
+    // marker, no write, and the outcome says so.
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
     let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
@@ -292,40 +212,53 @@ fn without_a_stored_fingerprint_the_run_only_copies() {
     let saved = journal_state(&journal);
     assert!(saved.restore_acknowledged);
     assert!(!saved.migrated, "copy-only never writes the marker");
-    assert_eq!(engine.asks.len(), 3);
+    assert_eq!(journal.saves, 1, "the acknowledgement is the only write of the run");
+    assert_eq!(engine.asks.len(), 3, "one presence question, the restore, the fresh presence question");
 }
 
 #[test]
-fn a_different_stored_fingerprint_never_deletes() {
+fn the_journal_is_on_disk_before_the_fresh_presence_question() {
+    // Rule 1: the machine asks for the journal write and waits. The executor persists it synchronously and only then
+    // feeds the ack that opens the fresh question; the fake journal records the order.
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![
-        burst(&[status(false)]),
-        burst(&[connected()]),
-        burst(&[status_stored(true, FOREIGN_FP)]),
-    ]);
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
-    assert_eq!(keychain.entries(), 3);
-    assert!(!journal_state(&journal).migrated);
+    assert_eq!(journal.saves, 1, "one journal write and nothing else");
+    assert!(journal.state.as_ref().is_some_and(|s| s.restore_acknowledged && !s.migrated));
 }
 
 #[test]
-fn a_malformed_fingerprint_is_never_proof() {
+fn a_stored_fingerprint_that_matches_ours_still_only_copies() {
+    // The proof machinery exists in the machine and in `agentclient`, but this executor claims NO proof: even with a
+    // journal, an engine that says «present» and a `stored.fp` that is exactly ours, the run only copies. The machine
+    // answers `Action::Nothing`; the host reports `CopyOnly`; the keychain is untouched and no marker exists.
     let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![
-        burst(&[status(false)]),
-        burst(&[connected()]),
-        burst(&[status_malformed_fp()]),
-    ]);
+    let mut journal = FakeJournal::with(acknowledged());
+    let mut engine = FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
-    assert_eq!(keychain.entries(), 3, "a malformed fingerprint proves nothing");
+    assert_eq!(keychain.entries(), 3, "a matching fingerprint buys nothing here: retirement is a later slice");
+    assert_eq!(journal.saves, 0, "nothing is written either");
+    assert!(!journal_state(&journal).migrated, "and no marker");
+    assert_eq!(engine.asks.len(), 1, "one presence question, no restore");
 }
 
 #[test]
-fn the_restore_replys_fingerprint_is_never_the_proof() {
-    // R28 attaches `stored` to the restore reply too, but the proof must come from the FRESH presence answer: the
-    // restore reply describes what the engine stored BEFORE it restored, and reusing it would be a cached read.
+fn a_different_or_malformed_stored_fingerprint_never_changes_anything() {
+    for frame in [status_stored(true, FOREIGN_FP), status_malformed_fp()] {
+        let keychain = FakeKeychain::complete();
+        let mut journal = FakeJournal::with(acknowledged());
+        let mut engine = FakeEngine::scripted(vec![burst(&[frame.clone()])]);
+        assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly, "{frame}");
+        assert_eq!(keychain.entries(), 3, "{frame}");
+        assert!(!journal_state(&journal).migrated, "{frame}");
+    }
+}
+
+#[test]
+fn a_fingerprint_in_the_restore_reply_changes_nothing() {
+    // R28 attaches `stored` to the restore reply too. Here it can never be anything but a passenger: the executor
+    // claims no proof, so the reply's fingerprint is not even read.
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
     let mut engine = FakeEngine::scripted(vec![
@@ -334,16 +267,13 @@ fn the_restore_replys_fingerprint_is_never_the_proof() {
         burst(&[status(true)]),
     ]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
-    assert_eq!(keychain.entries(), 3, "the fresh answer had no proof, so nothing was deleted");
+    assert_eq!(keychain.entries(), 3, "nothing is retired");
 }
 
-// ---- (d) the broadcast the gate cannot tell from our answer ------------------------------------------------------
-
 #[test]
-fn a_broadcast_taken_by_the_gate_still_never_deletes_a_foreign_session() {
-    // R1-001: another client's `connected` lands in its own read before the engine's real refusal; the gate takes it,
-    // the journal is written, and the fresh presence proves the engine holds A session. Its fingerprint is not ours, so
-    // nothing is deleted even though the gate and the journal both said «ours».
+fn a_broadcast_taken_by_the_gate_still_never_touches_the_keychain() {
+    // Another client's `connected` lands in its own read before the engine's real refusal; the gate takes it, the
+    // journal is written, and the fresh presence answers. Nothing is deleted and nothing is written to the keychain.
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
     let mut engine = FakeEngine::scripted(vec![
@@ -361,7 +291,26 @@ fn a_broadcast_taken_by_the_gate_still_never_deletes_a_foreign_session() {
     assert!(!saved.migrated);
 }
 
-// ---- (e) a rotated session ---------------------------------------------------------------------------------------
+#[test]
+fn a_rotated_session_is_the_engines_and_the_keychain_is_never_written() {
+    // The engine persisted the rotated session itself before replying. The host answers `RotatedSessionStored(true)`
+    // because the reply was a well-formed `telegram_session` and writes NOTHING: the journal gains the ack, the
+    // keychain copy stays as it is (deprecated, untouched) and the run copies.
+    let keychain = FakeKeychain::complete();
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![
+        burst(&[status(false)]),
+        burst(&[json!({ "type": "telegram_session", "session": ROTATED })]),
+        burst(&[status(true)]),
+    ]);
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
+    assert_eq!(journal.saves, 1, "the acknowledgement only");
+    assert!(journal_state(&journal).restore_acknowledged);
+    assert!(!journal_state(&journal).migrated);
+    assert_eq!(keychain.snapshot().get(secrets::TELEGRAM_SESSION).map(String::as_str), Some(SESSION), "the keychain copy is untouched");
+    assert_eq!(keychain.entries(), 3);
+    assert_eq!(engine.asks.len(), 3);
+}
 
 #[test]
 fn within_one_burst_the_refusal_wins_over_a_broadcast() {
@@ -369,98 +318,29 @@ fn within_one_burst_the_refusal_wins_over_a_broadcast() {
     // executor must feed the frame the gate NAMED, never the first frame of the burst.
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![
-        burst(&[status(false)]),
-        burst(&[connected(), error("telegram_session_invalid")]),
-    ]);
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected(), error("telegram_session_invalid")])]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::TelegramSessionInvalid));
     assert_eq!(journal_state(&journal).refused, Some(Code::TelegramSessionInvalid));
     assert_eq!(keychain.entries(), 3);
     assert_eq!(engine.asks.len(), 2, "the refusal ends the run: no further question");
 }
 
-#[test]
-fn a_rotated_session_is_stored_first_and_compared_by_its_own_fingerprint() {
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![
-        burst(&[status(false)]),
-        burst(&[json!({ "type": "telegram_session", "session": ROTATED })]),
-        burst(&[status_stored(true, ROTATED_FP)]),
-    ]);
-    assert_ne!(OUR_FP, ROTATED_FP, "the two fingerprints are different, so the comparison is real");
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Nothing);
-    assert_eq!(
-        journal_state(&journal).restore_fingerprint.as_deref(),
-        Some(ROTATED_FP),
-        "the journal describes the rotated session the engine now holds, not the one we sent"
-    );
-    assert_eq!(
-        keychain.written.borrow().as_slice(),
-        [secrets::TELEGRAM_SESSION],
-        "the rotated session replaced the keychain copy BEFORE anything was deleted"
-    );
-    assert_eq!(keychain.entries(), 0, "and then the whole triple was retired");
-    assert!(journal_state(&journal).migrated);
-}
+// ---- the journal write is the gate -------------------------------------------------------------------------------
 
 #[test]
-fn a_replacement_that_appears_during_the_restore_is_never_overwritten() {
-    // A writer re-authorises the session while our restore is in flight, so by the time the engine answers with a rotated
-    // session the entry is not the one we sent. The rotated write is compare-before-write: nothing is written, nothing is
-    // journalled, nothing is deleted, no marker, `failed`, and the replacement is untouched.
-    let keychain = FakeKeychain::complete().replacing_session_on_read(2, REPLACEMENT);
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[json!({ "type": "telegram_session", "session": ROTATED })])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!((keychain.written.borrow().len(), keychain.entries()), (0, 3), "the replacement is the person's");
-    assert_eq!(keychain.read(secrets::TELEGRAM_SESSION).unwrap().as_deref(), Some(REPLACEMENT));
-    assert_eq!((journal.saves, journal.state.is_some()), (0, false), "no journal, so no proof and no deletion ever");
-    assert_eq!(engine.asks.len(), 2, "nothing is asked after the failed store");
-}
-
-#[test]
-fn a_replacement_that_appears_between_the_check_and_a_delete_stops_the_loop() {
-    // The all-or-nothing pre-check passed, then the session is replaced right before its own delete. The loop stops: the
-    // two entries already deleted stay deleted, the replacement is kept, no marker, `failed`.
-    let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
-    let keychain = FakeKeychain::complete().replacing_session_on_read(3, REPLACEMENT);
-    let mut journal = FakeJournal::with(journalled);
-    assert_eq!(run(&keychain, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!((keychain.entries(), journal_state(&journal).migrated), (1, false), "the replacement is kept, no marker");
-    assert_eq!(keychain.read(secrets::TELEGRAM_SESSION).unwrap().as_deref(), Some(REPLACEMENT));
-}
-
-#[test]
-fn a_rotated_copy_that_cannot_be_stored_deletes_nothing() {
-    let keychain = FakeKeychain { fail_write: true, ..FakeKeychain::complete() };
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![
-        burst(&[status(false)]),
-        burst(&[json!({ "type": "telegram_session", "session": ROTATED })]),
-    ]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!(keychain.entries(), 3, "a rotated session that could not be stored is never journalled or deleted");
-    assert!(journal.state.is_none());
-    assert_eq!(engine.asks.len(), 2, "nothing is asked after the failed store");
-}
-
-// ---- (f) the journal write is the gate ---------------------------------------------------------------------------
-
-#[test]
-fn a_journal_write_that_fails_stops_the_run_before_anything_is_deleted() {
+fn a_journal_write_that_fails_stops_the_run() {
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal { fail_save: true, ..FakeJournal::default() };
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status_stored(true, OUR_FP)])]);
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
     let outcome = run(&keychain, &mut engine, &mut journal);
 
     assert_eq!(outcome, Outcome::Surface(Code::Failed));
-    assert_eq!(keychain.entries(), 3, "nothing is deleted on a journal that is not on disk");
+    assert_eq!(keychain.entries(), 3, "nothing is touched on a journal that is not on disk");
     assert!(journal.state.is_none(), "the unconfirmed journal is not trusted in memory either");
     assert_eq!(engine.asks.len(), 2, "the fresh presence question is never asked");
 }
 
-// ---- (g) the retry budget is the host's --------------------------------------------------------------------------
+// ---- the retry budget is the host's ------------------------------------------------------------------------------
 
 #[test]
 fn an_unreachable_engine_spends_the_persisted_budget_then_surfaces_unavailable() {
@@ -503,16 +383,14 @@ fn a_rate_limited_restore_retries_with_its_own_code_and_ends_with_it() {
 fn a_presence_read_that_times_out_is_unknown_and_retries() {
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![TIMEOUT, burst(&[status(false)]), burst(&[status_stored(true, OUR_FP)])]);
-    // First run: the presence read times out -> Unknown -> RetryLater, and the budget is persisted.
+    let mut engine = FakeEngine::scripted(vec![TIMEOUT, burst(&[status(false)]), burst(&[status(true)])]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::RetryLater { retries_left: RETRY_BUDGET - 1, code: None });
     assert_eq!(keychain.entries(), 3, "a lost answer proves nothing");
-    // Second run: the question is asked again and the run completes.
-    let mut fresh = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut fresh, &mut journal), Outcome::Nothing);
+    let mut fresh = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
+    assert_eq!(run(&keychain, &mut fresh, &mut journal), Outcome::CopyOnly);
 }
 
-// ---- (h)/(i) the two island-only readings ------------------------------------------------------------------------
+// ---- the two island-only readings ---------------------------------------------------------------------------------
 
 #[test]
 fn a_session_conflict_touches_nothing_and_returns_the_code() {
@@ -520,7 +398,7 @@ fn a_session_conflict_touches_nothing_and_returns_the_code() {
     let mut journal = FakeJournal::default();
     let mut engine = FakeEngine::scripted(vec![burst(&[status_stored(true, FOREIGN_FP)])]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::SessionConflict));
-    assert_eq!(keychain.entries(), 3, "no journal, no restore, no deletion, no marker");
+    assert_eq!(keychain.entries(), 3, "no journal, no restore, no write, no marker");
     assert!(journal.state.is_none(), "nothing is persisted for a conflict");
     assert_eq!(engine.asks.len(), 1);
 }
@@ -528,12 +406,7 @@ fn a_session_conflict_touches_nothing_and_returns_the_code() {
 #[test]
 fn a_journalled_ownership_with_an_empty_store_is_session_lost() {
     let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal::with(MigrationState {
-        restore_acknowledged: true,
-        restore_fingerprint: Some(OUR_FP.to_owned()),
-        restore_entries: Some(our_entries()),
-        ..MigrationState::default()
-    });
+    let mut journal = FakeJournal::with(acknowledged());
     let mut engine = FakeEngine::scripted(vec![burst(&[status(false)])]);
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::SessionLost));
     assert_eq!(keychain.entries(), 3, "the only durable copy stays");
@@ -541,7 +414,7 @@ fn a_journalled_ownership_with_an_empty_store_is_session_lost() {
     assert_eq!(engine.asks.len(), 1, "nothing is re-sent");
 }
 
-// ---- (j)/(k) the file decides -------------------------------------------------------------------------------------
+// ---- the file decides ----------------------------------------------------------------------------------------------
 
 #[test]
 fn a_corrupt_state_file_surfaces_failed_and_touches_nothing() {
@@ -585,102 +458,26 @@ fn an_already_migrated_island_answers_nothing() {
 }
 
 #[test]
+fn a_marked_island_answers_nothing_before_reading_the_keychain() {
+    // Rule 7: the marker is honoured BEFORE the keychain, so a marked island whose keychain cannot be read is done
+    // (and a marked island never has its keychain read at all).
+    let keychain = FakeKeychain::unreadable();
+    let mut journal = FakeJournal::with(MigrationState { migrated: true, ..MigrationState::default() });
+    let mut engine = FakeEngine::scripted(Vec::new());
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Nothing);
+    assert!(engine.asks.is_empty(), "nothing is asked");
+}
+
+#[test]
 fn a_second_run_in_one_process_never_executes() {
     let keychain = FakeKeychain::complete();
     let mut journal = FakeJournal::default();
     let once = Once::new();
-    let mut first = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run_with(&keychain, &mut first, &mut journal, &once, EngineState::Reachable), Outcome::Nothing);
+    let mut first = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
+    assert_eq!(run_with(&keychain, &mut first, &mut journal, &once, EngineState::Reachable), Outcome::CopyOnly);
     let mut second = FakeEngine::default();
     assert_eq!(run_with(&keychain, &mut second, &mut journal, &once, EngineState::Reachable), Outcome::AlreadyRan);
     assert!(second.asks.is_empty(), "the second attempt is refused before it can ask anything");
-}
-
-// ---- (l) a deletion that fails midway CONVERGES on the next run ---------------------------------------------------
-
-#[test]
-fn a_halfway_delete_converges_on_the_next_run_with_the_journalled_fingerprint() {
-    // The engine proved ownership and the journal is durable; one of the three deletions refuses. No marker.
-    let mut keychain = FakeKeychain::complete().failing_delete(secrets::TELEGRAM_API_HASH);
-    let mut journal = FakeJournal::default();
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!(keychain.entries(), 1, "the refused entry stays; the other two are gone");
-    let saved = journal_state(&journal);
-    assert!(saved.restore_acknowledged);
-    assert!(!saved.migrated, "the marker waits for every entry");
-
-    // Next run: the keychain is PARTIAL, so it cannot fingerprint anything — and it does not have to. The journal kept
-    // the fingerprint of the triple we sent, the fresh answer carries the same one, the leftovers are deleted (a missing
-    // entry is ok) and the marker closes the move. This is the row the durable fingerprint exists for.
-    keychain.fail_delete = None;
-    let mut second = FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut second, &mut journal), Outcome::Nothing);
-    assert_eq!(keychain.entries(), 0, "the leftover is retired");
-    assert!(journal_state(&journal).migrated, "and the marker is written");
-    assert_eq!(second.asks.len(), 1, "one fresh presence question, and nothing was re-sent");
-}
-
-#[test]
-fn a_crash_between_the_deletions_and_the_marker_converges_on_the_next_run() {
-    // First run: every deletion reported ok and the MARKER write failed (the second save of the run). The keychain is
-    // empty and the journal — acknowledgement AND fingerprint — is durable.
-    let keychain = FakeKeychain::complete();
-    let mut journal = FakeJournal { fail_save_at: Some(2), ..FakeJournal::default() };
-    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!(keychain.entries(), 0, "the deletions had already happened");
-    let saved = journal_state(&journal);
-    assert!(saved.restore_acknowledged);
-    assert_eq!(saved.restore_fingerprint.as_deref(), Some(OUR_FP));
-    assert!(!saved.migrated);
-
-    // Next run: an EMPTY keychain needs no fingerprint of its own; the journalled one still matches the engine, the
-    // idempotent deletions are re-issued (all missing = ok) and the marker is written.
-    let mut second = FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]);
-    assert_eq!(run(&keychain, &mut second, &mut journal), Outcome::Nothing);
-    assert_eq!(journal.confirms, 2, "EVERY run that deletes re-confirms, including the one that loads the journal");
-    assert!(journal_state(&journal).migrated, "the marker closes the move");
-    assert_eq!(second.asks.len(), 1, "one fresh presence question, and no restore is re-sent");
-}
-
-#[test]
-fn a_replacement_triple_in_the_keychain_is_never_deleted() {
-    let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
-    let stored = |keychain: &FakeKeychain, journal: &mut FakeJournal| run(keychain, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), journal);
-    // ALL-OR-NOTHING: another account's triple (all three differ) ⇒ nothing deleted, no marker, the run surfaces failed.
-    let other = FakeKeychain::new(Some(("20405129", "9f3c1d9ae2b74c05d61fa8b3c0e7d294", ROTATED)));
-    let mut journal = FakeJournal::with(journalled.clone());
-    assert_eq!(stored(&other, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!((other.entries(), journal_state(&journal).migrated), (3, false), "the replacement is the person's");
-    let ours = FakeKeychain::complete();
-    ours.write(secrets::TELEGRAM_SESSION, ROTATED).unwrap();
-    let mut journal = FakeJournal::with(journalled.clone());
-    assert_eq!(stored(&ours, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!((ours.entries(), journal_state(&journal).migrated), (3, false), "one different present entry keeps them all");
-    let partial = FakeKeychain::new(Some((API_ID, HASH, ROTATED)));
-    partial.write(secrets::TELEGRAM_SESSION, SESSION).unwrap();
-    partial.delete(secrets::TELEGRAM_API_ID).unwrap();
-    let mut journal = FakeJournal::with(journalled.clone());
-    assert_eq!(stored(&partial, &mut journal), Outcome::Nothing);
-    assert_eq!((partial.entries(), journal_state(&journal).migrated), (0, true), "the remaining entries were ours");
-    // One REMAINING entry replaced after a partial delete: nothing is deleted, no marker.
-    let partial = FakeKeychain::new(Some((API_ID, HASH, ROTATED)));
-    partial.delete(secrets::TELEGRAM_API_HASH).unwrap();
-    let mut journal = FakeJournal::with(journalled);
-    assert_eq!(stored(&partial, &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!((partial.entries(), journal_state(&journal).migrated), (2, false), "the api id and the replaced session stay");
-}
-
-// ---- (m) a refusal nobody can fix is recorded and never re-sent ---
-
-#[test]
-fn a_deletion_needs_the_journal_reconfirmed_as_durable() {
-    let keychain = FakeKeychain::complete();
-    let journalled = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
-    let mut journal = FakeJournal { fail_confirm: true, ..FakeJournal::with(journalled) };
-    assert_eq!(run(&keychain, &mut FakeEngine::scripted(vec![burst(&[status_stored(true, OUR_FP)])]), &mut journal), Outcome::Surface(Code::Failed));
-    assert_eq!((keychain.entries(), journal.confirms, journal_state(&journal).migrated), (3, 1, false), "an unconfirmed journal deletes nothing");
 }
 
 #[test]
@@ -699,11 +496,9 @@ fn a_recorded_refusal_is_never_resent() {
     assert_eq!(keychain.entries(), 3);
 }
 
-// ---- an unreadable keychain ----------------------------------------------------------------------------------------
-
 #[test]
 fn an_unreadable_keychain_touches_nothing() {
-    let keychain = FakeKeychain { fail_read: true, ..FakeKeychain::complete() };
+    let keychain = FakeKeychain::unreadable();
     let mut journal = FakeJournal::default();
     let mut engine = FakeEngine::default();
     assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Surface(Code::Unavailable));
@@ -712,7 +507,53 @@ fn an_unreadable_keychain_touches_nothing() {
     assert!(journal.state.is_none(), "no state is invented for a keychain nobody could read");
 }
 
-// ---- (n) no credential ever reaches a Debug line -------------------------------------------------------------------
+// ---- the keychain is never mutated---------------------------------------------------------------------------------
+
+#[test]
+fn every_run_leaves_the_keychain_byte_identical() {
+    // The end-to-end tripwire: the copy-only path and the rotated path, before/after. The port has no mutation and the
+    // fake would panic on one; this is what the person's credential actually sees.
+    let keychain = FakeKeychain::complete();
+    let before = keychain.snapshot();
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![burst(&[status(false)]), burst(&[connected()]), burst(&[status(true)])]);
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
+    assert_eq!(keychain.snapshot(), before, "the copy-only run changed the keychain");
+    let mut journal = FakeJournal::default();
+    let mut engine = FakeEngine::scripted(vec![
+        burst(&[status(false)]),
+        burst(&[json!({ "type": "telegram_session", "session": ROTATED })]),
+        burst(&[status_stored(true, OUR_FP)]),
+    ]);
+    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::CopyOnly);
+    assert_eq!(keychain.snapshot(), before, "the rotated run changed the keychain");
+    assert!(keychain.mutations.borrow().is_empty());
+}
+
+#[test]
+fn a_deletion_request_is_answered_nothing_deleted_and_fails_the_run() {
+    // DEFENSIVE: the executor never builds a proof, so `DeleteKeychainEntries` is unreachable in production. Its answer
+    // is `DeleteReport::all(false)`, and this is what the machine does with that report: `failed`, no marker.
+    let triple = Triple::new(API_ID.parse().unwrap(), HASH, SESSION).unwrap();
+    let mut migration = Migration::new();
+    let ctx = Context {
+        keychain: KeychainState::Complete(triple),
+        engine: EngineState::Reachable,
+        telegram: TelegramState::Disconnected,
+        marker: false,
+        restore_acknowledged: true,
+        retry_budget: RETRY_BUDGET,
+    };
+    assert_eq!(migration.plan(&ctx), vec![Action::AskSecretStatus]);
+    assert_eq!(migration.observe(Event::SecretStatus(StatusAnswer::Present { proved: true })), vec![Action::DeleteKeychainEntries]);
+    assert_eq!(migration.observe(Event::KeychainDeleted(DeleteReport::all(false))), vec![Action::Surface(Code::Failed)]);
+    // And the mapping the executor uses for both unreachable requests is exactly this one.
+    assert_eq!(unreachable(&Action::DeleteKeychainEntries), Some(Event::KeychainDeleted(DeleteReport::all(false))));
+    assert_eq!(unreachable(&Action::WriteMarker), Some(Event::MarkerWritten(false)));
+    assert_eq!(unreachable(&Action::Nothing), None);
+}
+
+// ---- no credential ever reaches a Debug line -----------------------------------------------------------------------
 
 #[test]
 fn no_credential_reaches_a_debug_line_or_an_outcome() {
@@ -724,14 +565,7 @@ fn no_credential_reaches_a_debug_line_or_an_outcome() {
         Outcome::Refused(Code::TelegramSessionInvalid),
         Outcome::AlreadyRan,
     ];
-    let state = MigrationState {
-        migrated: true,
-        restore_acknowledged: true,
-        restore_fingerprint: Some(OUR_FP.to_owned()),
-        restore_entries: Some(our_entries()),
-        refused: Some(Code::Failed),
-        retry_budget: 0,
-    };
+    let state = MigrationState { migrated: true, restore_acknowledged: true, refused: Some(Code::Failed), retry_budget: 0 };
     let printed: Vec<String> = outcomes.iter().map(|o| format!("{o:?}")).chain([format!("{state:?}"), format!("{:?}", FileState::new("/nowhere"))]).collect();
     for line in printed {
         for secret in [HASH, SESSION, ROTATED] {
@@ -758,17 +592,9 @@ fn fresh_dir(tag: &str) -> PathBuf {
 
 fn state_text(state: &MigrationState) -> String {
     format!(
-        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"restoreFingerprint\":{},\"restoreEntries\":{},\"refused\":{},\"retryBudget\":{}}}",
+        "{{\"version\":1,\"migrated\":{},\"restoreAcknowledged\":{},\"refused\":{},\"retryBudget\":{}}}",
         state.migrated,
         state.restore_acknowledged,
-        match &state.restore_fingerprint {
-            Some(fingerprint) => format!("\"{fingerprint}\""),
-            None => "null".to_owned(),
-        },
-        match &state.restore_entries {
-            Some([api_id, api_hash, session]) => format!("{{\"apiId\":\"{api_id}\",\"apiHash\":\"{api_hash}\",\"session\":\"{session}\"}}"),
-            None => "null".to_owned(),
-        },
         match state.refused {
             Some(code) => format!("\"{}\"", code.as_str()),
             None => "null".to_owned(),
@@ -783,26 +609,12 @@ fn the_state_file_round_trips_private_and_atomically() {
     let mut file = FileState::new(&dir);
     assert_eq!(FileState::load(&file), Ok(None), "an absent file is not an error: a first run starts from defaults");
     assert_eq!(file.load(), Ok(None));
-    let state = MigrationState {
-        migrated: false,
-        restore_acknowledged: true,
-        restore_fingerprint: Some(OUR_FP.to_owned()),
-        restore_entries: Some(our_entries()),
-        refused: None,
-        retry_budget: 2,
-    };
+    let state = MigrationState { migrated: false, restore_acknowledged: true, refused: None, retry_budget: 2 };
     file.save(&state).expect("the state file is written");
     assert_eq!(std::fs::read_to_string(dir.join(STATE_FILE)).unwrap(), state_text(&state), "the persisted shape is the contract");
     assert_eq!(file.load(), Ok(Some(state)));
     // The marker and the refusal persist their own shapes, and only the file is left behind (no temp file).
-    let marked = MigrationState {
-        migrated: true,
-        restore_acknowledged: true,
-        restore_fingerprint: Some(ROTATED_FP.to_owned()),
-        restore_entries: Some([entry_digest("apiId", API_ID), entry_digest("apiHash", HASH), entry_digest("session", ROTATED)]),
-        refused: Some(Code::TelegramSessionInvalid),
-        retry_budget: 0,
-    };
+    let marked = MigrationState { migrated: true, restore_acknowledged: true, refused: Some(Code::TelegramSessionInvalid), retry_budget: 0 };
     file.save(&marked).expect("the marker is written");
     assert_eq!(file.load(), Ok(Some(marked)));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "the temp file is renamed, never left behind");
@@ -868,29 +680,23 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
         "{not json",
         "[]",
         "{}",
-        // Version 2 is not ours, and the FIVE-key shape of the previous slice is not either (version stayed 1, and no
-        // file with the old shape ever existed on disk: this is a compatibility guard, not a migration).
-        "{\"version\":2,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":3,\"extra\":true}",
-        "{\"version\":1,\"migrated\":\"yes\",\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":0,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":3}",
-        // The pair IS the durable proof: an acknowledgement without its fingerprint (or a fingerprint without the
-        // acknowledgement) is a file this host never writes.
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"NOT-A-FINGERPRINT\",\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce8\",\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6B19ABC974AEDF269C0D3C57EC1BCE89\",\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"restoreEntries\":null,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"restoreEntries\":{\"apiId\":\"bda1067de101a2e03b072363524b41e9\",\"apiHash\":\"7865bc3c3fb5cbbd7367ae9c2ebc4a08\",\"session\":\"NOT-A-DIGEST\"},\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":7,\"refused\":null,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":7,\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":\"rate_limited\",\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":\"session_conflict\",\"retryBudget\":3}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":4}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":-1}",
-        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"refused\":null,\"retryBudget\":3.5}",
+        // Version 2 is not ours.
+        "{\"version\":2,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
+        // The SEVEN-key shape this branch wrote before the simplification, and the SIX-key one: no compatibility path
+        // exists, because the only writer of that shape is this unmerged branch itself (README, REG-001).
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"restoreFingerprint\":null,\"restoreEntries\":null,\"refused\":null,\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":true,\"restoreFingerprint\":\"6b19abc974aedf269c0d3c57ec1bce89\",\"refused\":null,\"retryBudget\":3}",
+        // An extra key is a file this host never writes.
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3,\"extra\":true}",
+        "{\"version\":1,\"migrated\":\"yes\",\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":0,\"refused\":null,\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":7,\"retryBudget\":3}",
+        // A retryable code, or one only the island can read, is not a refusal the host writes.
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":\"rate_limited\",\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":\"session_conflict\",\"retryBudget\":3}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":4}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":-1}",
+        "{\"version\":1,\"migrated\":false,\"restoreAcknowledged\":false,\"refused\":null,\"retryBudget\":3.5}",
     ] {
         std::fs::write(&path, text).unwrap();
         // A real state file is 0600: without this the MODE would refuse every shape and the parser would never be
@@ -915,37 +721,19 @@ fn a_corrupt_state_file_fails_closed_in_every_shape() {
 
 #[test]
 fn a_failed_directory_step_is_never_a_confirmation() {
-    // The four call sites (ack, marker, refusal, budget): a failed directory step is an error at each of them.
-    let ack = MigrationState { restore_acknowledged: true, restore_fingerprint: Some(OUR_FP.to_owned()), restore_entries: Some(our_entries()), ..MigrationState::default() };
-    for (tag, kind, journalled, bursts, engine, expected, kept) in [
-        ("dirs-ack", 1, None, vec![burst(&[status(false)]), burst(&[connected()])], EngineState::Reachable, Outcome::Surface(Code::Failed), 3),
-        ("dirs-marker", 2, Some(ack), vec![burst(&[status_stored(true, OUR_FP)])], EngineState::Reachable, Outcome::Surface(Code::Failed), 0),
-        ("dirs-refusal", 1, None, vec![burst(&[status(false)]), burst(&[error("telegram_session_invalid")])], EngineState::Reachable, Outcome::Surface(Code::Failed), 3),
-        ("dirs-budget", 2, None, Vec::new(), EngineState::Unreachable, Outcome::RetryLater { retries_left: RETRY_BUDGET, code: None }, 3),
+    // The three call sites of a journal save (ack, refusal, budget): a failed directory step is an error at each.
+    for (tag, kind, bursts, engine, expected, written, kept) in [
+        ("dirs-ack", 1, vec![burst(&[status(false)]), burst(&[connected()])], EngineState::Reachable, Outcome::Surface(Code::Failed), false, 3),
+        ("dirs-refusal", 1, vec![burst(&[status(false)]), burst(&[error("telegram_session_invalid")])], EngineState::Reachable, Outcome::Surface(Code::Failed), false, 3),
+        ("dirs-budget", 2, Vec::new(), EngineState::Unreachable, Outcome::RetryLater { retries_left: RETRY_BUDGET, code: None }, false, 3),
     ] {
         let dir = fresh_dir(tag);
         let mut file = FileState::new(&dir);
-        if let Some(state) = &journalled {
-            file.save(state).expect("the pre-written journal");
-        }
         fail_dir(kind);
         let (keychain, mut scripted) = (FakeKeychain::complete(), FakeEngine::scripted(bursts));
-        assert_eq!((run_with(&keychain, &mut scripted, &mut file, &Once::new(), engine), keychain.entries()), (expected, kept), "{tag}");
+        assert_eq!((run_with(&keychain, &mut scripted, &mut file, &Once::new(), engine), file.load().unwrap().is_some(), keychain.entries()), (expected, written, kept), "{tag}");
         let _ = std::fs::remove_dir_all(dir);
     }
-}
-
-#[test]
-fn confirm_durable_propagates_every_sync_error() {
-    let dir = fresh_dir("confirm-durable");
-    let mut file = FileState::new(&dir);
-    file.save(&MigrationState::default()).expect("the journal is written");
-    assert_eq!(FileState::confirm_durable(&mut FileState::new(&dir)), Ok(()), "a durable journal confirms");
-    for kind in [3, 4, 5] {
-        fail_dir(kind);
-        assert_eq!(FileState::confirm_durable(&mut FileState::new(&dir)), Err(StateError), "kind {kind}");
-    }
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -961,16 +749,6 @@ fn an_unconfirmed_first_journal_is_removed_and_a_previous_state_stays() {
     assert_eq!(file.save(&MigrationState { retry_budget: 1, ..previous.clone() }), Err(StateError));
     assert_eq!(FileState::new(&dir).load().map(|state| state.is_some_and(|state| state.retry_budget == 1)), Ok(true), "kept, not unlinked");
     let _ = std::fs::remove_dir_all(dir);
-}
-
-#[test]
-fn a_marked_island_answers_nothing_before_reading_the_keychain() {
-    // R3-002: the marker is honoured BEFORE the keychain, so a marked island whose keychain cannot be read is done.
-    let keychain = FakeKeychain { fail_read: true, ..FakeKeychain::complete() };
-    let mut journal = FakeJournal::with(MigrationState { migrated: true, ..MigrationState::default() });
-    let mut engine = FakeEngine::scripted(Vec::new());
-    assert_eq!(run(&keychain, &mut engine, &mut journal), Outcome::Nothing);
-    assert!(engine.asks.is_empty(), "nothing is asked");
 }
 
 #[test]
@@ -1005,12 +783,7 @@ fn a_group_or_world_writable_directory_is_never_written() {
 fn a_failed_write_keeps_the_previous_state_untouched() {
     let dir = fresh_dir("failed-write");
     let mut file = FileState::new(&dir);
-    let first = MigrationState {
-        restore_acknowledged: true,
-        restore_fingerprint: Some(OUR_FP.to_owned()),
-        restore_entries: Some(our_entries()),
-        ..MigrationState::default()
-    };
+    let first = MigrationState { restore_acknowledged: true, ..MigrationState::default() };
     file.save(&first).unwrap();
     let before = std::fs::read(dir.join(STATE_FILE)).unwrap();
     // A leftover temp file under OUR name makes the next create_new fail: the write is refused and the old file stays.

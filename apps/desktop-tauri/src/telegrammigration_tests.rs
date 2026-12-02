@@ -806,9 +806,9 @@ fn brute_force_check(ctx: &Context, m: &Migration, actions: &[Action], path: &Pa
     assert!(surfaces <= 1, "two `Surface` actions in one decision: {actions:?}");
     // (a)/(m) a deletion needs all three facts: a fresh `present:true` answering the open question, the ownership
     // journal, and the ENGINE's proof of ownership travelling in that very answer (R1-001: a fresh presence proves «a
-    // session exists», never «it is ours»). `proved` is the HOST's construction (journalled `restoreFingerprint` ==
-    // `stored.fp`), so this walk covers the machine's transitions; the host's ability to reach them is proved end to end
-    // in `telegrammigration_host_tests`.
+    // session exists», never «it is ours»). `proved` is the CALLER's construction, and the copy-only host never builds
+    // one (`StatusAnswer::Present { proved: false }` always), so these transitions are a machine capability the
+    // production executor does not reach; `telegrammigration_host_tests` proves the host's own paths.
     assert!(!deletes || path.answer == Some(present()), "a deletion without a freshly proved `present` answer: {actions:?}");
     assert!(!deletes || owned, "a deletion without a durable ownership journal: {actions:?}");
     // (m) the proof is part of the answer, so there is no plan-time flag a caller could set on its own: the walk above

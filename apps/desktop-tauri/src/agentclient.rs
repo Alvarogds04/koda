@@ -256,6 +256,7 @@ pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate
 /// lowercase hex of the first 16 bytes of `SHA-256("abito.telegram.stored/v1" NUL apiId decimal NUL apiHash NUL
 /// session)`. `api_id` is the DECIMAL text, exactly as it travels on the wire, so the host and the engine hash the same
 /// bytes. It is a hash, not a secret: nothing here ever prints the session, and the caller never sends the result back.
+/// **Not used by the executor yet**: the copy-only host claims no proof (README «S2b-2a»); this is the R28 contract.
 pub fn session_fingerprint(api_id: &str, api_hash: &str, session: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -273,6 +274,7 @@ pub fn session_fingerprint(api_id: &str, api_hash: &str, session: &str) -> Strin
 /// `SHA-256("koda.telegram.entry/v1" NUL name NUL value)`, `name` one of `apiId`, `apiHash`, `session`. The engine's
 /// `stored.fp` says what the ENGINE holds; this says which keychain ENTRY may be deleted, so a replaced triple (another
 /// account, or a session the person re-authorised) is never deleted. A hash: no caller prints the value it digests.
+/// **Not used yet**: the read-only host has no deletion to bind (README «S2b-2a»).
 pub fn entry_digest(name: &str, value: &str) -> String {
     use sha2::{Digest as _, Sha256};
     let bytes = [b"koda.telegram.entry/v1".as_slice(), &[0], name.as_bytes(), &[0], value.as_bytes()].concat();
@@ -282,7 +284,8 @@ pub fn entry_digest(name: &str, value: &str) -> String {
 /// The OPTIONAL `stored:{"fp":"<32 lowercase hex>"}` of a reply of the asking connection (R28), or `None` for anything
 /// else. A malformed fingerprint is NEVER proof: it is ignored, exactly like an absent one, so a broken or hostile
 /// engine cannot turn a `present:true` into a deletion. The caller decides WHICH reply may carry it — this parser has
-/// no opinion about broadcasts, and the executor reads it only from a presence answer it just asked for.
+/// no opinion about broadcasts, and a host that claims a proof reads it only from a presence answer it just asked for
+/// (the copy-only executor reads it nowhere: it claims none).
 pub fn parse_stored_fingerprint(frame: &Value) -> Option<&str> {
     let fingerprint = frame.get("stored")?.get("fp")?.as_str()?;
     let shaped = fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
