@@ -51,13 +51,21 @@ fn before_start_the_daemon_gets_nothing_and_after_it_gets_a_loopback_url_and_a_t
 
 // ---- K3-09 M6a-3: the file the engine reads --------------------------------------------------------------
 
+/// R1-001 (blocker): the same contract as the endpoint fixture root — an unpredictable name under the OS temp dir, CREATED
+/// with `create_dir` (an existing path FAILS instead of being adopted, so a planted directory or symlink is never reused and
+/// followed) and 0700, with every setup error PROPAGATED so it fails the test instead of writing through a planted path.
 fn tmp_root(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("koda-m6a3-host-{}-{name}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    use ring::rand::SecureRandom;
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut bytes = [0u8; 8];
+    ring::rand::SystemRandom::new().fill(&mut bytes).expect("the OS random source is unavailable");
+    let dir = std::env::temp_dir().join(format!("koda-m6a3-host-{}-{}-{n}-{name}", std::process::id(), u64::from_le_bytes(bytes)));
+    std::fs::create_dir(&dir).expect("a fresh, private fixture root"); // create_dir, NOT create_dir_all: never reused
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("0700 on the fixture root");
     }
     dir
 }
@@ -184,9 +192,10 @@ fn an_identical_endpoint_goes_through_the_writer_so_a_failed_directory_sync_is_n
     }
     // The gate open: the same bytes ARE durable now, so the writer says `unchanged` and the host repeats it, not `written`.
     assert_eq!(publish(Some(&root), true, &wanted(41005)), Published::Unchanged);
-    assert_eq!(publish(Some(&tmp_root("sync-open")), true, &wanted(41006)), Published::Written, "and a first publication is still `written`");
+    let opened = tmp_root("sync-open");
+    assert_eq!(publish(Some(&opened), true, &wanted(41006)), Published::Written, "and a first publication is still `written`");
     let _ = std::fs::remove_dir_all(&root);
-    let _ = std::fs::remove_dir_all(tmp_root("sync-open"));
+    let _ = std::fs::remove_dir_all(&opened);
 }
 
 // R1-002 (the UI decision): «saved» (the option) and «published» (the engine's file) differ, and the status is closed/token-free.

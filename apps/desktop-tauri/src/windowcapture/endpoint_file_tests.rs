@@ -2,17 +2,60 @@
 use super::{load, parse, path, port_of, save, text, valid_token, valid_url, Code, Endpoint, Load, Saved, MAX_BYTES};
 use std::path::PathBuf;
 
+/// R1-001 (blocker): the pid repeats and so does a test name, so a shared /tmp knew every fixture path in advance.
+fn nonce() -> u64 {
+    use ring::rand::SecureRandom;
+    let mut bytes = [0u8; 8];
+    ring::rand::SystemRandom::new().fill(&mut bytes).expect("the OS random source is unavailable");
+    u64::from_le_bytes(bytes)
+}
+
 fn tmp(name: &str) -> PathBuf {
     // The island root is a private directory of ours (0700); a world-readable temp dir is refused before anything is
-    // written, which the `NoRoot` test below pins separately.
-    let dir = std::env::temp_dir().join(format!("koda-m6a3-{}-{name}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    // written, which the `NoRoot` test below pins separately. R1-001: the name is unpredictable AND the root is created.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("koda-m6a3-{}-{}-{n}-{name}", std::process::id(), nonce()));
+    fresh_private(&dir).expect("a fresh, private fixture root")
+}
+
+/// R1-001 (blocker): the fixture root is CREATED and never adopted. `create_dir` — not `create_dir_all` — fails when the
+/// path already exists, so a pre-planted directory or symlink is refused instead of reused and followed; 0700 and every
+/// other setup error is PROPAGATED, so a root we could not make private fails the test instead of writing through it.
+fn fresh_private(p: &std::path::Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir(p)?; // create_dir, NOT create_dir_all: an existing path must FAIL, never be reused
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
     }
-    dir
+    Ok(p.to_path_buf())
+}
+
+/// R1-001: a fixture file written before production code is born `create_new` (an existing path or a symlink planted at it
+/// is refused, never written through) and given exactly 0600, so the umask never decides what the writer is handed.
+#[cfg(unix)]
+fn plant(p: &std::path::Path, bytes: &str) {
+    use std::io::Write as _;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(p).expect("a fresh fixture file");
+    f.write_all(bytes.as_bytes()).unwrap();
+    f.set_permissions(std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// R1-001 (blocker): the fixture root is never REUSED — a directory or a symlink already sitting at the path is refused
+/// (setup fails, so the test fails) instead of adopted, which is what let a planted path be written through.
+#[cfg(unix)]
+#[test]
+fn the_fixture_root_is_never_reused() {
+    let root = tmp("reuse");
+    let (dir, link) = (root.join("planted-dir"), root.join("planted-link"));
+    std::fs::create_dir(&dir).unwrap();
+    std::os::unix::fs::symlink(root.join("nowhere"), &link).unwrap();
+    assert!(fresh_private(&dir).is_err(), "a directory that already exists is refused, never adopted");
+    assert!(fresh_private(&link).is_err(), "a planted symlink is refused, never followed");
+    assert!(!root.join("nowhere").exists(), "and nothing was created through it");
+    let _ = std::fs::remove_dir_all(&root);
 }
 fn ep(port: u16, token: &str) -> Endpoint {
     Endpoint { url: format!("http://127.0.0.1:{port}/mcp"), token: token.to_owned() }
@@ -131,13 +174,11 @@ fn the_validators_mirror_the_engine_contract() {
 #[cfg(unix)]
 #[test]
 fn a_positional_array_is_foreign_and_is_never_overwritten() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tmp("array");
     let foreign = format!("[\"http://127.0.0.1:41250/mcp\",\"{TOKEN}\"]");
     assert_eq!(parse(&foreign), None, "an array is not the closed shape");
     let p = path(&dir);
-    std::fs::write(&p, &foreign).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    plant(&p, &foreign);
     assert_eq!(load(&dir), Load::Refused(Code::Shape), "0600 and ours by uid, but not our shape");
     assert_eq!(save(&dir, &ep(41251, TOKEN)), Err(Code::Shape), "a foreign file is refused, never replaced");
     assert_eq!(std::fs::read_to_string(&p).unwrap(), foreign, "its bytes are exactly as they were");
@@ -149,7 +190,7 @@ fn a_positional_array_is_foreign_and_is_never_overwritten() {
 fn a_symlink_destination_is_refused_and_nothing_is_written_through_it() {
     let dir = tmp("symlink");
     let real = dir.join("elsewhere.json");
-    std::fs::write(&real, "{}").unwrap();
+    plant(&real, "{}");
     std::os::unix::fs::symlink(&real, path(&dir)).unwrap();
     assert_eq!(save(&dir, &ep(41236, TOKEN)), Err(Code::Symlink));
     assert_eq!(std::fs::read_to_string(&real).unwrap(), "{}", "the target is never touched");
@@ -180,7 +221,7 @@ fn a_foreign_or_looser_existing_file_is_refused_and_left_exactly_as_it_was() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tmp("mode");
     let p = path(&dir);
-    std::fs::write(&p, text(&ep(41237, TOKEN))).unwrap();
+    plant(&p, &text(&ep(41237, TOKEN)));
     for mode in [0o644, 0o640, 0o660, 0o604, 0o1600, 0o2600] {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
         // R1-002: the special bits are part of the comparison — `mode & 0o777` called a setuid/setgid/sticky file exactly 0600
@@ -195,8 +236,7 @@ fn a_foreign_or_looser_existing_file_is_refused_and_left_exactly_as_it_was() {
     std::fs::create_dir(&p).unwrap();
     assert_eq!(save(&dir, &ep(41239, TOKEN)), Err(Code::Foreign));
     std::fs::remove_dir(&p).unwrap();
-    std::fs::write(&p, "junk").unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    plant(&p, "junk");
     assert_eq!(save(&dir, &ep(41240, TOKEN)), Err(Code::Shape));
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "junk");
     let _ = std::fs::remove_dir_all(&dir);
@@ -251,7 +291,7 @@ fn the_handle_check_refuses_anything_that_is_not_exactly_0600_of_ours_single_lin
     use std::os::unix::fs::PermissionsExt;
     let dir = tmp("verify");
     let p = dir.join("handle.json");
-    std::fs::write(&p, "x").unwrap();
+    plant(&p, "x");
     for (mode, ok) in [(0o600, true), (0o400, false), (0o640, false), (0o1600, false)] {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(super::verified(&std::fs::File::open(&p).unwrap()), ok, "{mode:o}");
@@ -270,7 +310,7 @@ fn the_handle_check_refuses_anything_that_is_not_exactly_0600_of_ours_single_lin
 fn a_taken_temp_name_is_never_unlinked_and_a_fresh_nonce_is_tried() {
     let dir = tmp("collide");
     let stale = super::temp_path(&dir);
-    std::fs::write(&stale, "stale").unwrap();
+    plant(&stale, "stale");
     let mut names = vec![stale.clone(), super::temp_path(&dir)].into_iter();
     let (tmp, _handle) = super::create_temp(|| names.next().unwrap()).expect("the second name is free");
     assert_ne!(tmp, stale, "the collision picked a fresh nonce");
@@ -329,11 +369,12 @@ fn the_token_never_reaches_a_debug_line_or_a_refusal() {
     }
     // and the persisted text is the only place it lives: it is not in the path, and the refusal of a bad token says so
     // without echoing it.
-    assert!(!path(&tmp("canary")).to_string_lossy().contains(canary));
+    let (good, bad) = (tmp("canary"), tmp("canary-bad"));
+    assert!(!path(&good).to_string_lossy().contains(canary));
     #[cfg(unix)]
-    assert_eq!(save(&tmp("canary-bad"), &ep(1, "short")), Err(Code::Shape));
-    let _ = std::fs::remove_dir_all(tmp("canary"));
-    let _ = std::fs::remove_dir_all(tmp("canary-bad"));
+    assert_eq!(save(&bad, &ep(1, "short")), Err(Code::Shape));
+    let _ = std::fs::remove_dir_all(&good);
+    let _ = std::fs::remove_dir_all(&bad);
 }
 
 #[cfg(unix)]
