@@ -2339,7 +2339,11 @@ holding a cached endpoint can send that dead bearer to any unrelated local proce
 THAT run's live token) its service has to be restarted before it uses window capture again. Koda says that in this README,
 in the reply to the capture switch (a closed `published`/`unchanged`/`disabled`/`refused:<code>`, so «saved» is never sold
 as «published») and on screen next to the switch in the vendored chat page (`frontend/vendor/coucou/hub/chat.ts`,
-regenerated with `scripts/build-coucou.cjs --hub-only`), never with a restart button (retired in M6a/M6a-2).
+regenerated with `scripts/build-coucou.cjs --hub-only`), where the note is CONDITIONAL on that same closed status:
+`published`/`unchanged` say the file is there and that the engine's service has to be restarted to use it, `refused:<code>`
+says the code and that capture will not arrive until it is fixed, `disabled` says nothing about the engine, and with no
+status in the snapshot (Settings just opened) the note is one neutral sentence that promises no delivery — never a restart
+button (retired in M6a/M6a-2).
 
 **Published at start AND when capture is turned on.** With capture off at launch nothing is written; turning it on later
 publishes through `host::publish_now` from the settings change path (`settingshost::prefs_action`), same writer and bound
