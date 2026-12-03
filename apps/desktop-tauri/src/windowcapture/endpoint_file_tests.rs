@@ -118,6 +118,30 @@ fn the_validators_mirror_the_engine_contract() {
     // R1-004: a map drops the first member, so two `token` members must be refused while DECODING, not counted afterwards.
     assert_eq!(parse(&format!("{{\"url\":\"http://127.0.0.1:1/mcp\",\"token\":\"{TOKEN}\",\"token\":\"ffffffffffff\"}}")), None, "a duplicate member is foreign");
     assert_eq!(parse(&format!("{{\"url\":\"http://127.0.0.1:1/mcp\",\"token\":\"{TOKEN}\"}}\n")), Some(ep(1, TOKEN)), "a trailing newline is tolerated on READ");
+    // TV-001: a derived struct also decodes from a POSITIONAL sequence, so only an OBJECT is our shape.
+    assert_eq!(parse(&format!("[\"http://127.0.0.1:1/mcp\",\"{TOKEN}\"]")), None, "a positional array is foreign");
+    for scalar in ["\"http://127.0.0.1:1/mcp\"", "1", "null", "true", "[]", "{}"] {
+        assert_eq!(parse(scalar), None, "{scalar}");
+    }
+    let spaced = format!("{{ \"url\" : \"http://127.0.0.1:1/mcp\" , \"token\" : \"{TOKEN}\" }}");
+    assert_eq!(parse(&spaced), Some(ep(1, TOKEN)), "an object with both keys, though not byte-for-byte ours");
+}
+
+/// TV-001 (regression): the array decoded into the struct, so `load` called a foreign file «ours» and `save` overwrote it.
+#[cfg(unix)]
+#[test]
+fn a_positional_array_is_foreign_and_is_never_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("array");
+    let foreign = format!("[\"http://127.0.0.1:41250/mcp\",\"{TOKEN}\"]");
+    assert_eq!(parse(&foreign), None, "an array is not the closed shape");
+    let p = path(&dir);
+    std::fs::write(&p, &foreign).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(load(&dir), Load::Refused(Code::Shape), "0600 and ours by uid, but not our shape");
+    assert_eq!(save(&dir, &ep(41251, TOKEN)), Err(Code::Shape), "a foreign file is refused, never replaced");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), foreign, "its bytes are exactly as they were");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -238,19 +262,20 @@ fn a_taken_temp_name_is_never_unlinked_and_a_fresh_nonce_is_tried() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// R4-002: a directory that cannot be synced must not report identical bytes as `unchanged` once, and durable for ever after.
+/// R4-002/R5-001: a directory that cannot be synced must not report identical bytes as `unchanged` once, and durable for ever after.
+/// The failure is INJECTED at the writer's own sync step instead of staged with `chmod 0100`, which a privileged runner simply opens.
 #[cfg(unix)]
 #[test]
 fn unchanged_bytes_are_not_called_durable_when_the_directory_cannot_be_synced() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tmp("unchanged-sync");
     let wanted = ep(41249, TOKEN);
     assert_eq!(save(&dir, &wanted), Ok(()));
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o100)).unwrap();
+    super::FAIL_SYNC.with(|flag| flag.set(true));
     let outcome = save(&dir, &wanted);
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(outcome, Err(Code::Write), "traverse-only: the directory cannot be opened, so nothing is durable");
-    assert_eq!(load(&dir), Load::Ours(wanted), "the file itself is untouched");
+    super::FAIL_SYNC.with(|flag| flag.set(false));
+    assert_eq!(outcome, Err(Code::Write), "the directory sync failed, so nothing here is durable");
+    assert_eq!(load(&dir), Load::Ours(wanted.clone()), "the file itself is untouched");
+    assert_eq!(save(&dir, &wanted), Ok(()), "and the refusal came from the sync alone: the gate open, the same bytes pass");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

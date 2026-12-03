@@ -111,7 +111,12 @@ pub fn port_of(url: &str) -> Option<u16> {
 /// The exact two-key shape, validated. `None` for anything else: a third key, a duplicate one, or a missing one.
 /// R1-004: decoded into a STRUCT, never a map — a map drops the first member, so a file with two `token` members passed as
 /// «ours» and could then be overwritten; a duplicate member is a decode error, so such a file is foreign.
+/// TV-001: a derived struct ALSO decodes from a positional sequence, so `["url","token"]` passed as «ours» and `save`
+/// overwrote it. An OBJECT is required before the decode (which still refuses duplicate members and unknown keys).
 pub fn parse(text: &str) -> Option<Endpoint> {
+    if !text.trim_start().starts_with('{') {
+        return None;
+    }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Wire {
@@ -235,6 +240,20 @@ pub fn load(dir: &Path) -> Load {
     }
 }
 
+/// The one directory sync of the writer. R5-001: the unchanged-bytes case is pinned through the gate below, NOT by `chmod 0100` on the directory — a privileged runner opens a directory no matter its mode, so that staging proved nothing.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC.with(|flag| flag.get()) {
+        return Err(std::io::Error::from(std::io::ErrorKind::Other));
+    }
+    crate::telegrammigration_host::sync_directory_now(dir)
+}
+
+/// Test seam for [`sync_dir`], set only by the writer's own case and never in production.
+#[cfg(all(test, unix))]
+thread_local! { static FAIL_SYNC: std::cell::Cell<bool> = std::cell::Cell::new(false); }
+
 /// Write the file atomically, or refuse. Idempotent: byte-identical content leaves the file (and its mtime) untouched.
 #[cfg(unix)]
 pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
@@ -245,7 +264,7 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
         // Already exactly this: nothing to write. R4-002: `unchanged` is only honest while the file is DURABLE, so the cheap
         // directory sync is retried here instead of trusting a previous publication whose sync failed.
         Load::Ours(current) if current == *wanted => {
-            return crate::telegrammigration_host::sync_directory_now(dir).map_err(|_| Code::Write);
+            return sync_dir(dir).map_err(|_| Code::Write);
         }
         // Fail closed: a file we cannot read is never replaced.
         Load::Refused(code) => return Err(code),
@@ -281,7 +300,7 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
         return Err(Code::Write);
     }
     // The rename is durable only when the directory is.
-    crate::telegrammigration_host::sync_directory_now(dir).map_err(|_| Code::Write)
+    sync_dir(dir).map_err(|_| Code::Write)
 }
 
 /// The engine's contract is POSIX only: nothing is written elsewhere, and the caller says so.
