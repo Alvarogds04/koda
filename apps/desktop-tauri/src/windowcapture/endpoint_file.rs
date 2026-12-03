@@ -108,19 +108,21 @@ pub fn port_of(url: &str) -> Option<u16> {
     url.strip_prefix("http://127.0.0.1:")?.split_once('/')?.0.parse().ok()
 }
 
-/// The exact two-key shape, validated. `None` for anything else: a third key is a file that is not ours.
+/// The exact two-key shape, validated. `None` for anything else: a third key, a duplicate one, or a missing one.
+/// R1-004: decoded into a STRUCT, never a map — a map drops the first member, so a file with two `token` members passed as
+/// «ours» and could then be overwritten; a duplicate member is a decode error, so such a file is foreign.
 pub fn parse(text: &str) -> Option<Endpoint> {
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let object = value.as_object()?;
-    if object.len() != 2 {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wire {
+        url: String,
+        token: String,
+    }
+    let wire: Wire = serde_json::from_str(text).ok()?;
+    if !valid_url(&wire.url) || !valid_token(&wire.token) {
         return None;
     }
-    let url = object.get("url")?.as_str()?;
-    let token = object.get("token")?.as_str()?;
-    if !valid_url(url) || !valid_token(token) {
-        return None;
-    }
-    Some(Endpoint { url: url.to_owned(), token: token.to_owned() })
+    Some(Endpoint { url: wire.url, token: wire.token })
 }
 
 /// The exact persisted text: `{"url":…,"token":…}`, nothing else, no trailing newline.
@@ -139,6 +141,43 @@ fn temp_path(dir: &Path) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     dir.join(format!(".{FILE}.{}.{n}.tmp", std::process::id()))
+}
+
+/// How many fresh nonces a name collision may cost before the closed refusal (R1-003).
+#[cfg(unix)]
+const COLLISION_TRIES: u8 = 4;
+
+/// R1-001/R1-003: the temp of THIS invocation — born `create_new` and then given the EXACT 0600 on the OPEN handle (`fchmod`
+/// through the fd, never the path), because the umask FILTERS the mode `create_new` was handed: with `umask 0277` the file is
+/// born 0400, we would still write through the fd and rename, and report `published` for a file the engine's reader must reject.
+/// The mode is therefore checked by `fstat` on that same handle BEFORE anything can be renamed into place. A name that already
+/// exists is a stale temp of a dead process (or a reused pid), NOT ours: never unlinked, only bypassed with a fresh nonce, and
+/// only [`COLLISION_TRIES`] of them end in the closed refusal.
+#[cfg(unix)]
+fn create_temp(mut next: impl FnMut() -> PathBuf) -> Result<(PathBuf, std::fs::File), Code> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    for _ in 0..COLLISION_TRIES {
+        let tmp = next();
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        let Ok(file) = options.open(&tmp) else { continue };
+        if file.set_permissions(std::fs::Permissions::from_mode(0o600)).is_err() || !verified(&file) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Code::Write);
+        }
+        return Ok((tmp, file));
+    }
+    Err(Code::Write)
+}
+
+/// R1-001: the handle itself — ours, a regular file, single-linked and EXACTLY 0600 (setuid and friends included) — or no.
+#[cfg(unix)]
+fn verified(file: &std::fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid() has no preconditions and cannot fail.
+    file.metadata().is_ok_and(|meta| {
+        meta.is_file() && meta.uid() == unsafe { libc::getuid() } && meta.nlink() == 1 && meta.mode() & 0o7777 == 0o600
+    })
 }
 
 /// Read the file: absent, ours, or a closed refusal. Never guesses, never follows a symlink.
@@ -203,8 +242,11 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
         return Err(Code::Shape);
     }
     match load(dir) {
-        // Already exactly this: nothing to write, nothing to touch.
-        Load::Ours(current) if current == *wanted => return Ok(()),
+        // Already exactly this: nothing to write. R4-002: `unchanged` is only honest while the file is DURABLE, so the cheap
+        // directory sync is retried here instead of trusting a previous publication whose sync failed.
+        Load::Ours(current) if current == *wanted => {
+            return crate::telegrammigration_host::sync_directory_now(dir).map_err(|_| Code::Write);
+        }
         // Fail closed: a file we cannot read is never replaced.
         Load::Refused(code) => return Err(code),
         Load::Missing | Load::Ours(_) => {}
@@ -224,24 +266,14 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
     if body.len() > MAX_BYTES {
         return Err(Code::TooBig);
     }
-    let tmp = temp_path(dir);
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut options = std::fs::OpenOptions::new();
-    // The mode is set AT CREATION, never after: no window where the token is world-readable.
-    options.write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    let written = match options.open(&tmp) {
-        Ok(mut file) => {
-            let done = file.write_all(body.as_bytes()).and_then(|()| file.sync_all());
-            drop(file);
-            done
-        }
-        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::Other)),
-    };
-    if written.is_err() {
+    let (tmp, mut file) = match create_temp(|| temp_path(dir)) { Ok((path, file)) => (path, file), Err(code) => return Err(code) };
+    if file.write_all(body.as_bytes()).and_then(|()| file.sync_all()).is_err() {
+        drop(file);
         let _ = std::fs::remove_file(&tmp);
         return Err(Code::Write);
     }
+    drop(file);
     // Check-then-rename is NOT atomic: an attacker that plants a destination between the `load` above and this rename wins
     // it. Out of scope: a different uid cannot write in this owner-only directory, and a same-uid one already has the token.
     if std::fs::rename(&tmp, path(dir)).is_err() {

@@ -115,6 +115,8 @@ fn the_validators_mirror_the_engine_contract() {
     }
     assert_eq!(parse(&format!("{{\"url\":\"http://127.0.0.1:1/mcp\",\"token\":\"{TOKEN}\",\"extra\":1}}")), None, "a third key is not ours");
     assert_eq!(parse(&format!("{{\"url\":\"http://127.0.0.1:1/mcp\",\"Token\":\"{TOKEN}\"}}")), None, "exact key names");
+    // R1-004: a map drops the first member, so two `token` members must be refused while DECODING, not counted afterwards.
+    assert_eq!(parse(&format!("{{\"url\":\"http://127.0.0.1:1/mcp\",\"token\":\"{TOKEN}\",\"token\":\"ffffffffffff\"}}")), None, "a duplicate member is foreign");
     assert_eq!(parse(&format!("{{\"url\":\"http://127.0.0.1:1/mcp\",\"token\":\"{TOKEN}\"}}\n")), Some(ep(1, TOKEN)), "a trailing newline is tolerated on READ");
 }
 
@@ -169,6 +171,86 @@ fn rewriting_the_same_bytes_touches_nothing() {
     let after = std::fs::metadata(path(&dir)).unwrap();
     assert_eq!(before.modified().unwrap(), after.modified().unwrap(), "identical content => the mtime does not move");
     assert_eq!(before.len(), after.len());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1-001 (blocker): `create_new`'s mode 0o600 is FILTERED by the process umask, so `umask 0277` hands the engine a file born
+/// 0400 that its reader must reject while we still reported `published`. The umask is process-global, so the case runs in a
+/// CHILD of this test binary: a sibling test would otherwise be born 0400 as well.
+#[cfg(unix)]
+#[test]
+fn a_restrictive_umask_never_ships_a_file_the_engine_must_reject() {
+    const CASE: &str = "windowcapture::endpoint_file::tests::a_restrictive_umask_never_ships_a_file_the_engine_must_reject";
+    if std::env::var("KODA_M6A3_UMASK_CHILD").as_deref() != Ok("1") {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([CASE, "--exact", "--test-threads=1"]).env("KODA_M6A3_UMASK_CHILD", "1").output().unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        return;
+    }
+    // SAFETY: a child of the runner with exactly one test in it; the umask is set once and restored, and never read elsewhere.
+    unsafe { libc::umask(0o277) };
+    let dir = tmp("umask");
+    let wanted = ep(41248, TOKEN);
+    let outcome = save(&dir, &wanted);
+    let born = mode_of(&path(&dir));
+    unsafe { libc::umask(0o022) };
+    assert_eq!(outcome, Ok(()), "the writer sets 0600 on the open fd instead of trusting the umask");
+    assert_eq!(born, 0o600, "0600 exactly, whatever the umask masked at creation");
+    assert_eq!(load(&dir), Load::Ours(wanted), "and the engine's reader loads it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1-001: the umask case cannot make `fchmod` itself fail, so the `fstat` check that runs BEFORE the rename is pinned here, on
+/// its own: ours, one link, regular and EXACTLY 0600 (any setuid bit too), or it is a refusal.
+#[cfg(unix)]
+#[test]
+fn the_handle_check_refuses_anything_that_is_not_exactly_0600_of_ours_single_linked() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("verify");
+    let p = dir.join("handle.json");
+    std::fs::write(&p, "x").unwrap();
+    for (mode, ok) in [(0o600, true), (0o400, false), (0o640, false), (0o1600, false)] {
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(super::verified(&std::fs::File::open(&p).unwrap()), ok, "{mode:o}");
+    }
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::hard_link(&p, dir.join("second-link.json")).unwrap();
+    assert!(!super::verified(&std::fs::File::open(&p).unwrap()), "a second hard link is not a file of ours");
+    assert!(!super::verified(&std::fs::File::open(&dir).unwrap()), "a directory is not the file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1-003: a temp name that already exists is a stale temp of a dead process (or a reused pid), NOT ours: it is never unlinked,
+/// the next nonce is tried, and only N collisions end in the closed refusal.
+#[cfg(unix)]
+#[test]
+fn a_taken_temp_name_is_never_unlinked_and_a_fresh_nonce_is_tried() {
+    let dir = tmp("collide");
+    let stale = super::temp_path(&dir);
+    std::fs::write(&stale, "stale").unwrap();
+    let mut names = vec![stale.clone(), super::temp_path(&dir)].into_iter();
+    let (tmp, _handle) = super::create_temp(|| names.next().unwrap()).expect("the second name is free");
+    assert_ne!(tmp, stale, "the collision picked a fresh nonce");
+    assert_eq!(std::fs::read_to_string(&stale).unwrap(), "stale", "the file this invocation did not create is untouched");
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(super::create_temp(|| stale.clone()).err(), Some(Code::Write), "after N collisions: a closed refusal");
+    assert_eq!(std::fs::read_to_string(&stale).unwrap(), "stale", "still not ours to delete");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R4-002: a directory that cannot be synced must not report identical bytes as `unchanged` once, and durable for ever after.
+#[cfg(unix)]
+#[test]
+fn unchanged_bytes_are_not_called_durable_when_the_directory_cannot_be_synced() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("unchanged-sync");
+    let wanted = ep(41249, TOKEN);
+    assert_eq!(save(&dir, &wanted), Ok(()));
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o100)).unwrap();
+    let outcome = save(&dir, &wanted);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(outcome, Err(Code::Write), "traverse-only: the directory cannot be opened, so nothing is durable");
+    assert_eq!(load(&dir), Load::Ours(wanted), "the file itself is untouched");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -2331,7 +2331,10 @@ it: while Koda was stopped, a still-running engine could spend its cached bearer
 and if the port was free again at Koda's restart that listener passed the server's bearer check. So no token is ever reused
 — `windowcapture::host::token_for` is gone: every start mints one (64 hex, `ring` CSPRNG) and rewrites the file when
 capture is on, so no bearer outlives a listener. `server::bind` still prefers the persisted port while it is free — a
-convenience for the URL only, never the credential — and a previous start's bearer now gets a 401 from whoever serves.
+convenience for the URL only, never the credential. **Honest limit (R2-001/R1-002):** rotation does not authenticate the
+listener to the engine and reusing the port does not keep a running engine working — an engine that read the previous
+bearer cannot authenticate against the new listener even on the same port, and while Koda is stopped a still-running engine
+holding a cached endpoint can send that dead bearer to any unrelated local process that took the freed port.
 **The honest limit:** the engine reads the file once, so after EVERY Koda restart (and after switch-on, which publishes
 THAT run's live token) its service has to be restarted before it uses window capture again. Koda says that in this README,
 in the reply to the capture switch (a closed `published`/`unchanged`/`disabled`/`refused:<code>`, so «saved» is never sold
@@ -2345,9 +2348,15 @@ listener alone; `None` = nothing bound) is never success and only the code reach
 
 **Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 is never replaced: the
 writer refuses with a closed code (`symlink`, `not_ours`, `mode`, `foreign`, `shape`, `too_big`, `no_root`, `write`,
-`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.<n>.tmp`, a fresh name per publication, created `create_new` with 0600
-AT CREATION and `O_NOFOLLOW`, write, `sync_all`, rename, directory `sync_all`), idempotent (identical bytes leave the file
-and its mtime untouched), and nothing publishes it unless the person turned capture on. The token never reaches a log, a
+`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.<n>.tmp`, a fresh name per publication,
+created `create_new` with `O_NOFOLLOW` and then given the **exact 0600 on the open fd** — `fchmod` through the handle, never
+the path — and re-checked by `fstat` (ours, regular, one link, mode exactly 0600) BEFORE the rename: the umask FILTERS the
+mode `create_new` is handed, so `umask 0277` would otherwise ship a file born 0400 that the engine's reader must reject while
+we reported `published`; write, `sync_all`, rename, directory `sync_all`). A temp name that already exists is a dead
+process's and is never unlinked (a fresh nonce, closed refusal after N collisions); idempotent (identical bytes leave the file
+and its mtime untouched, and retry the directory sync, so an unsynced `unchanged` is never called durable); a file with a
+duplicate member is foreign (the shape is decoded into a struct, never a map, so two `token` members are refused, not
+collapsed), and nothing publishes it unless the person turned capture on. The token never reaches a log, a
 `Debug`, an error text or a notice: `Endpoint`'s `Debug` redacts it and a canary test pins that.
 
 **Tests.** `windowcapture::endpoint_file::tests` pins the contract (mode, exact keys and size, the validators, symlink and

@@ -20,9 +20,12 @@ pub struct Endpoint {
 }
 
 /// Binds a loopback port and serves each connection on its own thread. `preferred` is the port the engine already knows
-/// from `<isla>/window-mcp.json` (it reads that URL once, so re-binding it keeps a running engine working); taken or
-/// invalid, the port is a fresh one and the caller rewrites the file. Use [`bind`] + [`serve_on`] to decide the token from
-/// the port that was actually bound.
+/// from `<isla>/window-mcp.json`. R2-001/R1-002: re-binding that port does NOT keep a running engine working — every Koda
+/// start mints a new bearer, so an engine that read the previous one cannot authenticate even on the same port. Rotation also
+/// does not authenticate the LISTENER to the engine: an engine still holding a cached endpoint can send its old bearer to an
+/// unrelated local process that took the freed port, and that bearer is dead for Koda's new listener. Taken or invalid, the
+/// port is a fresh one and the caller rewrites the file. Use [`bind`] + [`serve_on`] to decide the token from the port that
+/// was actually bound.
 pub fn start(helper: Arc<Helper>, preferred: Option<u16>) -> std::io::Result<Endpoint> {
     let (listener, _port) = bind(preferred)?;
     serve_on(listener, helper)
