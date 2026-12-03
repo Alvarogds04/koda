@@ -5,8 +5,11 @@
 //!
 //! K3-09 M6a-3: since M6a no child of ours exists, so nobody receives `daemon_env()` any more. The engine — a service of
 //! its own — learns where the server listens from `<isla>/window-mcp.json` (0600, `{"url","token"}`, see
-//! [`super::endpoint_file`]), which it reads ONCE at ITS start. That file is also where the token and the port live, so a
-//! Koda restart does not invalidate what a running engine already holds.
+//! [`super::endpoint_file`]), which it reads ONCE at ITS start.
+//!
+//! R1-001 (decision A, security first): a NEW bearer at EVERY start, and the file rewritten each time. Re-binding a port
+//! proves nothing about who owned it: while Koda is stopped a still-running engine can spend its cached bearer on any local
+//! listener that took it. The file is the URL's home — the port a convenience — never a source of credentials.
 use super::endpoint_file::{self, Endpoint, Load};
 use super::mcp::{self, Desktop, Dialogs, Helper};
 use super::server;
@@ -41,16 +44,17 @@ pub fn start(
     Some(ENDPOINT.get().map_or(publication, |run| run.2))
 }
 
-/// The one path a launch takes: bind the port the engine knows (or a free one), pick the token for the port it got, serve, publish.
+/// The one path a launch takes: bind the port the engine knows (or a free one), mint THIS run's token, serve, publish.
 fn endpoint_now(
     root: Option<&Path>,
     desktop: Arc<dyn Desktop>,
     dialogs: Arc<dyn Dialogs>,
     enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Option<Running> {
-    let persisted = root.map(endpoint_file::load).and_then(|load| match load { Load::Ours(ours) => Some(ours), _ => None });
-    let (listener, port) = server::bind(persisted.as_ref().and_then(|ours| endpoint_file::port_of(&ours.url))).ok()?;
-    let token = token_for(persisted.as_ref(), port);
+    // Only the URL survives a restart: the port is a convenience, never the credential (R1-001).
+    let preferred = root.map(endpoint_file::load).and_then(|load| match load { Load::Ours(ours) => endpoint_file::port_of(&ours.url), _ => None });
+    let (listener, _port) = server::bind(preferred).ok()?;
+    let token = mcp::new_token();
     let now = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
     let helper = Arc::new(Helper::new(desktop, dialogs, now, enabled.clone(), token.clone()));
     let endpoint = server::serve_on(listener, helper).ok()?;
@@ -58,16 +62,8 @@ fn endpoint_now(
     Some((endpoint.url, token, publication))
 }
 
-/// The token of this run: the file's ONLY when the listener bound the very port it was published with, so a restart keeps
-/// what the engine read once; any other port RETIRES it, so a stale address cannot spend its bearer (R1-003).
-pub(crate) fn token_for(persisted: Option<&Endpoint>, port: u16) -> String {
-    match persisted {
-        Some(ours) if endpoint_file::port_of(&ours.url) == Some(port) => ours.token.clone(),
-        _ => mcp::new_token(),
-    }
-}
-
-/// Publishes for the CURRENT run when capture is switched on at runtime (the file is written at start only); `None` = nothing bound.
+/// Publishes for the CURRENT run when capture is switched on at runtime; the token is THIS run's, the live listener's, never
+/// one reused from a previous start. `None` = nothing bound.
 pub fn publish_now(root: Option<&Path>) -> Option<Published> {
     let (url, token, _) = ENDPOINT.get()?;
     Some(publish(root, true, &Endpoint { url: url.clone(), token: token.clone() }))
@@ -80,6 +76,18 @@ pub enum Published {
     Unchanged,
     Disabled,
     Refused(endpoint_file::Code),
+}
+
+impl Published {
+    /// What publishing came to, closed and token-free: «saved» and «published» differ, and this is what a reply may carry.
+    pub fn status(self) -> String {
+        match self {
+            Published::Written => "published".to_owned(),
+            Published::Unchanged => "unchanged".to_owned(),
+            Published::Disabled => "disabled".to_owned(),
+            Published::Refused(code) => format!("refused:{}", code.as_str()),
+        }
+    }
 }
 
 /// Hand the engine its endpoint (K3-09 M6a-3): only when the person turned capture ON, only where the contract can be

@@ -6,10 +6,10 @@
 //! symlink, and `url` a literal `http://127.0.0.1:<port>/mcp` with no userinfo and `token` 8-512 chars of
 //! `[A-Za-z0-9._~+/=-]`.
 //!
-//! Two consequences drive the code. (1) **Stability**: the engine reads once, so the token and the port must survive a
-//! Koda restart — this file IS their home, and `host::start` reuses both. (2) **Fail closed**: a destination that is a
-//! symlink, not ours, not a regular file or not 0600 is never replaced, a refusal is a closed [`Code`], and the token
-//! never leaves this module — no log line, no `Debug`, no error text.
+//! Two consequences drive it. (1) **The URL's home**: the port is persisted and preferred while it is free — a convenience
+//! for the address only. R1-001: the token is minted afresh at EVERY Koda start and the file rewritten each time, because a
+//! re-bound port proves nothing about who owned it in between. (2) **Fail closed**: a symlink, a file not ours or not 0600 is
+//! never replaced, a refusal is a closed [`Code`], and the token never leaves this module.
 use std::path::{Path, PathBuf};
 
 /// The file name inside the island root.
@@ -132,6 +132,15 @@ pub fn path(dir: &Path) -> PathBuf {
     dir.join(FILE)
 }
 
+/// R3-002: the pid alone repeats inside one process, so a fixed temp name made two publications share (and each delete) the
+/// other's; the error path removes THIS invocation's own temp and nothing else.
+#[cfg(unix)]
+fn temp_path(dir: &Path) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    dir.join(format!(".{FILE}.{}.{n}.tmp", std::process::id()))
+}
+
 /// Read the file: absent, ours, or a closed refusal. Never guesses, never follows a symlink.
 pub fn load(dir: &Path) -> Load {
     let file = path(dir);
@@ -160,7 +169,8 @@ pub fn load(dir: &Path) -> Load {
             return Load::Refused(Code::Mode);
         }
     }
-    // Opened with `O_NOFOLLOW`: the checks above cannot be raced into another file.
+    // Opened with `O_NOFOLLOW`: a symlink swapped in now is refused instead of followed — and that is ALL it stops: another
+    // regular file can still be substituted between the `symlink_metadata` above and this open (R2-001: handle not re-checked).
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -214,7 +224,7 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
     if body.len() > MAX_BYTES {
         return Err(Code::TooBig);
     }
-    let tmp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+    let tmp = temp_path(dir);
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();

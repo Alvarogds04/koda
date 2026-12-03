@@ -2326,16 +2326,17 @@ symlink, ≤ 4096 bytes, POSIX only (on Windows nothing is written and the close
 literal loopback URL the server advertises (`http://127.0.0.1:<port>/mcp`, no userinfo); `token` is 8-512 chars of
 `[A-Za-z0-9._~+/=-]`. If an operator sets the complete env pair, the engine prefers it — that precedence is the engine's.
 
-**Stable token and port, rotated by a port move.** `server::bind` re-binds the preferred loopback port (a free one when it
-is taken) and `windowcapture::host::token_for` keeps the token ONLY for the very port the file holds: any other port mints
-a fresh one (64 hex, `ring` CSPRNG) and RETIRES the old, so an engine on the cached old address spends a useless bearer
-(401) instead of handing Koda's token to whoever took it, and a restart keeps what the engine already holds.
-**The honest limit:** the engine reads the file once, so if it CHANGED (new port, or capture turned
-after a start) the engine's service has to be restarted before it uses capture again. Koda says that in this README and
-never offers a restart button (the restart retirement is M6a/M6a-2); the sentence
-«Para que el motor use la captura de ventana hay que reiniciar su servicio.» belongs next to the capture switch, which
-lives in the vendored chat page (`frontend/vendor/coucou/hub/chat.ts`) — outside this unit's surface, so it is written
-here and the placement is reported, not invented as a new panel.
+**A NEW token at every Koda start (R1-001, security first).** Re-binding the persisted port proved nothing about who owned
+it: while Koda was stopped, a still-running engine could spend its cached bearer on any local listener that took the port,
+and if the port was free again at Koda's restart that listener passed the server's bearer check. So no token is ever reused
+— `windowcapture::host::token_for` is gone: every start mints one (64 hex, `ring` CSPRNG) and rewrites the file when
+capture is on, so no bearer outlives a listener. `server::bind` still prefers the persisted port while it is free — a
+convenience for the URL only, never the credential — and a previous start's bearer now gets a 401 from whoever serves.
+**The honest limit:** the engine reads the file once, so after EVERY Koda restart (and after switch-on, which publishes
+THAT run's live token) its service has to be restarted before it uses window capture again. Koda says that in this README,
+in the reply to the capture switch (a closed `published`/`unchanged`/`disabled`/`refused:<code>`, so «saved» is never sold
+as «published») and on screen next to the switch in the vendored chat page (`frontend/vendor/coucou/hub/chat.ts`,
+regenerated with `scripts/build-coucou.cjs --hub-only`), never with a restart button (retired in M6a/M6a-2).
 
 **Published at start AND when capture is turned on.** With capture off at launch nothing is written; turning it on later
 publishes through `host::publish_now` from the settings change path (`settingshost::prefs_action`), same writer and bound
@@ -2344,7 +2345,7 @@ listener alone; `None` = nothing bound) is never success and only the code reach
 
 **Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 is never replaced: the
 writer refuses with a closed code (`symlink`, `not_ours`, `mode`, `foreign`, `shape`, `too_big`, `no_root`, `write`,
-`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.tmp` created `create_new` with 0600
+`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.<n>.tmp`, a fresh name per publication, created `create_new` with 0600
 AT CREATION and `O_NOFOLLOW`, write, `sync_all`, rename, directory `sync_all`), idempotent (identical bytes leave the file
 and its mtime untouched), and nothing publishes it unless the person turned capture on. The token never reaches a log, a
 `Debug`, an error text or a notice: `Endpoint`'s `Debug` redacts it and a canary test pins that.
@@ -2352,7 +2353,8 @@ and its mtime untouched), and nothing publishes it unless the person turned capt
 **Tests.** `windowcapture::endpoint_file::tests` pins the contract (mode, exact keys and size, the validators, symlink and
 looser-mode refusals, idempotence/mtime, atomicity under an unwritable directory, the canary, the POSIX gate);
 `windowcapture::host::tests` pins the policy (off ⇒ no file, on ⇒ write then `unchanged`, no_root, a planted symlink, the
-token kept for the same port and rotated when it moved, and `publish_now` writing this run's endpoint at the switch).
+NEW token at every simulated start (old bearer refused, port kept), the closed status, `publish_now` at the switch).
 
 **UNVERIFIED.** No real engine was run: the R26 reader is exercised only by these validators and by the unit's own
-contract, Windows and macOS are `cargo check` only, and the notice sentence is in this README rather than on screen.
+contract, Windows and macOS are `cargo check` only, and the on-screen sentence is pinned by the vendored check, never on a
+real desktop.

@@ -239,7 +239,12 @@ export async function renderChatSettings({ invoke, V, listen, timers }: any) {
     // K2-06 S3: the window-capture tool's switch, OFF by default; the tool asks for a 30-minute grant before the first capture.
     const capture = trusted(toggle(prefs.windowCapture === true, value => { work(() => call('prefs_action', { action: 'set_window_capture', window_capture: value }), next => { prefs = next; paintContext(); }, () => paintContext()); }));
     (capture as HTMLButtonElement).disabled = typeof prefs.windowCapture !== 'boolean';
-    ctxBody.append(row('Dejar que Koda vea mi ventana', capture), h('div', { class: 'hub-note', text: 'Cuando le preguntás por la ventana que estás usando, Koda le saca una captura y se la pasa a un modelo que ve imágenes. Antes de la primera captura te pide permiso por 30 minutos. Nunca captura Koda, los ajustes del sistema, las ventanas de inicio de sesión ni los gestores de contraseñas. Apagado por defecto.' }));
+    // K3-09 M6a-3 (R1-002): «saved» is not «published» (published | unchanged | disabled | refused:<code>), and the engine
+    // reads the file once, at ITS start: no sentence here promises capture before its service restarts. No restart button.
+    const captureFile = typeof prefs.windowCaptureFile === 'string' ? prefs.windowCaptureFile : '';
+    ctxBody.append(row('Dejar que Koda vea mi ventana', capture), h('div', { class: 'hub-note', text: 'Cuando le preguntás por la ventana que estás usando, Koda le saca una captura y se la pasa a un modelo que ve imágenes. Antes de la primera captura te pide permiso por 30 minutos. Nunca captura Koda, los ajustes del sistema, las ventanas de inicio de sesión ni los gestores de contraseñas. Apagado por defecto.'
+      + (prefs.windowCapture === true ? ' Koda le deja al motor un archivo con la dirección y una clave nueva en cada arranque; el motor lo lee al arrancar, así que la captura de ventana llega cuando su servicio se reinicia. Koda no reinicia el motor desde aquí.' : '')
+      + (captureFile.startsWith('refused') ? ' No se pudo dejar ese archivo al motor (' + captureFile.slice(8) + '), así que mientras siga así no hay captura.' : '') }));
     const available = prefs.windowContextAvailable;
     if (prefs.windowContextNative === true) {
       ctxBody.append(h('div', { class: 'hub-note', text: 'Koda lee la app y el título de la ventana activa del sistema. No se captura la URL.' + (typeof prefs.windowContextNote === 'string' ? ' Contexto ' + prefs.windowContextNote + '. Para activarlo: Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla. Koda no pide ese permiso por ti.' : '') }));

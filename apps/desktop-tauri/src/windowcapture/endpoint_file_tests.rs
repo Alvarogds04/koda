@@ -44,19 +44,47 @@ fn the_written_file_is_mode_0600_exactly_and_holds_exactly_the_two_keys() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
 #[test]
-fn the_engine_reads_the_same_token_across_two_koda_starts() {
-    // start 1: nothing published yet, so a token is minted and saved
+fn the_file_round_trips_the_endpoint_it_was_written_with_and_keeps_its_port() {
+    // url+token round-trip and the port stays readable (R1-001: the URL only — the bearer is minted again at every start).
     let dir = tmp("stable");
     let first = ep(41235, TOKEN);
     assert_eq!(load(&dir), Load::Missing);
     assert_eq!(save(&dir, &first), Ok(()));
-    // start 2: the file is ours, so its token AND its port are reused instead of minted again
     match load(&dir) {
         Load::Ours(ours) => {
-            assert_eq!(ours.token, first.token, "the engine need not be restarted when Koda restarts");
-            assert_eq!(port_of(&ours.url), Some(41235), "and the port it already knows is preferred");
+            assert_eq!(ours.token, first.token);
+            assert_eq!(port_of(&ours.url), Some(41235), "the port it already knows is preferred while it is free");
         }
+        other => panic!("{other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Windows and macOS: the writer refuses with its closed code, and nothing reaches the disk.
+#[cfg(not(unix))]
+#[test]
+fn elsewhere_the_save_is_unsupported_and_nothing_is_written() {
+    let dir = tmp("unsupported");
+    assert_eq!(save(&dir, &ep(41247, TOKEN)), Err(Code::Unsupported), "the engine's contract is POSIX only");
+    assert_eq!(load(&dir), Load::Missing, "and nothing was written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R3-002: a temp name per publication — the pid repeats inside one process, so two publications shared one temp.
+#[cfg(unix)]
+#[test]
+fn each_publication_uses_its_own_temporary_name_and_removes_only_that_one() {
+    let dir = tmp("temps");
+    let (a, b) = (super::temp_path(&dir), super::temp_path(&dir));
+    assert_ne!(a, b, "two publications never share a temp name");
+    let (x, y) = (ep(41245, TOKEN), ep(41246, "ffffffffffffffffffffffffffffffff"));
+    let workers: Vec<_> = [x.clone(), y.clone()].into_iter().map(|w| { let d = dir.clone(); std::thread::spawn(move || save(&d, &w)) }).collect();
+    for w in workers { assert_eq!(w.join().unwrap(), Ok(()), "neither publication fails on the other's temp"); }
+    assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temp survives");
+    match load(&dir) {
+        Load::Ours(ours) => assert!(ours == x || ours == y, "one of the two, whole: never a mix"),
         other => panic!("{other:?}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
