@@ -149,6 +149,21 @@ fn every_koda_start_mints_a_new_token_and_a_refusal_is_never_success() {
     let _ = std::fs::remove_dir_all(&planted);
 }
 
+#[cfg(unix)]
+#[test]
+fn the_publish_label_is_the_result_the_writer_returned() {
+    // TV-002: `publish` keeps NO copy of the writer's comparison — it repeats the writer's own answer. A pre-read of its own
+    // raced with the write it was describing, so the label could say `written` for a file the writer left alone.
+    let _g = publish_gate();
+    let root = tmp_root("label");
+    assert_eq!(publish(Some(&root), true, &wanted(41007)), Published::Written, "the writer wrote the file, so `written`");
+    assert_eq!(super::endpoint_file::save(&root, &wanted(41007)), Ok(super::endpoint_file::Saved::Unchanged), "asked directly, the writer
+        leaves those exact bytes alone");
+    assert_eq!(publish(Some(&root), true, &wanted(41007)), Published::Unchanged, "so the label is `unchanged`, the writer's own answer");
+    assert_eq!(publish(Some(&root), true, &wanted(41008)), Published::Written, "another port over our file: the writer rewrites it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// R1-001/R4-001 (blocker): an identical endpoint is NOT the host's to call `unchanged`. It goes THROUGH the writer, which
 /// retries the directory sync for matching bytes, so a rename that landed but could not be synced is `refused:write` even on
 /// the second publish of the very same bytes — and only `unchanged` once the directory is durable.

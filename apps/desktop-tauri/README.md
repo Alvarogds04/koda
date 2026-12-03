@@ -2350,10 +2350,8 @@ publication — the *identical endpoint* included — goes THROUGH the writer (`
 be synced is `refused:write` on the second publish of the very same bytes too, never `unchanged` (the host keeps no copy of
 that check to short-circuit it).
 
-**A startup refusal reaches Settings (R3-002).** The startup outcome stays in the host state (the same process-global run)
-and the ordinary settings snapshot carries it as the closed `windowCaptureFile` code (`settingshost::view_prefs`, only with
-capture ON), so opening Settings with capture already on shows the refusal — the hub already renders it — instead of the
-generic «it will arrive after a restart» sentence.
+**A refusal at Koda's start is only logged (by the code in `main`).** Settings shows the result of the action it performs:
+switching capture on replies with the closed status of that publication (`windowCaptureFile`), and nothing else claims one.
 
 **Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 — the special bits
 included, `mode & 0o7777`, the same comparison the `fstat` check makes, so a setuid/setgid/sticky file is never called ours —

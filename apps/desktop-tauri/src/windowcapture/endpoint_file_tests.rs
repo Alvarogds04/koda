@@ -1,5 +1,5 @@
 //! K3-09 M6a-3: the `window-mcp.json` contract, its stability across Koda starts, and its fail-closed refusals.
-use super::{load, parse, path, port_of, save, text, valid_token, valid_url, Code, Endpoint, Load, MAX_BYTES};
+use super::{load, parse, path, port_of, save, text, valid_token, valid_url, Code, Endpoint, Load, Saved, MAX_BYTES};
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
@@ -31,7 +31,7 @@ fn mode_of(p: &std::path::Path) -> u32 {
 fn the_written_file_is_mode_0600_exactly_and_holds_exactly_the_two_keys() {
     let dir = tmp("write");
     let wanted = ep(41234, TOKEN);
-    assert_eq!(save(&dir, &wanted), Ok(()));
+    assert_eq!(save(&dir, &wanted), Ok(Saved::Written));
     let p = path(&dir);
     assert_eq!(mode_of(&p), 0o600, "0600 exactly, set at creation");
     let body = std::fs::read_to_string(&p).unwrap();
@@ -51,7 +51,7 @@ fn the_file_round_trips_the_endpoint_it_was_written_with_and_keeps_its_port() {
     let dir = tmp("stable");
     let first = ep(41235, TOKEN);
     assert_eq!(load(&dir), Load::Missing);
-    assert_eq!(save(&dir, &first), Ok(()));
+    assert_eq!(save(&dir, &first), Ok(Saved::Written));
     match load(&dir) {
         Load::Ours(ours) => {
             assert_eq!(ours.token, first.token);
@@ -81,7 +81,7 @@ fn each_publication_uses_its_own_temporary_name_and_removes_only_that_one() {
     assert_ne!(a, b, "two publications never share a temp name");
     let (x, y) = (ep(41245, TOKEN), ep(41246, "ffffffffffffffffffffffffffffffff"));
     let workers: Vec<_> = [x.clone(), y.clone()].into_iter().map(|w| { let d = dir.clone(); std::thread::spawn(move || save(&d, &w)) }).collect();
-    for w in workers { assert_eq!(w.join().unwrap(), Ok(()), "neither publication fails on the other's temp"); }
+    for w in workers { assert_eq!(w.join().unwrap(), Ok(Saved::Written), "neither publication fails on the other's temp"); }
     assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "no temp survives");
     match load(&dir) {
         Load::Ours(ours) => assert!(ours == x || ours == y, "one of the two, whole: never a mix"),
@@ -157,6 +157,23 @@ fn a_symlink_destination_is_refused_and_nothing_is_written_through_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// TV-002 (regression): the writer RETURNS what it did, decided by the very comparison that decides whether to rewrite, so no
+/// caller has to pre-read the file and guess (the host's pre-read raced with the write it was describing). Missing ⇒ written,
+/// identical bytes ⇒ unchanged, a different endpoint over a file of OURS ⇒ written.
+#[cfg(unix)]
+#[test]
+fn the_writer_says_whether_it_wrote_the_file_or_left_the_bytes_alone() {
+    let dir = tmp("saved");
+    assert_eq!(save(&dir, &ep(41252, TOKEN)), Ok(Saved::Written), "missing: it wrote the file");
+    assert_eq!(save(&dir, &ep(41252, TOKEN)), Ok(Saved::Unchanged), "identical bytes: nothing to write");
+    assert_eq!(save(&dir, &ep(41253, TOKEN)), Ok(Saved::Written), "another port over our own file is a rewrite");
+    match load(&dir) {
+        Load::Ours(ours) => assert_eq!(ours, ep(41253, TOKEN)),
+        other => panic!("{other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_foreign_or_looser_existing_file_is_refused_and_left_exactly_as_it_was() {
@@ -190,10 +207,10 @@ fn a_foreign_or_looser_existing_file_is_refused_and_left_exactly_as_it_was() {
 fn rewriting_the_same_bytes_touches_nothing() {
     let dir = tmp("idempotent");
     let wanted = ep(41241, TOKEN);
-    assert_eq!(save(&dir, &wanted), Ok(()));
+    assert_eq!(save(&dir, &wanted), Ok(Saved::Written));
     let before = std::fs::metadata(path(&dir)).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    assert_eq!(save(&dir, &wanted), Ok(()));
+    assert_eq!(save(&dir, &wanted), Ok(Saved::Unchanged));
     let after = std::fs::metadata(path(&dir)).unwrap();
     assert_eq!(before.modified().unwrap(), after.modified().unwrap(), "identical content => the mtime does not move");
     assert_eq!(before.len(), after.len());
@@ -220,7 +237,7 @@ fn a_restrictive_umask_never_ships_a_file_the_engine_must_reject() {
     let outcome = save(&dir, &wanted);
     let born = mode_of(&path(&dir));
     unsafe { libc::umask(0o022) };
-    assert_eq!(outcome, Ok(()), "the writer sets 0600 on the open fd instead of trusting the umask");
+    assert_eq!(outcome, Ok(Saved::Written), "the writer sets 0600 on the open fd instead of trusting the umask");
     assert_eq!(born, 0o600, "0600 exactly, whatever the umask masked at creation");
     assert_eq!(load(&dir), Load::Ours(wanted), "and the engine's reader loads it");
     let _ = std::fs::remove_dir_all(&dir);
@@ -271,13 +288,13 @@ fn a_taken_temp_name_is_never_unlinked_and_a_fresh_nonce_is_tried() {
 fn unchanged_bytes_are_not_called_durable_when_the_directory_cannot_be_synced() {
     let dir = tmp("unchanged-sync");
     let wanted = ep(41249, TOKEN);
-    assert_eq!(save(&dir, &wanted), Ok(()));
+    assert_eq!(save(&dir, &wanted), Ok(Saved::Written));
     super::FAIL_SYNC.with(|flag| flag.set(true));
     let outcome = save(&dir, &wanted);
     super::FAIL_SYNC.with(|flag| flag.set(false));
     assert_eq!(outcome, Err(Code::Write), "the directory sync failed, so nothing here is durable");
     assert_eq!(load(&dir), Load::Ours(wanted.clone()), "the file itself is untouched");
-    assert_eq!(save(&dir, &wanted), Ok(()), "and the refusal came from the sync alone: the gate open, the same bytes pass");
+    assert_eq!(save(&dir, &wanted), Ok(Saved::Unchanged), "and the refusal came from the sync alone: the gate open, the same bytes pass");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -287,7 +304,7 @@ fn a_failed_write_leaves_the_previous_file_intact() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tmp("atomic");
     let old = ep(41242, TOKEN);
-    assert_eq!(save(&dir, &old), Ok(()));
+    assert_eq!(save(&dir, &old), Ok(Saved::Written));
     // an unwritable directory: the temp file cannot be created, so the rename never happens
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let refused = save(&dir, &ep(41243, "ffffffffffffffff"));

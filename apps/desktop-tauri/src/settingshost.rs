@@ -464,16 +464,11 @@ fn context_title_note() -> Option<&'static str> {
     None
 }
 
+/// Settings shows ONLY the result of the last publish/activate action, carried by the reply of that action
+/// (`prefs_action`'s `windowCaptureFile`). A refusal at Koda's start lives in the log, not in this snapshot (TV-001: the
+/// process-global startup status carried here was a second source of truth).
 fn view_prefs(p: &Prefs) -> Value {
-    // K3-09 M6a-3 (R3-002): with capture already ON at launch, a REFUSED publication is what Settings must show — the log line
-    // `main` writes is not a surface, and the page's generic «llegará al reiniciar» sentence is not a refusal. Closed as ever:
-    // the status is `published`/`unchanged`/`disabled`/`refused:<code>`, never the url nor the token.
-    let startup = koda_island::windowcapture::host::startup().map(|published| published.status());
-    view_prefs_file(p, startup.as_deref())
-}
-
-fn view_prefs_file(p: &Prefs, window_capture_file: Option<&str>) -> Value {
-    let mut view = json!({"sound": p.sound, "gain": p.gain(), "displayName": p.display_name, "avatarColors": p.avatar_colors,
+    json!({"sound": p.sound, "gain": p.gain(), "displayName": p.display_name, "avatarColors": p.avatar_colors,
         "mainPill": p.main_pill(), "declaredPills": p.declared_pills(),
         "pillColors": p.pill_colors,
         "theme": p.theme().as_str(),
@@ -490,13 +485,7 @@ fn view_prefs_file(p: &Prefs, window_capture_file: Option<&str>) -> Value {
         "liveContext": p.live_context(),
         "windowContextAvailable": context_extension_available(), "windowContextNote": context_title_note(), "windowContextNative": cfg!(not(target_os = "linux")),
         "openSettingsAtLaunch": p.open_settings_at_launch(),
-        "settingsWindow": true});
-    // R3-002: only with capture ON does the file's fate reach the page, and only when this run published at all (absent, not
-    // `null`, otherwise).
-    if let Some(file) = window_capture_file.filter(|_| p.window_capture()) {
-        view["windowCaptureFile"] = json!(file);
-    }
-    view
+        "settingsWindow": true})
 }
 
 /// #487: the explicit opt-in to read the previous window's app and title (off by default).
@@ -1679,25 +1668,7 @@ mod telegram_session_flag_tests {
 mod settings_view_tests {
     use super::parse_settings_view;
     use super::view_prefs;
-    use super::view_prefs_file;
     use serde_json::json;
-
-    /// R3-002: with capture already ON at startup a REFUSED publication is the page's business, not only the log's: the
-    /// vendored hub renders `windowCaptureFile`, and the generic «llegará al reiniciar» sentence is not a refusal. With capture
-    /// OFF nothing was published, so the snapshot claims nothing.
-    #[test]
-    fn a_startup_publication_reaches_the_snapshot_only_with_capture_on_and_is_a_closed_code() {
-        use koda_island::prefs::Prefs;
-        let on = Prefs::from_text(Some(r#"{"v":1,"window_capture":true}"#));
-        assert!(on.window_capture(), "the switch is the person's own stored option");
-        assert_eq!(view_prefs_file(&on, Some("refused:write"))["windowCaptureFile"], json!("refused:write"), "the code reaches Settings");
-        assert_eq!(view_prefs_file(&Prefs::default(), Some("refused:write")).get("windowCaptureFile"), None, "capture off: nothing published, nothing claimed");
-        // What the snapshot carries is a closed status, never the url or the token (a `status()` string and nothing else).
-        match view_prefs(&on).get("windowCaptureFile").and_then(|value| value.as_str()) {
-            None => {}
-            Some(status) => assert!(status.starts_with("refused:") || ["published", "unchanged", "disabled"].contains(&status), "{status}"),
-        }
-    }
 
     #[test]
     fn the_settings_view_payload_is_exactly_one_boolean() {

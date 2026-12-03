@@ -80,6 +80,16 @@ pub enum Load {
     Refused(Code),
 }
 
+/// What a successful [`save`] actually did — decided INSIDE the writer, by the very comparison that decides whether to rewrite,
+/// so no caller has to pre-read the file and guess (TV-002: the host's pre-read raced with the write it was describing).
+/// `Unchanged` = the file already held exactly these bytes and its directory was synced; `Written` = a new file was renamed
+/// into place and its directory synced. Closed and token-free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Written,
+    Unchanged,
+}
+
 /// `url` must be a literal loopback http URL with no userinfo and nothing after `/mcp`.
 pub fn valid_url(url: &str) -> bool {
     if url.len() > 300 || url.contains('@') || url.chars().any(char::is_whitespace) {
@@ -261,9 +271,10 @@ pub(crate) fn fail_dir_sync(on: bool) -> bool {
     FAIL_SYNC.with(|flag| flag.replace(on))
 }
 
-/// Write the file atomically, or refuse. Idempotent: byte-identical content leaves the file (and its mtime) untouched.
+/// Write the file atomically, or refuse. Idempotent: byte-identical content leaves the file (and its mtime) untouched. Returns
+/// what it did ([`Saved`]), never a guess: the caller repeats that instead of comparing the file itself.
 #[cfg(unix)]
-pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
+pub fn save(dir: &Path, wanted: &Endpoint) -> Result<Saved, Code> {
     if !valid_url(&wanted.url) || !valid_token(&wanted.token) {
         return Err(Code::Shape);
     }
@@ -271,7 +282,7 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
         // Already exactly this: nothing to write. R4-002: `unchanged` is only honest while the file is DURABLE, so the cheap
         // directory sync is retried here instead of trusting a previous publication whose sync failed.
         Load::Ours(current) if current == *wanted => {
-            return sync_dir(dir).map_err(|_| Code::Write);
+            return sync_dir(dir).map_err(|_| Code::Write).map(|()| Saved::Unchanged);
         }
         // Fail closed: a file we cannot read is never replaced.
         Load::Refused(code) => return Err(code),
@@ -307,12 +318,12 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
         return Err(Code::Write);
     }
     // The rename is durable only when the directory is.
-    sync_dir(dir).map_err(|_| Code::Write)
+    sync_dir(dir).map_err(|_| Code::Write).map(|()| Saved::Written)
 }
 
 /// The engine's contract is POSIX only: nothing is written elsewhere, and the caller says so.
 #[cfg(not(unix))]
-pub fn save(_dir: &Path, _wanted: &Endpoint) -> Result<(), Code> {
+pub fn save(_dir: &Path, _wanted: &Endpoint) -> Result<Saved, Code> {
     Err(Code::Unsupported)
 }
 
