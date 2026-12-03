@@ -2,6 +2,13 @@ use super::*;
 use super::super::mcp::*;
 
 static STARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// R4-001: the endpoint is a process-global and the writer's sync gate is a test seam, so every case that publishes (or
+/// sets the gate) takes this ONE lock instead of interleaving with its siblings.
+static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn publish_gate() -> std::sync::MutexGuard<'static, ()> {
+    PUBLISH.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 struct D;
 impl Desktop for D {
     fn start(&self) { STARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
@@ -13,6 +20,7 @@ impl Dialogs for Q { fn ask_grant(&self) -> bool { false } }
 
 #[test]
 fn before_start_the_daemon_gets_nothing_and_after_it_gets_a_loopback_url_and_a_token() {
+    let _g = publish_gate();
     assert!(daemon_env().is_empty());
     // Capture off: the listener binds, and the engine's file is deliberately not written.
     assert_eq!(start(Arc::new(D), Arc::new(Q), Arc::new(|| false)), Some(Published::Disabled));
@@ -62,6 +70,7 @@ fn wanted(port: u16) -> super::Endpoint {
 #[cfg(unix)]
 #[test]
 fn capture_off_writes_no_file_for_the_engine() {
+    let _g = publish_gate();
     let root = tmp_root("off");
     assert_eq!(publish(Some(&root), false, &wanted(41001)), Published::Disabled);
     assert!(!super::endpoint_file::path(&root).exists(), "the off switch means the engine gets nothing");
@@ -71,6 +80,7 @@ fn capture_off_writes_no_file_for_the_engine() {
 #[cfg(unix)]
 #[test]
 fn capture_on_publishes_once_and_leaves_identical_bytes_alone() {
+    let _g = publish_gate();
     let root = tmp_root("on");
     assert_eq!(publish(Some(&root), true, &wanted(41002)), Published::Written);
     assert_eq!(publish(Some(&root), true, &wanted(41002)), Published::Unchanged, "a second launch with the same endpoint writes nothing");
@@ -86,6 +96,7 @@ fn capture_on_publishes_once_and_leaves_identical_bytes_alone() {
 #[cfg(unix)]
 #[test]
 fn without_an_island_root_nothing_is_written_and_the_refusal_is_a_closed_code() {
+    let _g = publish_gate();
     assert_eq!(publish(None, true, &wanted(41004)), Published::Refused(super::endpoint_file::Code::NoRoot));
 }
 
@@ -93,6 +104,7 @@ fn without_an_island_root_nothing_is_written_and_the_refusal_is_a_closed_code() 
 #[cfg(unix)]
 #[test]
 fn every_koda_start_mints_a_new_token_and_a_refusal_is_never_success() {
+    let _g = publish_gate();
     // Capture on with no island root, and with a planted symlink: the caller reads the closed code, not success.
     let run = endpoint_now(None, Arc::new(D), Arc::new(Q), Arc::new(|| true)).expect("the listener binds anyway");
     assert_eq!(run.2, Published::Refused(super::endpoint_file::Code::NoRoot));
@@ -135,6 +147,31 @@ fn every_koda_start_mints_a_new_token_and_a_refusal_is_never_success() {
     }
     let _ = std::fs::remove_dir_all(&taken);
     let _ = std::fs::remove_dir_all(&planted);
+}
+
+/// R1-001/R4-001 (blocker): an identical endpoint is NOT the host's to call `unchanged`. It goes THROUGH the writer, which
+/// retries the directory sync for matching bytes, so a rename that landed but could not be synced is `refused:write` even on
+/// the second publish of the very same bytes — and only `unchanged` once the directory is durable.
+#[cfg(unix)]
+#[test]
+fn an_identical_endpoint_goes_through_the_writer_so_a_failed_directory_sync_is_never_unchanged() {
+    let _g = publish_gate();
+    let root = tmp_root("sync-gate");
+    let was = super::endpoint_file::fail_dir_sync(true);
+    let first = publish(Some(&root), true, &wanted(41005));
+    let second = publish(Some(&root), true, &wanted(41005));
+    super::endpoint_file::fail_dir_sync(was);
+    assert_eq!(first, Published::Refused(super::endpoint_file::Code::Write), "the rename landed, the directory sync did not");
+    assert_eq!(second, Published::Refused(super::endpoint_file::Code::Write), "identical bytes are never `unchanged` while the sync keeps failing");
+    match super::endpoint_file::load(&root) {
+        super::Load::Ours(ours) => assert_eq!(ours, wanted(41005)),
+        other => panic!("the refusal is the sync's alone: {other:?}"),
+    }
+    // The gate open: the same bytes ARE durable now, so the writer says `unchanged` and the host repeats it, not `written`.
+    assert_eq!(publish(Some(&root), true, &wanted(41005)), Published::Unchanged);
+    assert_eq!(publish(Some(&tmp_root("sync-open")), true, &wanted(41006)), Published::Written, "and a first publication is still `written`");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(tmp_root("sync-open"));
 }
 
 // R1-002 (the UI decision): «saved» (the option) and «published» (the engine's file) differ, and the status is closed/token-free.

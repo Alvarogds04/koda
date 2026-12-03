@@ -69,6 +69,12 @@ pub fn publish_now(root: Option<&Path>) -> Option<Published> {
     Some(publish(root, true, &Endpoint { url: url.clone(), token: token.clone() }))
 }
 
+/// What the STARTUP publication of THIS run came to (closed, token-free), for the UI that must show a refusal instead of
+/// the generic «it will arrive after a restart». `None` before `start` (or when the listener never bound).
+pub fn startup() -> Option<Published> {
+    ENDPOINT.get().map(|run| run.2)
+}
+
 /// What publishing the engine's file came to. Closed: it never carries the url or the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Published {
@@ -91,20 +97,23 @@ impl Published {
 }
 
 /// Hand the engine its endpoint (K3-09 M6a-3): only when the person turned capture ON, only where the contract can be
-/// kept (POSIX), and only when the bytes change — an unchanged file keeps its mtime. A refusal is a closed code; the
-/// caller may log that code and nothing else.
+/// kept (POSIX), and always THROUGH the writer — which is the ONLY thing that decides `written` vs `unchanged`, because it is
+/// also the only thing that retries the directory sync of matching bytes (R4-001). A refused publication is a closed code;
+/// the caller may log that code and nothing else.
 pub fn publish(root: Option<&Path>, enabled: bool, wanted: &Endpoint) -> Published {
     if !enabled {
         return Published::Disabled;
     }
     let Some(root) = root else { return Published::Refused(endpoint_file::Code::NoRoot) };
-    match endpoint_file::load(root) {
-        Load::Ours(current) if current == *wanted => Published::Unchanged,
-        Load::Refused(code) => Published::Refused(code),
-        Load::Missing | Load::Ours(_) => match endpoint_file::save(root, wanted) {
-            Ok(()) => Published::Written,
-            Err(code) => Published::Refused(code),
-        },
+    // R4-001 (blocker): this used to answer `unchanged` on matching bytes WITHOUT the writer, so a rename that landed but
+    // whose directory sync failed was called published a second time and could be lost by a crash. Now the identical bytes
+    // go through `save`, whose unchanged path retries that sync: a persistent failure is `refused:write`, never `unchanged`.
+    let already = matches!(endpoint_file::load(root), Load::Ours(current) if current == *wanted);
+    match endpoint_file::save(root, wanted) {
+        // The writer only reports success, so the label is its own pre-read: the bytes were already there, and it re-synced them.
+        Ok(()) if already => Published::Unchanged,
+        Ok(()) => Published::Written,
+        Err(code) => Published::Refused(code),
     }
 }
 

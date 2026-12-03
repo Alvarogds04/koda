@@ -2344,9 +2344,20 @@ regenerated with `scripts/build-coucou.cjs --hub-only`), never with a restart bu
 **Published at start AND when capture is turned on.** With capture off at launch nothing is written; turning it on later
 publishes through `host::publish_now` from the settings change path (`settingshost::prefs_action`), same writer and bound
 endpoint, idempotent — hooked, never polled. `host::start` returns a closed, token-free outcome, so `Refused(code)` (the
-listener alone; `None` = nothing bound) is never success and only the code reaches the log, never the token.
+listener alone; `None` = nothing bound) is never success and only the code reaches the log, never the token. **Every**
+publication — the *identical endpoint* included — goes THROUGH the writer (`endpoint_file::save`), which alone decides
+`written` vs `unchanged`: matching bytes still retry the directory sync, so a rename that landed while the directory could not
+be synced is `refused:write` on the second publish of the very same bytes too, never `unchanged` (the host keeps no copy of
+that check to short-circuit it).
 
-**Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 is never replaced: the
+**A startup refusal reaches Settings (R3-002).** The startup outcome stays in the host state (the same process-global run)
+and the ordinary settings snapshot carries it as the closed `windowCaptureFile` code (`settingshost::view_prefs`, only with
+capture ON), so opening Settings with capture already on shows the refusal — the hub already renders it — instead of the
+generic «it will arrive after a restart» sentence.
+
+**Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 — the special bits
+included, `mode & 0o7777`, the same comparison the `fstat` check makes, so a setuid/setgid/sticky file is never called ours —
+is never replaced: the
 writer refuses with a closed code (`symlink`, `not_ours`, `mode`, `foreign`, `shape`, `too_big`, `no_root`, `write`,
 `unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.<n>.tmp`, a fresh name per publication,
 created `create_new` with `O_NOFOLLOW` and then given the **exact 0600 on the open fd** — `fchmod` through the handle, never

@@ -22,7 +22,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a
 #[cfg(unix)]
 fn mode_of(p: &std::path::Path) -> u32 {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(p).unwrap().mode() & 0o777
+    std::fs::metadata(p).unwrap().mode() & 0o7777
 }
 
 /// POSIX only, like the writer: on Windows `save` refuses with `Unsupported` (pinned below).
@@ -164,8 +164,10 @@ fn a_foreign_or_looser_existing_file_is_refused_and_left_exactly_as_it_was() {
     let dir = tmp("mode");
     let p = path(&dir);
     std::fs::write(&p, text(&ep(41237, TOKEN))).unwrap();
-    for mode in [0o644, 0o640, 0o660, 0o604] {
+    for mode in [0o644, 0o640, 0o660, 0o604, 0o1600, 0o2600] {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        // R1-002: the special bits are part of the comparison — `mode & 0o777` called a setuid/setgid/sticky file exactly 0600
+        // and overwrote it. `verified()` already compared the full 0o7777; the existing-file check does too now.
         assert_eq!(save(&dir, &ep(41238, TOKEN)), Err(Code::Mode), "{mode:o}");
         let body = std::fs::read_to_string(&p).unwrap();
         assert_eq!(body, text(&ep(41237, TOKEN)), "the looser file keeps its bytes");

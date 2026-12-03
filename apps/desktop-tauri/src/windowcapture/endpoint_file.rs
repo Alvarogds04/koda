@@ -209,7 +209,7 @@ pub fn load(dir: &Path) -> Load {
         if meta.uid() != unsafe { libc::getuid() } || meta.nlink() != 1 {
             return Load::Refused(Code::NotOurs);
         }
-        if meta.mode() & 0o777 != 0o600 {
+        if meta.mode() & 0o7777 != 0o600 {
             return Load::Refused(Code::Mode);
         }
     }
@@ -253,6 +253,13 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// Test seam for [`sync_dir`], set only by the writer's own case and never in production.
 #[cfg(all(test, unix))]
 thread_local! { static FAIL_SYNC: std::cell::Cell<bool> = std::cell::Cell::new(false); }
+
+/// The same seam for the HOST's cases (R4-001): `publish` goes through this writer, so a sibling test module must be able to
+/// close the gate. Returns the previous value. Compiled only under `cfg(test)`: production has no switch for it.
+#[cfg(all(test, unix))]
+pub(crate) fn fail_dir_sync(on: bool) -> bool {
+    FAIL_SYNC.with(|flag| flag.replace(on))
+}
 
 /// Write the file atomically, or refuse. Idempotent: byte-identical content leaves the file (and its mtime) untouched.
 #[cfg(unix)]
