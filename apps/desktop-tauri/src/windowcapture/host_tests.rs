@@ -52,8 +52,10 @@ fn before_start_the_daemon_gets_nothing_and_after_it_gets_a_loopback_url_and_a_t
 // ---- K3-09 M6a-3: the file the engine reads --------------------------------------------------------------
 
 /// R1-001 (blocker): the same contract as the endpoint fixture root — an unpredictable name under the OS temp dir, CREATED
-/// with `create_dir` (an existing path FAILS instead of being adopted, so a planted directory or symlink is never reused and
-/// followed) and 0700, with every setup error PROPAGATED so it fails the test instead of writing through a planted path.
+/// PRIVATE AT CREATION (never `create_dir` then `chmod`, whose born 0777 under a permissive umask is open to another local
+/// user in between) and never adopted, with every setup error PROPAGATED so it fails the test instead of writing through a
+/// planted path. Deliberately duplicated rather than shared with `endpoint_file::tests`: the two fixtures stay independent.
+/// Mirrors `endpoint_file::tests::fresh_private`, which owns the umask-at-creation case.
 fn tmp_root(name: &str) -> std::path::PathBuf {
     use ring::rand::SecureRandom;
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -61,12 +63,14 @@ fn tmp_root(name: &str) -> std::path::PathBuf {
     let mut bytes = [0u8; 8];
     ring::rand::SystemRandom::new().fill(&mut bytes).expect("the OS random source is unavailable");
     let dir = std::env::temp_dir().join(format!("koda-m6a3-host-{}-{}-{n}-{name}", std::process::id(), u64::from_le_bytes(bytes)));
-    std::fs::create_dir(&dir).expect("a fresh, private fixture root"); // create_dir, NOT create_dir_all: never reused
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("0700 on the fixture root");
+        use std::os::unix::fs::DirBuilderExt;
+        // Non-recursive by default: an existing path FAILS, never taken over. No umask can widen 0700.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir).expect("a fresh, private fixture root");
     }
+    #[cfg(not(unix))]
+    std::fs::create_dir(&dir).expect("a fresh, private fixture root");
     dir
 }
 

@@ -19,21 +19,26 @@ fn tmp(name: &str) -> PathBuf {
     fresh_private(&dir).expect("a fresh, private fixture root")
 }
 
-/// R1-001 (blocker): the fixture root is CREATED and never adopted. `create_dir` — not `create_dir_all` — fails when the
-/// path already exists, so a pre-planted directory or symlink is refused instead of reused and followed; 0700 and every
-/// other setup error is PROPAGATED, so a root we could not make private fails the test instead of writing through it.
+/// R1-001 (blocker): the fixture root is CREATED and never adopted, PRIVATE AT CREATION. Not `create_dir_all` (an existing
+/// path must FAIL instead of being reused, so a pre-planted directory or symlink is refused rather than followed) and not a
+/// `create_dir` followed by a `chmod`: under a permissive umask that directory is born 0777, so the window before the chmod
+/// hands it to any local user. 0700 is asked for at creation and every setup error is PROPAGATED, so a root we could not
+/// make private fails the test instead of writing through it.
 fn fresh_private(p: &std::path::Path) -> std::io::Result<PathBuf> {
-    std::fs::create_dir(p)?; // create_dir, NOT create_dir_all: an existing path must FAIL, never be reused
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::DirBuilderExt;
+        // Non-recursive by default: an existing path FAILS, never taken over. No umask can widen 0700.
+        std::fs::DirBuilder::new().mode(0o700).create(p)?;
     }
+    #[cfg(not(unix))]
+    std::fs::create_dir(p)?;
     Ok(p.to_path_buf())
 }
 
 /// R1-001: a fixture file written before production code is born `create_new` (an existing path or a symlink planted at it
-/// is refused, never written through) and given exactly 0600, so the umask never decides what the writer is handed.
+/// is refused, never written through) and given exactly 0600 at creation, so the umask never decides what the writer is
+/// handed. The trailing `set_permissions` is kept as a belt-and-braces 0600, not as the guarantee.
 #[cfg(unix)]
 fn plant(p: &std::path::Path, bytes: &str) {
     use std::io::Write as _;
@@ -271,8 +276,11 @@ fn a_restrictive_umask_never_ships_a_file_the_engine_must_reject() {
         return;
     }
     // SAFETY: a child of the runner with exactly one test in it; the umask is set once and restored, and never read elsewhere.
-    unsafe { libc::umask(0o277) };
+    // The fixture root is created FIRST: the root is born 0700 at creation and a umask also filters THAT mode, so 0o277 would
+    // leave it 0400 and the case would fail on our own fixture instead of on the writer. The umask this test is about applies
+    // to the write below, which is the only thing it reads.
     let dir = tmp("umask");
+    unsafe { libc::umask(0o277) };
     let wanted = ep(41248, TOKEN);
     let outcome = save(&dir, &wanted);
     let born = mode_of(&path(&dir));
@@ -280,6 +288,35 @@ fn a_restrictive_umask_never_ships_a_file_the_engine_must_reject() {
     assert_eq!(outcome, Ok(Saved::Written), "the writer sets 0600 on the open fd instead of trusting the umask");
     assert_eq!(born, 0o600, "0600 exactly, whatever the umask masked at creation");
     assert_eq!(load(&dir), Load::Ours(wanted), "and the engine's reader loads it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// R1-001 (blocker): a `create_dir` followed by a `chmod` is open for the length of that window, and the umask picks the
+/// born mode. The fixture root is therefore 0700 OR NOT AT ALL: a CHILD of this binary (the umask is process-global) runs
+/// with `umask 0o000`, creates the root through the SHARED helper and reads its mode immediately — no chmod in between.
+#[cfg(unix)]
+#[test]
+fn a_permissive_umask_never_births_a_fixture_root_another_local_user_can_enter() {
+    const CASE: &str = "windowcapture::endpoint_file::tests::a_permissive_umask_never_births_a_fixture_root_another_local_user_can_enter";
+    if std::env::var("KODA_M6A3_UMASK_ROOT_CHILD").as_deref() != Ok("1") {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([CASE, "--exact", "--test-threads=1"]).env("KODA_M6A3_UMASK_ROOT_CHILD", "1").output().unwrap();
+        assert!(child.status.success(), "{}{}", String::from_utf8_lossy(&child.stdout), String::from_utf8_lossy(&child.stderr));
+        // Behaviour first, then the SHAPE: a `create_dir` and a deferred `chmod` both END at 0700 once the helper returns, so
+        // no read can tell them apart after the fact. The root is born private by the creation call itself, never narrowed.
+        let source = include_str!("endpoint_file_tests.rs");
+        let helper = &source[source.find("fn fresh_private(").expect("the shared fixture helper")..];
+        let helper = &helper[..helper.find("\n}\n").expect("the end of the helper")];
+        assert!(helper.contains(".mode(0o700)") && !helper.contains("set_permissions"), "0700 at creation, no chmod after: {helper}");
+        return;
+    }
+    // SAFETY: a child of the runner with exactly one test in it; the umask is set once and restored, and never read elsewhere.
+    let previous = unsafe { libc::umask(0o000) };
+    let dir = tmp("umask-root");
+    let born = mode_of(&dir); // read IMMEDIATELY: nothing ran between the creation and this line
+    let masked = unsafe { libc::umask(previous) };
+    assert_eq!(masked, 0o000, "this child masked nothing while the root was created");
+    assert_eq!(born, 0o700, "0700 at creation: no local user enters the fixture root, not even for an instant");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
