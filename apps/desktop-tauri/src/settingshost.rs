@@ -760,6 +760,14 @@ pub async fn prefs_action(
             "save_failed"
         })
     })?;
+    // K3-09 M6a-3 (R1-001): the file is published at start, so turning capture ON at runtime publishes it too, through the
+    // same writer and this run's bound endpoint. The outcome is closed and token-free (R1-002), so only its code is said.
+    if matches!(command, Command::SetWindowCapture(true)) {
+        use koda_island::windowcapture::host::{publish_now, Published};
+        if let Some(Published::Refused(code)) = publish_now(island_root_now().as_deref()) {
+            eprintln!("window-capture: window-mcp.json refused ({})", code.as_str());
+        }
+    }
     Ok(view_prefs(&next))
 }
 

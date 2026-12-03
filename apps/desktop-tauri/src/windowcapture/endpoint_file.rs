@@ -232,8 +232,8 @@ pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
         let _ = std::fs::remove_file(&tmp);
         return Err(Code::Write);
     }
-    // A rename over a directory, a symlink or a planted file never happens: the destination was checked above and the
-    // temp name was created exclusively. A failed rename keeps the previous file exactly as it was.
+    // Check-then-rename is NOT atomic: an attacker that plants a destination between the `load` above and this rename wins
+    // it. Out of scope: a different uid cannot write in this owner-only directory, and a same-uid one already has the token.
     if std::fs::rename(&tmp, path(dir)).is_err() {
         let _ = std::fs::remove_file(&tmp);
         return Err(Code::Write);

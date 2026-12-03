@@ -2406,15 +2406,18 @@ fn main() {
             // K2-06: the «screenshot my window» endpoint (loopback URL + bearer). `windowCapture` (off by default) is
             // read on every call, so turning it off stops captures at once.
             // K3-09 M6a-3: the engine is a service now, so it is told where to listen through `<isla>/window-mcp.json`
-            // (0600, `{"url","token"}`), published here and read by the engine ONCE at ITS start — a change to it, or a
-            // port that had to move, needs the engine's service restarted before it uses capture again.
+            // (0600, `{"url","token"}`), read by the engine ONCE at ITS start; published here, and again when capture is
+            // turned on at runtime (`settingshost::prefs_action`). A change or a moved port needs the engine restarted.
             {
                 let enabled_app = handle.clone();
-                koda_island::windowcapture::host::start(
+                // R1-002: a refused publication is NOT success — the closed code is said out loud, never the token.
+                if let Some(koda_island::windowcapture::host::Published::Refused(code)) = koda_island::windowcapture::host::start(
                     koda_island::windowcapture::host::system_desktop(),
                     std::sync::Arc::new(koda_island::windowcapture::host::AppDialogs(handle.clone())),
                     std::sync::Arc::new(move || settingshost::window_capture(&enabled_app.state::<AppState>().settings)),
-                );
+                ) {
+                    eprintln!("window-capture: window-mcp.json refused ({})", code.as_str());
+                }
             }
             // K3-09 M6a: nothing is spawned here any more. The engine (jesscore) is a service; Koda only connects to
             // whoever owns the island's `session.json`, and with no engine it says «Sin motor» + «Reintentar».

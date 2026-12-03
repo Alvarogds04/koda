@@ -17,43 +17,60 @@ use std::sync::{Arc, OnceLock};
 pub const ENV_URL: &str = "KODA_WINDOW_MCP_URL";
 pub const ENV_TOKEN: &str = "KODA_WINDOW_MCP_TOKEN";
 
-static ENDPOINT: OnceLock<(String, String)> = OnceLock::new();
+/// The url, the token and what publishing came to for this run. The token never leaves this process.
+type Running = (String, String, Published);
+static ENDPOINT: OnceLock<Running> = OnceLock::new();
 
-/// Starts the loopback server (once) and publishes the engine's endpoint file. `enabled` is the user's on/off option,
-/// read at every call: with capture off no file is written at all. A failure to bind leaves the engine without the tool:
-/// nothing is captured.
+/// Starts the loopback server (once) and publishes the engine's endpoint file. `enabled` is the person's on/off option, read
+/// at every call: with capture off no file is written. The closed outcome reaches the caller, so a refusal
+/// (`Some(Published::Refused(code))` = listener only, `None` = nothing bound) is never reported as success.
 pub fn start(
     desktop: Arc<dyn Desktop>,
     dialogs: Arc<dyn Dialogs>,
     enabled: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> bool {
-    if ENDPOINT.get().is_some() {
-        return true;
+) -> Option<Published> {
+    if let Some(run) = ENDPOINT.get() {
+        return Some(run.2);
     }
     // Before anything can ask for a window: the backend takes its registrations (Linux: the one
     // connection to Koda's GNOME extension) once, here, not lazily on the first pick.
     desktop.start();
-    let root = crate::agentconn::island_root_now();
-    let (token, preferred) = choose(root.as_deref());
+    let run = endpoint_now(crate::agentconn::island_root_now().as_deref(), desktop, dialogs, enabled)?;
+    let publication = run.2;
+    let _ = ENDPOINT.set(run);
+    Some(ENDPOINT.get().map_or(publication, |run| run.2))
+}
+
+/// The one path a launch takes: bind the port the engine knows (or a free one), pick the token for the port it got, serve, publish.
+fn endpoint_now(
+    root: Option<&Path>,
+    desktop: Arc<dyn Desktop>,
+    dialogs: Arc<dyn Dialogs>,
+    enabled: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Option<Running> {
+    let persisted = root.map(endpoint_file::load).and_then(|load| match load { Load::Ours(ours) => Some(ours), _ => None });
+    let (listener, port) = server::bind(persisted.as_ref().and_then(|ours| endpoint_file::port_of(&ours.url))).ok()?;
+    let token = token_for(persisted.as_ref(), port);
     let now = Arc::new(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0));
     let helper = Arc::new(Helper::new(desktop, dialogs, now, enabled.clone(), token.clone()));
-    match server::start(helper, preferred) {
-        Ok(endpoint) => {
-            let wanted = Endpoint { url: endpoint.url.clone(), token: token.clone() };
-            let _ = publish(root.as_deref(), enabled(), &wanted);
-            ENDPOINT.set((endpoint.url, token)).is_ok()
-        }
-        Err(_) => false,
+    let endpoint = server::serve_on(listener, helper).ok()?;
+    let publication = publish(root, enabled(), &Endpoint { url: endpoint.url.clone(), token: token.clone() });
+    Some((endpoint.url, token, publication))
+}
+
+/// The token of this run: the file's ONLY when the listener bound the very port it was published with, so a restart keeps
+/// what the engine read once; any other port RETIRES it, so a stale address cannot spend its bearer (R1-003).
+pub(crate) fn token_for(persisted: Option<&Endpoint>, port: u16) -> String {
+    match persisted {
+        Some(ours) if endpoint_file::port_of(&ours.url) == Some(port) => ours.token.clone(),
+        _ => mcp::new_token(),
     }
 }
 
-/// The token and the port this run uses: the file's when it is ours — so a Koda restart neither mints a token the engine
-/// does not know nor moves the URL it read once — and a fresh token on a free port otherwise.
-pub(crate) fn choose(root: Option<&Path>) -> (String, Option<u16>) {
-    match root.map(endpoint_file::load) {
-        Some(Load::Ours(ours)) => (ours.token.clone(), endpoint_file::port_of(&ours.url)),
-        _ => (mcp::new_token(), None),
-    }
+/// Publishes for the CURRENT run when capture is switched on at runtime (the file is written at start only); `None` = nothing bound.
+pub fn publish_now(root: Option<&Path>) -> Option<Published> {
+    let (url, token, _) = ENDPOINT.get()?;
+    Some(publish(root, true, &Endpoint { url: url.clone(), token: token.clone() }))
 }
 
 /// What publishing the engine's file came to. Closed: it never carries the url or the token.
@@ -89,7 +106,7 @@ pub fn publish(root: Option<&Path>, enabled: bool, wanted: &Endpoint) -> Publish
 /// the endpoint/token contract the file carries.
 pub fn daemon_env() -> Vec<(&'static str, String)> {
     match ENDPOINT.get() {
-        Some((url, token)) => vec![(ENV_URL, url.clone()), (ENV_TOKEN, token.clone())],
+        Some((url, token, _)) => vec![(ENV_URL, url.clone()), (ENV_TOKEN, token.clone())],
         None => Vec::new(),
     }
 }

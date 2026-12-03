@@ -21,12 +21,25 @@ pub struct Endpoint {
 
 /// Binds a loopback port and serves each connection on its own thread. `preferred` is the port the engine already knows
 /// from `<isla>/window-mcp.json` (it reads that URL once, so re-binding it keeps a running engine working); taken or
-/// invalid, the port is a fresh one and the caller rewrites the file.
+/// invalid, the port is a fresh one and the caller rewrites the file. Use [`bind`] + [`serve_on`] to decide the token from
+/// the port that was actually bound.
 pub fn start(helper: Arc<Helper>, preferred: Option<u16>) -> std::io::Result<Endpoint> {
+    let (listener, _port) = bind(preferred)?;
+    serve_on(listener, helper)
+}
+
+/// Binds a loopback port: `preferred` when it is free, a fresh one otherwise. The port is known before the token is decided.
+pub fn bind(preferred: Option<u16>) -> std::io::Result<(TcpListener, u16)> {
     let listener = match preferred.map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port))) {
         Some(Ok(listener)) => listener,
         _ => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
     };
+    let port = listener.local_addr()?.port();
+    Ok((listener, port))
+}
+
+/// Serves each connection on its own thread; `helper` holds the token of the port this listener got, and no other.
+pub fn serve_on(listener: TcpListener, helper: Arc<Helper>) -> std::io::Result<Endpoint> {
     let port = listener.local_addr()?.port();
     std::thread::Builder::new().name("window-capture-mcp".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
