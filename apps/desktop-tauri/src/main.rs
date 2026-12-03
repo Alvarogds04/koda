@@ -169,7 +169,6 @@ fn quit_clean(app: &AppHandle) {
     hotkeyhost::stop(app); // release the X11 grab before leaving
     settingshost::stop(app);
     close_transport(app);
-    app.state::<koda_island::daemonhost::HostSlot>().stop();
     app.exit(0);
 }
 
@@ -201,13 +200,11 @@ fn spawn_shutdown_watcher(app: AppHandle) {
         if QUITTING.swap(true, Ordering::SeqCst) {
             // A normal quit is already running: give it a moment, then leave.
             std::thread::sleep(Duration::from_millis(500));
-            app.state::<koda_island::daemonhost::HostSlot>().stop();
             std::process::exit(0);
         }
         approval::abort_lane(&app.state::<AppState>().approval);
         characterhost::shutdown(&app);
         close_transport(&app);
-        app.state::<koda_island::daemonhost::HostSlot>().stop();
         // Release the single-instance name before a hard exit (probe does the
         // same), so a later launch is never mistaken for a live one.
         tauri_plugin_single_instance::destroy(&app);
@@ -2036,14 +2033,6 @@ fn build_hooks(app: AppHandle) -> approval::SharedHooks {
 }
 
 fn main() {
-    // macOS S1: the same executable doubles as the host-lifetime sentinel (no GUI, no Tauri).
-    #[cfg(target_os = "macos")]
-    {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if args.first().map(String::as_str) == Some(koda_island::daemonhost::SENTINEL_FLAG) {
-            koda_island::daemonhost::sentinel_main(&args[1..]);
-        }
-    }
     // Heavy constraint (HANDOFF): GTK/Tao under Wayland cannot position a window
     // absolutely nor keep it always-on-top, so the island must run on
     // X11/XWayland. Force the GDK backend before GTK initialises, but only when
@@ -2174,7 +2163,6 @@ fn main() {
         }))
         .plugin(navigation_lock())
         .manage(state)
-        .manage(koda_island::daemonhost::HostSlot::default())
         .invoke_handler(tauri::generate_handler![
             drag_press,
             drag_move,
@@ -2219,7 +2207,6 @@ fn main() {
             dictationhost::dictation_action,
             voicehost::voice_action,
             settingshost::settings_view,
-            settingshost::daemon_action,
             phonehost::phone_link_action,
             settingswindow::settings_window_action,
             specialistshost::specialists_action,
@@ -2416,19 +2403,26 @@ fn main() {
             install_shutdown_handlers();
             // Only the first instance reaches setup. Failure is optional and
             // never tears down the island; runtime errors reach agent:state.
-            // K2-06: the «screenshot my window» endpoint must exist before the daemon child reads its environment.
-            // `windowCapture` (off by default) is read on every call, so turning it off stops captures at once.
+            // K2-06: the «screenshot my window» endpoint (loopback URL + bearer). `windowCapture` (off by default) is
+            // read on every call, so turning it off stops captures at once.
+            // K3-09 M6a-3: the engine is a service now, so it is told where to listen through `<isla>/window-mcp.json`
+            // (0600, `{"url","token"}`), read by the engine ONCE at ITS start; published here, and again when capture is
+            // turned on at runtime (`settingshost::prefs_action`). A change or a moved port needs the engine restarted.
             {
                 let enabled_app = handle.clone();
-                koda_island::windowcapture::host::start(
+                // R1-002: a refused publication is NOT success — the closed code is said out loud, never the token.
+                if let Some(koda_island::windowcapture::host::Published::Refused(code)) = koda_island::windowcapture::host::start(
                     koda_island::windowcapture::host::system_desktop(),
                     std::sync::Arc::new(koda_island::windowcapture::host::AppDialogs(handle.clone())),
                     std::sync::Arc::new(move || settingshost::window_capture(&enabled_app.state::<AppState>().settings)),
-                );
+                ) {
+                    eprintln!("window-capture: window-mcp.json refused ({})", code.as_str());
+                }
             }
-            handle.state::<koda_island::daemonhost::HostSlot>().start();
+            // K3-09 M6a: nothing is spawned here any more. The engine (jesscore) is a service; Koda only connects to
+            // whoever owns the island's `session.json`, and with no engine it says «Sin motor» + «Reintentar».
             // K2 (S2/S3/S5): the phone link starts OFF and only opens its LAN port when the human turned it
-            // on; it hangs the phone off the daemon connection started just above, never a second one.
+            // on; it hangs the phone off the ONE agent connection (M6a: to the engine, never a child of ours).
             #[cfg(target_os = "linux")]
             phonehost::start(&handle);
             spawn_shutdown_watcher(handle.clone());
@@ -2460,7 +2454,6 @@ fn main() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 chathost::stop_conn(app);
-                app.state::<koda_island::daemonhost::HostSlot>().stop();
                 // The phone link's port closes with the app: nothing of ours outlives this process.
                 #[cfg(target_os = "linux")]
                 phonehost::stop(app);

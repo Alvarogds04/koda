@@ -264,6 +264,12 @@ impl FileState {
     }
 }
 
+/// The same durability rule for the callers outside this module (K3-09 M6a-3's `window-mcp.json`): a rename into a
+/// directory is durable only once that directory is synced.
+pub(crate) fn sync_directory_now(dir: &std::path::Path) -> std::io::Result<()> {
+    sync_directory(dir, 0)
+}
+
 /// Open the directory and `sync_all` it, so the rename is durable (`injected` is the test seam: 1 = open, 2 = sync).
 fn sync_directory(dir: &std::path::Path, injected: u8) -> std::io::Result<()> {
     if injected == 1 {

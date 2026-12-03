@@ -1,5 +1,6 @@
 //! Installed runtime lookup: no build-tree dependency, explicit roots retain precedence.
 use koda_island::identity::project_root_with_home;
+#[cfg(target_os = "windows")]
 use std::path::Path;
 
 #[test]
@@ -31,16 +32,6 @@ fn windows_home_accepts_native_drive_path_without_changing_explicit_setting() {
     assert_eq!(project_root_with_home(None, None, Some(&home)), std::fs::canonicalize(&home).ok());
     assert_eq!(project_root_with_home(None, Some(&home), Some(&home)),
         koda_island::identity::project_root_for(None, Some(&home)));
-}
-
-#[test]
-fn installed_daemon_uses_platform_bundle_location() {
-    let exe = Path::new("/Applications/Koda.app/Contents/MacOS/koda");
-    let result = koda_island::daemonhost::installed_daemon_cli(exe).unwrap();
-    #[cfg(target_os = "macos")]
-    assert_eq!(result, Path::new("/Applications/Koda.app/Contents/Resources/desktop-daemon/src/cli.cjs"));
-    #[cfg(not(target_os = "macos"))]
-    assert_eq!(result, exe.parent().unwrap().join("desktop-daemon/src/cli.cjs"));
 }
 
 #[cfg(target_os = "macos")]

@@ -241,10 +241,14 @@ pub fn start(app: &AppHandle) {
     }
 }
 
-/// One honest connection attempt after startup: the host child has just been
-/// started and needs a moment to write `session.json`; bounded, off the setup
-/// thread, and its landing republishes so the tray (and the page) catch the
-/// connection immediately instead of a second later.
+/// K3-09 M6a-2: the ONE bounded engine-state attempt in the app (see `spawn_initial_connect`). It is a named constant on
+/// purpose: `settingshost::no_restart_action_tests` asserts it stays short, so a future "restart" cannot quietly turn an
+/// engine-state read into a long wait under the shared agent lock (native review R1-002).
+pub(crate) const CONNECT_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// One honest connection attempt after startup: the engine (a service of its own since M6a) may be
+/// writing or refreshing `session.json`; bounded, off the setup thread, and its landing republishes so the tray (and the
+/// page) catch the connection immediately instead of a second later.
 #[cfg(any(unix, windows))]
 fn spawn_initial_connect(app: &AppHandle) {
     let handle = app.clone();
@@ -256,13 +260,7 @@ fn spawn_initial_connect(app: &AppHandle) {
         let root = koda_island::agentconn::island_root_now();
         let Some(root) = root else { return };
         let state = handle.state::<AppState>();
-        let _ = crate::settingshost::daemon_connect(
-            &handle,
-            &state,
-            &root,
-            Some(std::time::Duration::from_secs(6)),
-            None,
-        );
+        crate::settingshost::daemon_connect(&handle, &state, &root, Some(CONNECT_WAIT));
         if !crate::QUITTING.load(Ordering::SeqCst) {
             crate::publish(&handle, &state);
         }

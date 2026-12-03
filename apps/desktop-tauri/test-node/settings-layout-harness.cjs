@@ -93,7 +93,6 @@ async function open(scenario = {}) {
           return a === 'agents_list' || a === 'hooks_preview' ? { ...base, agents } : base;
         }
         if (cmd === 'pi_install_action') { if (a === 'run') { window.__piRuns = (window.__piRuns || 0) + 1; return { action: 'status', phase: 'running' }; } return { action: 'status', phase: 'idle' }; }
-        if (cmd === 'daemon_action') return { ok: true };
         return {};
       } },
       event: { listen: async (name, fn) => { (listeners[name] ||= []).push(fn); return () => {}; } },

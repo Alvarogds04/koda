@@ -107,43 +107,15 @@
   const PI_SECTIONS = Object.freeze({ 'accounts:agentes': 'connections-agents', 'accounts:motor': 'daemon-restart', 'accounts:proveedores': 'provider-list' });
   const connected = state => !!state && state.connection === 'connected';
 
-  // ---- #390 GD027: the manual restart of the island agent daemon (Ajustes → Conexiones) --------
-  // Closed shape and OUR words only: the engine never writes this panel (and #305's
-  // `portal_rejected` wording belongs to that worker — nothing here ever renders it).
-  // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is one card row —
-  // «Motor local» with the «Último estado conocido» sub (the honest read: the chip shows the last
-  // known state) — and the design's own «Reiniciar» button word.
-  const DAEMON_RESTART = Object.freeze({
-    title: 'Motor',
-    rowTitle: 'Motor local',
-    rowSub: 'Último estado conocido',
-    label: 'Reiniciar',
-    busyLabel: 'Reiniciando…',
-    ok: 'Motor reiniciado.',
-    refused: 'Hay un motor ajeno en uso; no lo puedo reiniciar desde acá.',
-    late: 'El motor no respondió a tiempo; volvé a probar en un momento.',
-    failed: 'No se pudo reiniciar el motor.',
-  });
-  // `busy` is the page's own in-flight flag: the button disables ITSELF while a restart runs.
-  function daemonRestartView(busy) {
-    return {
-      title: DAEMON_RESTART.title,
-      rowTitle: DAEMON_RESTART.rowTitle,
-      rowSub: DAEMON_RESTART.rowSub,
-      action: { label: busy === true ? DAEMON_RESTART.busyLabel : DAEMON_RESTART.label, disabled: busy === true,
-        aria: 'Reiniciar el motor del agente' },
-    };
-  }
-  // Success only for the closed `outcome` of the restart: `restarted` is the ONLY success,
-  // `refused` names a foreign motor that we never touch (GD029), `timeout` is a timeout —
-  // never a success. A reply without the closed outcome falls back to the connection truth.
-  function daemonRestartOutcome(result, error) {
-    if (!result || error) return { tone: 'red', icon: 'triangle', say: DAEMON_RESTART.failed };
-    if (result.outcome === 'restarted') return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
-    if (result.outcome === 'refused') return { tone: 'sun', icon: 'info', say: DAEMON_RESTART.refused };
-    if (result.outcome === 'timeout') return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
-    if (result.ready === true) return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
-    return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
+  // ---- Ajustes → Conexiones: the Motor row (closed shape, OUR words only) --------------------
+  // The engine never writes this panel (and #305's `portal_rejected` wording belongs to that worker — nothing here ever
+  // renders it). K3-09 M6a-2 (native review lineage review-a2ceee41f20023a8): Koda does not start, stop or relaunch the
+  // engine — it is a service of its own — so there is NO restart control and NO restart verdict anywhere in this page or
+  // in the vendored hub. What the Motor row owns is its three words; the only action next to it is the one the
+  // connection already has, «Reintentar» (`retryPayload`, the closed `refresh`).
+  const MOTOR_ROW = Object.freeze({ title: 'Motor', rowTitle: 'Motor local', rowSub: 'Último estado conocido' });
+  function motorRowView() {
+    return { title: MOTOR_ROW.title, rowTitle: MOTOR_ROW.rowTitle, rowSub: MOTOR_ROW.rowSub };
   }
 
   // ---- providers / accounts --------------------------------------------------------------
@@ -859,6 +831,6 @@
   return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, accountRows, loginMethods, createValidity,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
-    daemonRestartView, daemonRestartOutcome, retryPayload,
+    motorRowView, retryPayload,
     THEME_MODES, THEME_LABELS, themeView };
 });

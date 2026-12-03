@@ -1492,55 +1492,22 @@ test('T7.2 controls: theme thumbnails and service actions keep a 44px hit area; 
   assert.match(rule('.switch'), /height: 44px/);
 });
 
-// ---- #390 GD027: the manual restart of the island agent daemon (Ajustes → Conexiones) --------
-test('#390 GD027: the restart control is one closed neutral label with honest outcomes', () => {
-  const idle = S.daemonRestartView();
-  // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is «Motor local» with the
-  // «Último estado conocido» sub line; the button word is the design's own «Reiniciar». Was: 'Reiniciar motor'.
-  assert.equal(idle.title, 'Motor');
-  assert.equal(idle.rowTitle, 'Motor local');
-  assert.equal(idle.rowSub, 'Último estado conocido');
-  assert.equal(idle.action.label, 'Reiniciar');
-  assert.equal(idle.action.disabled, false);
-  assert.ok(idle.title.length > 0, 'the section names itself');
-  assert.ok(!('hint' in idle), 'the design gives the Motor row a sub line, not a hint paragraph');
-  const busy = S.daemonRestartView(true);
-  assert.equal(busy.action.label, 'Reiniciando…');
-  assert.equal(busy.action.disabled, true, 'one restart at a time, from the button itself');
-  const ok = S.daemonRestartOutcome({ action: 'restart', ready: true });
-  assert.deepEqual([ok.tone, ok.icon], ['go', 'check']);
-  assert.match(ok.say, /reiniciado/i);
-  const late = S.daemonRestartOutcome({ action: 'restart', ready: false });
-  assert.equal(late.tone, 'sun');
-  assert.ok(late.say.length > 5, 'a timeout is said out loud, never as success');
-  const failed = S.daemonRestartOutcome(null, { code: 'host_spawn_failed' });
-  assert.equal(failed.tone, 'red');
-  assert.ok(!failed.say.includes('host_spawn_failed'), 'no host text leaks into Ajustes');
-  // Neutral phrasing on purpose: #305's `portal_rejected` wording belongs to that worker,
-  // and neither tokens nor engine text may ever appear in this panel.
-  const all = JSON.stringify([idle, busy, ok, late, failed]);
-  assert.ok(!all.includes('portal'), 'the hotkey portal wording is not ours to write');
-  assert.ok(!all.includes('token') && !all.includes('sk-'));
-});
-
-// ---- #390 fix: the closed `outcome` drives the sentence ----------------------------------------
-test('#390 GD027 fix: outcome drives the sentence — restarted/refused/timeout, closed and ours', () => {
-  const restarted = S.daemonRestartOutcome({ action: 'restart', ready: true, connection: 'connected', outcome: 'restarted' });
-  assert.deepEqual([restarted.tone, restarted.icon, restarted.say], ['go', 'check', 'Motor reiniciado.']);
-  // the coordinator's verbatim sentence, no engine text
-  const refused = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon', outcome: 'refused' });
-  assert.equal(refused.say, 'Hay un motor ajeno en uso; no lo puedo reiniciar desde acá.');
-  const timeout = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon', outcome: 'timeout' });
-  assert.equal(timeout.say, 'El motor no respondió a tiempo; volvé a probar en un momento.');
-  assert.equal(timeout.tone, 'sun');
-  // refused and timeout are distinct states, never success
-  assert.notEqual(refused.say, restarted.say);
-  assert.ok(refused.tone !== 'go', 'a refused restart never reads as success');
-  // the previous contract (a reply without the closed outcome) keeps its meaning
-  assert.deepEqual([S.daemonRestartOutcome({ action: 'restart', ready: true }).say, S.daemonRestartOutcome({ action: 'restart', ready: false }).tone], ['Motor reiniciado.', 'sun']);
-  assert.equal(S.daemonRestartOutcome(null, { code: 'host_spawn_failed' }).tone, 'red');
-  const all = JSON.stringify([restarted, refused, timeout]);
-  assert.ok(!all.includes('portal') && !all.includes('token') && !all.includes('sk-'), 'no foreign wording');
+// ---- Ajustes → Conexiones: the Motor row is state + «Reintentar» (K3-09 M6a-2) ----------------
+test('K3-09 M6a-2: the restart contract is gone from the view-model AND from every page that drew it', () => {
+  // The native review (lineage review-a2ceee41f20023a8) escalated the retained action: a «Reiniciar» that only reconnects
+  // and then says «Motor conectado.» is a lie. So there is no restart view-model, no restart word and no restart outcome:
+  // the Motor row shows the connection state and the ONE action that exists, «Reintentar».
+  assert.equal(S.daemonRestartView, undefined, 'no restart view-model survives');
+  assert.equal(S.daemonRestartOutcome, undefined, 'no restart outcome words survive');
+  assert.deepEqual(S.retryPayload(), { action: 'refresh' }, 'the one action is the closed connection refresh');
+  const needle = parts => parts.concat('');
+  const files = ['settings.js', 'settings-view.js', 'settings-app.js', 'vendor/coucou/hub/accounts.js', 'vendor/coucou/hub/accounts.ts'];
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(frontend, file), 'utf8').split('\n').filter(l => !l.trimStart().startsWith('//')).join('\n');
+    for (const forbidden of [needle(['daemon', '_action']), needle(['daemon', 'Restart']), needle(['Reiniciar', ' el motor'])]) {
+      assert(!text.includes(forbidden), `${file} still names ${forbidden}`);
+    }
+  }
 });
 
 // ---- #336 F003/F004: island inactivity interaction -------------------------------------------------

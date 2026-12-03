@@ -11,13 +11,16 @@ const { dom, all, text } = require('./settings-accounts-check.cjs');
   const base = path.resolve(__dirname, '../frontend/vendor/coucou/hub');
   const { renderChatSettings } = await import(pathToFileURL(path.join(base, 'chat.js')));
   const V = require('../frontend/settings-view.js'), C = require('../frontend/chat-view.js');
-  const calls = []; let live = true, on = false, capture = false, available = false, ui;
+  const calls = []; let live = true, on = false, capture = false, available = false, captureFile, ui;
+  // K3-09 M6a-3: the capture-switch reply is the ONLY source of the closed publication status (`windowCaptureFile`);
+  // `captureFile` left undefined is a snapshot with no status yet, as when Settings has just opened.
+  const prefsView = () => ({ windowContext: on, liveContext: live, windowCapture: capture, windowContextAvailable: available });
   const invoke = async (cmd, { payload: p }) => {
     calls.push([cmd, p]);
-    if (cmd === 'prefs_action' && p.action === 'set_window_context') { on = p.window_context; return { windowContext: on, liveContext: live, windowContextAvailable: available }; }
-    if (cmd === 'prefs_action' && p.action === 'set_live_context') { live = p.live_context; return { windowContext: on, liveContext: live, windowCapture: capture, windowContextAvailable: available }; }
-    if (cmd === 'prefs_action' && p.action === 'set_window_capture') { capture = p.window_capture; return { windowContext: on, liveContext: live, windowCapture: capture, windowContextAvailable: available }; }
-    if (cmd === 'prefs_action') return { windowContext: on, liveContext: live, windowCapture: capture, windowContextAvailable: available };
+    if (cmd === 'prefs_action' && p.action === 'set_window_context') { on = p.window_context; return prefsView(); }
+    if (cmd === 'prefs_action' && p.action === 'set_live_context') { live = p.live_context; return prefsView(); }
+    if (cmd === 'prefs_action' && p.action === 'set_window_capture') { capture = p.window_capture; return captureFile === undefined ? prefsView() : { ...prefsView(), windowCaptureFile: captureFile }; }
+    if (cmd === 'prefs_action') return prefsView();
     if (cmd === 'secret_action') return { present: false };
     return {};
   };
@@ -73,6 +76,33 @@ const { dom, all, text } = require('./settings-accounts-check.cjs');
   assert(text(ui).includes('extensión de GNOME está disponible'), 'available state is explicit');
   assert(!text(ui).includes('sh apps/desktop-tauri/gnome-extension/install.sh'), 'do not offer installation when already available');
   assert(text(ui).includes('no se captura la URL'), 'do not promise unsupported URL capture');
+  // K3-09 M6a-3 (R1-001): the note beside the capture switch repeats ONLY the closed status the switch's reply carried.
+  // Publication is not implied by the preference (Windows and an existing file that is not ours refuse), so the sentence
+  // is conditional: a status says exactly what it says, and no status promises no delivery at all.
+  const NEUTRAL = 'solo si Koda pudo dejarle el archivo de conexión';
+  const LEFT = 'Koda dejó el archivo para el motor';
+  const RESTART = 'reinicia su servicio para usar la captura de ventana';
+  const REFUSAL = 'Koda no pudo dejar el archivo para el motor (unsupported)';
+  const ctx = all(ui).find(e => e.attrs.id === 'chat-window-context');
+  assert(ctx, 'the window-context section is the one that holds the note');
+  const t = () => text(ctx);
+  const capNow = () => all(ctx).filter(e => e.tagName === 'button' && String(e.className).includes('switch'))[2];
+  // (1) just opened: no status in the snapshot ⇒ one neutral sentence, nothing claims the file was left for the engine.
+  assert(t().includes(NEUTRAL), 'no status: the note is the neutral sentence');
+  assert(!t().includes(LEFT) && !t().includes(RESTART), 'no status: nothing claims the engine already has the file');
+  // (3) published / unchanged ⇒ the file IS there, and the engine reads it at ITS start: restart sentence, no neutral.
+  for (const ok of ['published', 'unchanged']) {
+    captureFile = ok; capNow().fire('click'); await ui.settled();
+    assert(t().includes(LEFT) && t().includes(RESTART), ok + ': the note repeats the restart sentence');
+    assert(!t().includes(NEUTRAL), ok + ': no neutral fallback beside a real status');
+  }
+  // (2) refused:<code> ⇒ the code is shown and nothing promises the restart would make capture work.
+  captureFile = 'refused:unsupported'; capNow().fire('click'); await ui.settled();
+  assert(t().includes(REFUSAL), 'refused: the family and the code are shown');
+  assert(!t().includes(LEFT) && !t().includes(RESTART), 'refused: nothing promises the restart will work');
+  // (4) disabled ⇒ nothing about the engine at all (turning the switch off published nothing).
+  captureFile = 'disabled'; capNow().fire('click'); await ui.settled();
+  assert(!t().includes(NEUTRAL) && !t().includes(LEFT) && !t().includes('no llegará al motor'), 'disabled: the note says nothing about the engine');
   ui.dispose();
   const guard = fs.readFileSync(path.resolve(__dirname, '../frontend/settings-app.js'), 'utf8');
   assert(guard.includes('set_window_context') && guard.includes("typeof args.payload.window_context !== 'boolean'"), 'exact guard in settings-app.js');

@@ -96,9 +96,8 @@
   let nameSaving = false;
   let nameError = '';
   let hotkey = null;
-  // #390 GD027: the manual restart of the daemon (Ajustes → Conexiones), one in-flight flag
-  let daemonBusy = false;
-  let daemonNote = null;
+  // K3-09 M6a: the manual restart is gone (Koda neither starts nor restarts the engine), so the Motor row keeps only its
+  // «Reintentar» in-flight flag.
   // #327 owns the sole role cache; Settings reads only its immutable id/name projection.
   function paintChosenColor(node, color) {
     const stops = AVATAR?.gradientStops(color);
@@ -519,7 +518,7 @@
         auth: agentState.auth, unavailable: agentState.unavailable },
       agentsAsk ? [agentsAsk.at, agentsAsk.timedOut] : null,
       keyPresence, keyLoad, keyBusy, keyNotes,
-      loginTarget, pendingLogin, daemonBusy, daemonNote, retryBusy, agentState && agentState.retry_in, agentState && agentState.engine,
+      loginTarget, pendingLogin, retryBusy, agentState && agentState.retry_in, agentState && agentState.engine,
       nameSaving, nameError, gainSaving, gainError, autoSaving, autoError, capturing,
       themeError, colorErrors, pillSaving, pillError,
       specialistIdentities(), screen === 'pills' ? ownerState() : null, failureTimer !== 0,
@@ -691,16 +690,17 @@
 
   // ---- Cuentas (gentle-dot AccountsPanel): Conectadas → dos tarjetas de método → lista de proveedores con buscador ----
   function sectionTitle(text) { return el('h3', 'ssection', text); }
-  // #390 GD027: ONE closed command stops and relaunches the daemon (Rust owns the whole
-  // lifecycle: bounded stop, fresh spawn, bounded wait). The wording is ours; a failure is
-  // shown, never hidden; the button disables itself while a restart is in flight.
+  // K3-09 M6a (human/coordinator decision): «Reiniciar el motor del agente» is RETIRED — Koda does not start, stop,
+  // signal or relaunch the engine: it is a service of its own, and restarting it is the service's business. What this row
+  // still owes a person is the honest last-known state and the ONE action that exists, «Reintentar» (the closed
+  // `refresh` of the connection, which connects at once; the keeper keeps its own schedule).
   function renderDaemonSection() {
-    const v = V.daemonRestartView(daemonBusy);
+    const v = V.motorRowView();
     const sec = el('section', 'ssec'); sec.id = 'daemon-restart';
     sec.append(sectionTitle(v.title));
     // T7.2 design (ajustes-ventana-conexiones-*.png): one card row — «Motor local» over the
     // «Último estado conocido» sub, the LAST KNOWN state as a chip (honest: it is what the page
-    // last heard, not a live probe), then the design's «Reiniciar» button.
+    // last heard, not a live probe).
     const row = el('div', 'srow sdaemon-row');
     const titles = el('span', 'srow-titles');
     titles.append(el('span', 'srow-title', v.rowTitle));
@@ -709,17 +709,9 @@
     const conn = V.connectionView(agentState);
     if (conn) row.append(chipNode({ tone: conn.tone, icon: conn.icon, word: conn.word, aria: conn.aria }));
     const actions = el('span', 'srow-actions');
-    // K3-09 M5c (U1): «Reintentar» asks the connection to try again NOW (the closed `refresh`); the keeper keeps its schedule.
     if (conn && conn.retry) actions.append(wordBtn(conn.retry.label, () => retryEngine(), { icon: 'refresh', disabled: retryBusy, aria: conn.retry.aria }));
-    actions.append(wordBtn(v.action.label, () => restartDaemon(), { icon: 'refresh', disabled: v.action.disabled, aria: v.action.aria }));
     row.append(actions);
     sec.append(row);
-    if (daemonNote) {
-      const note = el('p', daemonNote.tone === 'red' ? 'snote sproblem' : 'snote', daemonNote.say);
-      note.id = 'daemon-restart-note';
-      note.setAttribute('role', daemonNote.tone === 'red' ? 'alert' : 'status');
-      sec.append(note);
-    }
     body.append(sec);
   }
   let retryBusy = false;
@@ -727,22 +719,6 @@
     if (retryBusy) return;
     retryBusy = true; render();
     agent(V.retryPayload()).then(state => { if (state && typeof state === 'object') applyAgent(state); }, () => {}).finally(() => { retryBusy = false; render(); });
-  }
-  function restartDaemon() {
-    if (daemonBusy) return;
-    daemonBusy = true; daemonNote = null; render();
-    call('daemon_action', { action: 'restart' }).then(result => {
-      daemonBusy = false;
-      daemonNote = V.daemonRestartOutcome(result);
-      render();
-      say(daemonNote.say);
-      agent({ action: 'view' }).then(applyAgent, () => {}); // the fresh daemon's state, through the normal channel
-    }, error => {
-      daemonBusy = false;
-      daemonNote = V.daemonRestartOutcome(null, error);
-      render();
-      say(daemonNote.say);
-    });
   }
   function renderAccounts() {
     renderDaemonSection();

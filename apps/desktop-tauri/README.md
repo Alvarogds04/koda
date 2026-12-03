@@ -2267,3 +2267,116 @@ later slices, and so is the retirement of the keychain copy (it needs R28 AND a 
 writers; until then the host only copies). **Accepted debt:** nothing clears the ownership journal, so a `session_lost`
 is terminal for that island until a person deletes the migration file by hand; DEUDA-0.3 owns a person-initiated way to
 clear it (and only that clears it — the island never re-restores over a journal on its own).
+
+### M6a: no own daemon
+
+**What stopped.** The one spawn is gone. `main.rs` no longer starts a host child at setup; `daemonhost.rs` has no
+`start()`, no `Host`, no reap, no PDEATHSIG/process group and no host slot, `daemonhost_mac.rs` (the `--host-sentinel`
+lifetime sentinel) is deleted, `daemonhost_win.rs` lost its `Host` (its Job Object helper and the Node/Pi lookup stay —
+`agents_direct::run_bounded` still contains the engine's `agents-direct.cjs` with them), and `installed_daemon_cli` is
+gone. `settingshost.rs` no longer reads a start failure (no `startup_failed`, no HU-046 install-then-start, no keeper
+standing aside) and `phonehost.rs` no longer paints one. The engine command the Ajustes Motor row used to send
+(`daemon_action`, closed payload `status`|`restart`) is deleted with its Tauri registration, and its 20 s `RESTART_WAIT`
+went with it: Koda has no engine-state command left, only the tray's ONE bounded startup attempt.
+
+**The three decisions (human/coordinator).** (1) Without a running engine Koda shows «Sin motor» + «Reintentar» and
+nothing else — there is no fallback daemon. (2) The manual restart of the engine is not Koda's business: the Ajustes
+Motor row keeps the last-known state and the one action that exists, «Reintentar» (the closed `refresh`); restarting the
+service belongs to the service. (3) The vendored daemon stays installed and idle: `apps/desktop-daemon/**` and every
+packaging receipt are untouched (M6a changes no file in `packaging/**`), so rollback is a revert.
+
+**The restart is gone end to end (M6a-2, native review lineage review-a2ceee41f20023a8).** The retained `restart` was a
+lie the refuter corroborated: it only reconnected, so «Reiniciar» could answer «Motor conectado.» without restarting
+anything. `settingshost::{daemon_action, parse_daemon_action, engine_answer}` are deleted, `main.rs` no longer registers
+the command, `settingswindow.rs` pins 16 reachable commands and `frontend/settings-app.js` dropped it from its closed
+allow-list. `settings-view.js` lost `daemonRestartView`/`daemonRestartOutcome` (the action contract disconnected from its
+renderer, review R2-001) and keeps only the row's three words (`motorRowView`). The vendored hub lost the «Reiniciar»
+button too: its one control (`#engine-status`, shown on a failure) is «Reintentar» through the closed
+`agent_action {action:"refresh"}`. `hub/accounts.ts` was edited and the `.js` REGENERATED with the pinned esbuild 0.28.2
+(`scripts/build-coucou.cjs --hub-only`), never by hand; both vendored files were already allow-listed by K2-05/T7, so
+`settings-vendor-r1.cjs` stays green (its reason string still says K2-05 — that file is outside this unit's surface).
+`no_restart_action_tests` (Rust) and the updated `settings-{view,accounts,hub,designs}-check.cjs` fail if the command, the
+word «Reiniciar el motor» or a long engine-state wait comes back; the ONE bounded read left is
+`trayhost::CONNECT_WAIT` (6 s), asserted as a constant so R1-002 cannot return.
+
+**Honest regressions.** No engine ⇒ no chat, no accounts, no providers: Koda is a front and says so. `daemon_env()` has
+no recipient any more: the engine learns the capture endpoint from `<isla>/window-mcp.json` instead (M6a-3 below). HU-046's
+«install then start without restarting the app» no longer exists. Nobody restarts the engine from Koda.
+
+**Left as documented dead copy (follow-up M6a-3).** With nothing spawning, no code path can produce the install-failure
+states any more: `settings-view::connectionView`'s `node_missing`/`pi_missing`/`bundled_runtime_invalid` branches and the
+`overview-view` rows built from them are unreachable, and so is the `overview` «Abrir Chat» pairing. They are still pinned
+by `test-node/overview-view-check.cjs` and `bundled-runtime-invalid-check.cjs`; collapsing them would rewrite five more
+files for no behaviour change, so they stay as the copy for a broken installation, not as a reachable state.
+`test-node/settings-designs-accounts-check.cjs` also asserted a sentence no source has produced since `69e6ca1` (a
+pre-existing red in the designs suite — that file alone is a no-op, so nobody saw it); it now asserts the real `no_daemon`
+copy.
+
+**UNVERIFIED.** Windows and macOS: `cargo check --lib --tests` only (the deleted Windows/macOS arms are exactly the
+untested part; the Job Object helper is unchanged and keeps its Windows tests). No real engine, island, keychain or
+release installer was touched: `apps/desktop-daemon/src/cli.cjs` still runs only from the integration tests
+(`agent_daemon`, `chat_daemon`) as a fixture.
+
+### M6a-3: the engine is told where window capture listens
+
+**What this closes.** M6a removed the child, and with it the environment pair (`KODA_WINDOW_MCP_URL`/`_TOKEN`) the daemon
+used to inherit, so window capture reached nobody. The engine now reads one file ONCE at ITS start:
+`<isla>/window-mcp.json` — exactly `{"url","token"}` and nothing else, mode **0600**, our uid, a single hard link, never a
+symlink, ≤ 4096 bytes, POSIX only (on Windows nothing is written and the closed code is `unsupported`). `url` is the
+literal loopback URL the server advertises (`http://127.0.0.1:<port>/mcp`, no userinfo); `token` is 8-512 chars of
+`[A-Za-z0-9._~+/=-]`. If an operator sets the complete env pair, the engine prefers it — that precedence is the engine's.
+
+**A NEW token at every Koda start (R1-001, security first).** Re-binding the persisted port proved nothing about who owned
+it: while Koda was stopped, a still-running engine could spend its cached bearer on any local listener that took the port,
+and if the port was free again at Koda's restart that listener passed the server's bearer check. So no token is ever reused
+— `windowcapture::host::token_for` is gone: every start mints one (64 hex, `ring` CSPRNG) and rewrites the file when
+capture is on, so no bearer outlives a listener. `server::bind` still prefers the persisted port while it is free — a
+convenience for the URL only, never the credential. **Honest limit (R2-001/R1-002):** rotation does not authenticate the
+listener to the engine and reusing the port does not keep a running engine working — an engine that read the previous
+bearer cannot authenticate against the new listener even on the same port, and while Koda is stopped a still-running engine
+holding a cached endpoint can send that dead bearer to any unrelated local process that took the freed port.
+**The honest limit:** the engine reads the file once, so after EVERY Koda restart (and after switch-on, which publishes
+THAT run's live token) its service has to be restarted before it uses window capture again. Koda says that in this README,
+in the reply to the capture switch (a closed `published`/`unchanged`/`disabled`/`refused:<code>`, so «saved» is never sold
+as «published») and on screen next to the switch in the vendored chat page (`frontend/vendor/coucou/hub/chat.ts`,
+regenerated with `scripts/build-coucou.cjs --hub-only`), where the note is CONDITIONAL on that same closed status:
+`published`/`unchanged` say the file is there and that the engine's service has to be restarted to use it, `refused:<code>`
+says the code and that capture will not arrive until it is fixed, `disabled` says nothing about the engine, and with no
+status in the snapshot (Settings just opened) the note is one neutral sentence that promises no delivery — never a restart
+button (retired in M6a/M6a-2).
+
+**Published at start AND when capture is turned on.** With capture off at launch nothing is written; turning it on later
+publishes through `host::publish_now` from the settings change path (`settingshost::prefs_action`), same writer and bound
+endpoint, idempotent — hooked, never polled. `host::start` returns a closed, token-free outcome, so `Refused(code)` (the
+listener alone; `None` = nothing bound) is never success and only the code reaches the log, never the token. **Every**
+publication — the *identical endpoint* included — goes THROUGH the writer (`endpoint_file::save`), which alone decides
+`written` vs `unchanged`: matching bytes still retry the directory sync, so a rename that landed while the directory could not
+be synced is `refused:write` on the second publish of the very same bytes too, never `unchanged` (the host keeps no copy of
+that check to short-circuit it).
+
+**A refusal at Koda's start is only logged (by the code in `main`).** Settings shows the result of the action it performs:
+switching capture on replies with the closed status of that publication (`windowCaptureFile`), and nothing else claims one.
+
+**Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 — the special bits
+included, `mode & 0o7777`, the same comparison the `fstat` check makes, so a setuid/setgid/sticky file is never called ours —
+is never replaced: the
+writer refuses with a closed code (`symlink`, `not_ours`, `mode`, `foreign`, `shape`, `too_big`, `no_root`, `write`,
+`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.<n>.tmp`, a fresh name per publication,
+created `create_new` with `O_NOFOLLOW` and then given the **exact 0600 on the open fd** — `fchmod` through the handle, never
+the path — and re-checked by `fstat` (ours, regular, one link, mode exactly 0600) BEFORE the rename: the umask FILTERS the
+mode `create_new` is handed, so `umask 0277` would otherwise ship a file born 0400 that the engine's reader must reject while
+we reported `published`; write, `sync_all`, rename, directory `sync_all`). A temp name that already exists is a dead
+process's and is never unlinked (a fresh nonce, closed refusal after N collisions); idempotent (identical bytes leave the file
+and its mtime untouched, and retry the directory sync, so an unsynced `unchanged` is never called durable); a file with a
+duplicate member is foreign (the shape is decoded into a struct, never a map, so two `token` members are refused, not
+collapsed), and nothing publishes it unless the person turned capture on. The token never reaches a log, a
+`Debug`, an error text or a notice: `Endpoint`'s `Debug` redacts it and a canary test pins that.
+
+**Tests.** `windowcapture::endpoint_file::tests` pins the contract (mode, exact keys and size, the validators, symlink and
+looser-mode refusals, idempotence/mtime, atomicity under an unwritable directory, the canary, the POSIX gate);
+`windowcapture::host::tests` pins the policy (off ⇒ no file, on ⇒ write then `unchanged`, no_root, a planted symlink, the
+NEW token at every simulated start (old bearer refused, port kept), the closed status, `publish_now` at the switch).
+
+**UNVERIFIED.** No real engine was run: the R26 reader is exercised only by these validators and by the unit's own
+contract, Windows and macOS are `cargo check` only, and the on-screen sentence is pinned by the vendored check, never on a
+real desktop.
