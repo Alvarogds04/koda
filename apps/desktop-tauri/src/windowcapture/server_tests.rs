@@ -23,7 +23,7 @@ fn exchange(url: &str, request: &str) -> String {
 fn the_loopback_server_checks_the_token_and_answers_json() {
     let token = new_token();
     let helper = Helper::new(Arc::new(Never(AtomicUsize::new(0))), Arc::new(Yes), Arc::new(|| 0), Arc::new(|| true), token.clone());
-    let endpoint = start(Arc::new(helper)).unwrap();
+    let endpoint = start(Arc::new(helper), None).unwrap();
     assert!(endpoint.url.starts_with("http://127.0.0.1:") && endpoint.url.ends_with("/mcp"));
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
     let request = |auth: &str| format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
@@ -38,7 +38,7 @@ fn the_loopback_server_checks_the_token_and_answers_json() {
 #[test]
 fn an_oversized_body_is_refused() {
     let helper = Helper::new(Arc::new(Never(AtomicUsize::new(0))), Arc::new(Yes), Arc::new(|| 0), Arc::new(|| true), "t".into());
-    let endpoint = start(Arc::new(helper)).unwrap();
+    let endpoint = start(Arc::new(helper), None).unwrap();
     let reply = exchange(&endpoint.url, "POST /mcp HTTP/1.1\r\nAuthorization: Bearer t\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n");
     assert!(reply.starts_with("HTTP/1.1 400"), "{reply}");
 }

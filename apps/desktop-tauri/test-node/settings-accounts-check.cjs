@@ -58,6 +58,28 @@ if (require.main === module) (async () => {
   click('Reintentar'); await ui.settled();
   assert.deepEqual(calls[0], ['agent_action', { action: 'refresh' }], 'the one action asks the connection to try again');
   state.connection = 'connected'; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
+  // K3-09 M6a-3 (native review R1-001/R3-001): «Sin motor» is a state a person can act on. The banner offers the ONE
+  // «Reintentar» (closed `refresh`) for EVERY engine-absent or unavailable state the view-model marks retryable, never a
+  // second control, and nothing at all while it waits or runs.
+  const banner = () => all(ui).find(e => e.attrs.id === 'engine-status');
+  for (const kind of ['no_daemon', 'lost', 'refused', 'bad_session']) {
+    state.connection = kind; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
+    const buttons = all(banner()).filter(e => e.tagName === 'button');
+    assert.equal(buttons.length, 1, `${kind}: exactly one control in the banner`);
+    assert.equal(buttons[0].textContent, 'Reintentar', `${kind}: and it is «Reintentar»`);
+    calls.length = 0; buttons[0].fire('click'); await ui.settled();
+    assert.deepEqual(calls, [['agent_action', { action: 'refresh' }]], `${kind}: one closed refresh, nothing else`);
+  }
+  // engine stopped/unavailable on a live daemon: the same single action
+  state.connection = 'connected'; state.engine = 'stopped'; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
+  const stopped = all(banner()).filter(e => e.tagName === 'button');
+  assert.equal(stopped.length, 1, 'engine stopped: exactly one control');
+  assert.equal(stopped[0].textContent, 'Reintentar');
+  for (const [kind, engine] of [['connecting', undefined], ['connected', undefined], ['connected', 'starting'], ['connected', 'restarting']]) {
+    state.connection = kind; state.engine = engine; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
+    assert.equal(all(banner()).filter(e => e.tagName === 'button').length, 0, `${kind}/${engine}: nothing to act on while it waits or runs`);
+  }
+  state.connection = 'connected'; state.engine = undefined; events['agent:state']({ payload: structuredClone(state) }); await ui.settled();
   calls.length = 0; click('Configurar proveedor');
   const field = id => all(ui).find(e => e.attrs.id === id);
   const providerValues = () => all(field('account-provider')).filter(e => e.tagName === 'option').map(e => e.attrs.value ?? e.value);

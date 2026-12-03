@@ -19,9 +19,14 @@ pub struct Endpoint {
     pub url: String,
 }
 
-/// Binds a random loopback port and serves each connection on its own thread.
-pub fn start(helper: Arc<Helper>) -> std::io::Result<Endpoint> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+/// Binds a loopback port and serves each connection on its own thread. `preferred` is the port the engine already knows
+/// from `<isla>/window-mcp.json` (it reads that URL once, so re-binding it keeps a running engine working); taken or
+/// invalid, the port is a fresh one and the caller rewrites the file.
+pub fn start(helper: Arc<Helper>, preferred: Option<u16>) -> std::io::Result<Endpoint> {
+    let listener = match preferred.map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port))) {
+        Some(Ok(listener)) => listener,
+        _ => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+    };
     let port = listener.local_addr()?.port();
     std::thread::Builder::new().name("window-capture-mcp".into()).spawn(move || {
         for stream in listener.incoming().flatten() {

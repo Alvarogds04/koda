@@ -1,0 +1,253 @@
+//! The endpoint the ENGINE reads (K3-09 M6a-3, native review R3-002): `<isla>/window-mcp.json`.
+//!
+//! Since M6a no child of ours receives `KODA_WINDOW_MCP_URL`/`TOKEN` through its environment, so the engine is told
+//! where the capture server listens through this file, which it reads ONCE at ITS start. Contract (delivered by the
+//! engine): exactly `{"url","token"}` and nothing else, mode 0600, our uid, ≤ [`MAX_BYTES`], a single hard link, never a
+//! symlink, and `url` a literal `http://127.0.0.1:<port>/mcp` with no userinfo and `token` 8-512 chars of
+//! `[A-Za-z0-9._~+/=-]`.
+//!
+//! Two consequences drive the code. (1) **Stability**: the engine reads once, so the token and the port must survive a
+//! Koda restart — this file IS their home, and `host::start` reuses both. (2) **Fail closed**: a destination that is a
+//! symlink, not ours, not a regular file or not 0600 is never replaced, a refusal is a closed [`Code`], and the token
+//! never leaves this module — no log line, no `Debug`, no error text.
+use std::path::{Path, PathBuf};
+
+/// The file name inside the island root.
+pub const FILE: &str = "window-mcp.json";
+/// The whole file is a url and a token: anything bigger is not ours.
+pub const MAX_BYTES: usize = 4096;
+
+/// Closed refusals. [`Code::as_str`] is all a caller may log: it never carries the url or the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    /// The destination is a symlink (or a dangling one): never followed, never replaced.
+    Symlink,
+    /// A regular file, but not a regular file of ours (owner or link count).
+    NotOurs,
+    /// A regular file of ours whose mode is not exactly 0600.
+    Mode,
+    /// Something that is neither that file nor absent (a directory, a fifo, an unreadable path).
+    Foreign,
+    /// Our file, but not the closed shape above.
+    Shape,
+    /// Larger than [`MAX_BYTES`].
+    TooBig,
+    /// The island root is missing or not a private directory of ours.
+    NoRoot,
+    /// The atomic write failed (open/write/sync/rename/directory sync).
+    Write,
+    /// Not POSIX: nothing is written (the engine's contract is POSIX only).
+    Unsupported,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Code::Symlink => "symlink",
+            Code::NotOurs => "not_ours",
+            Code::Mode => "mode",
+            Code::Foreign => "foreign",
+            Code::Shape => "shape",
+            Code::TooBig => "too_big",
+            Code::NoRoot => "no_root",
+            Code::Write => "write",
+            Code::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// What the engine reads. The token is a secret: `Debug` redacts it, and nothing here ever formats it into an error.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    pub url: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The closed outcome of reading the file. `Refused` is a state a person can be told about by its code alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Load {
+    Missing,
+    Ours(Endpoint),
+    Refused(Code),
+}
+
+/// `url` must be a literal loopback http URL with no userinfo and nothing after `/mcp`.
+pub fn valid_url(url: &str) -> bool {
+    if url.len() > 300 || url.contains('@') || url.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let Some((host, tail)) = rest.split_once(':') else { return false };
+    if host != "127.0.0.1" {
+        return false;
+    }
+    let Some((port, path)) = tail.split_once('/') else { return false };
+    path == "mcp" && port.parse::<u16>().is_ok_and(|p| p != 0)
+}
+
+/// `token`: 8-512 characters of the set the engine accepts.
+pub fn valid_token(token: &str) -> bool {
+    (8..=512).contains(&token.len())
+        && token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-'))
+}
+
+/// The port inside an url of ours (for re-binding the port the engine already knows).
+pub fn port_of(url: &str) -> Option<u16> {
+    if !valid_url(url) {
+        return None;
+    }
+    url.strip_prefix("http://127.0.0.1:")?.split_once('/')?.0.parse().ok()
+}
+
+/// The exact two-key shape, validated. `None` for anything else: a third key is a file that is not ours.
+pub fn parse(text: &str) -> Option<Endpoint> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object()?;
+    if object.len() != 2 {
+        return None;
+    }
+    let url = object.get("url")?.as_str()?;
+    let token = object.get("token")?.as_str()?;
+    if !valid_url(url) || !valid_token(token) {
+        return None;
+    }
+    Some(Endpoint { url: url.to_owned(), token: token.to_owned() })
+}
+
+/// The exact persisted text: `{"url":…,"token":…}`, nothing else, no trailing newline.
+pub fn text(endpoint: &Endpoint) -> String {
+    format!("{{\"url\":\"{}\",\"token\":\"{}\"}}", endpoint.url, endpoint.token)
+}
+
+pub fn path(dir: &Path) -> PathBuf {
+    dir.join(FILE)
+}
+
+/// Read the file: absent, ours, or a closed refusal. Never guesses, never follows a symlink.
+pub fn load(dir: &Path) -> Load {
+    let file = path(dir);
+    let meta = match std::fs::symlink_metadata(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Load::Missing,
+        Err(_) => return Load::Refused(Code::Foreign),
+        Ok(meta) => meta,
+    };
+    if meta.file_type().is_symlink() {
+        return Load::Refused(Code::Symlink);
+    }
+    if !meta.is_file() {
+        return Load::Refused(Code::Foreign);
+    }
+    if meta.len() > MAX_BYTES as u64 {
+        return Load::Refused(Code::TooBig);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid() has no preconditions and cannot fail.
+        if meta.uid() != unsafe { libc::getuid() } || meta.nlink() != 1 {
+            return Load::Refused(Code::NotOurs);
+        }
+        if meta.mode() & 0o777 != 0o600 {
+            return Load::Refused(Code::Mode);
+        }
+    }
+    // Opened with `O_NOFOLLOW`: the checks above cannot be raced into another file.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let handle = match options.open(&file) {
+        Ok(handle) => handle,
+        Err(_) => return Load::Refused(Code::Foreign),
+    };
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if handle.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes).is_err() {
+        return Load::Refused(Code::Foreign);
+    }
+    if bytes.len() > MAX_BYTES {
+        return Load::Refused(Code::TooBig);
+    }
+    match std::str::from_utf8(&bytes).ok().and_then(parse) {
+        Some(endpoint) => Load::Ours(endpoint),
+        None => Load::Refused(Code::Shape),
+    }
+}
+
+/// Write the file atomically, or refuse. Idempotent: byte-identical content leaves the file (and its mtime) untouched.
+#[cfg(unix)]
+pub fn save(dir: &Path, wanted: &Endpoint) -> Result<(), Code> {
+    if !valid_url(&wanted.url) || !valid_token(&wanted.token) {
+        return Err(Code::Shape);
+    }
+    match load(dir) {
+        // Already exactly this: nothing to write, nothing to touch.
+        Load::Ours(current) if current == *wanted => return Ok(()),
+        // Fail closed: a file we cannot read is never replaced.
+        Load::Refused(code) => return Err(code),
+        Load::Missing | Load::Ours(_) => {}
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| Code::NoRoot)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(Code::NoRoot);
+    }
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: getuid() has no preconditions and cannot fail.
+        if meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o022 != 0 {
+            return Err(Code::NoRoot);
+        }
+    }
+    let body = text(wanted);
+    if body.len() > MAX_BYTES {
+        return Err(Code::TooBig);
+    }
+    let tmp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = std::fs::OpenOptions::new();
+    // The mode is set AT CREATION, never after: no window where the token is world-readable.
+    options.write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    let written = match options.open(&tmp) {
+        Ok(mut file) => {
+            let done = file.write_all(body.as_bytes()).and_then(|()| file.sync_all());
+            drop(file);
+            done
+        }
+        Err(_) => Err(std::io::Error::from(std::io::ErrorKind::Other)),
+    };
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Code::Write);
+    }
+    // A rename over a directory, a symlink or a planted file never happens: the destination was checked above and the
+    // temp name was created exclusively. A failed rename keeps the previous file exactly as it was.
+    if std::fs::rename(&tmp, path(dir)).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Code::Write);
+    }
+    // The rename is durable only when the directory is.
+    crate::telegrammigration_host::sync_directory_now(dir).map_err(|_| Code::Write)
+}
+
+/// The engine's contract is POSIX only: nothing is written elsewhere, and the caller says so.
+#[cfg(not(unix))]
+pub fn save(_dir: &Path, _wanted: &Endpoint) -> Result<(), Code> {
+    Err(Code::Unsupported)
+}
+
+#[cfg(test)]
+#[path = "endpoint_file_tests.rs"]
+mod tests;

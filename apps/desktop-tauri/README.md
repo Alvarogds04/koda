@@ -2299,9 +2299,8 @@ button too: its one control (`#engine-status`, shown on a failure) is «Reintent
 word «Reiniciar el motor» or a long engine-state wait comes back; the ONE bounded read left is
 `trayhost::CONNECT_WAIT` (6 s), asserted as a constant so R1-002 cannot return.
 
-**Honest regressions.** No engine ⇒ no chat, no accounts, no providers: Koda is a front and says so. Window capture is
-**not delivered** to the engine until M6c publishes its stable-token `window-mcp.json` 0600 (`windowcapture::host` keeps
-the loopback server running, `daemon_env()` now has no recipient; see the `M6c-window` notes). HU-046's
+**Honest regressions.** No engine ⇒ no chat, no accounts, no providers: Koda is a front and says so. `daemon_env()` has
+no recipient any more: the engine learns the capture endpoint from `<isla>/window-mcp.json` instead (M6a-3 below). HU-046's
 «install then start without restarting the app» no longer exists. Nobody restarts the engine from Koda.
 
 **Left as documented dead copy (follow-up M6a-3).** With nothing spawning, no code path can produce the install-failure
@@ -2317,3 +2316,37 @@ copy.
 untested part; the Job Object helper is unchanged and keeps its Windows tests). No real engine, island, keychain or
 release installer was touched: `apps/desktop-daemon/src/cli.cjs` still runs only from the integration tests
 (`agent_daemon`, `chat_daemon`) as a fixture.
+
+### M6a-3: the engine is told where window capture listens
+
+**What this closes.** M6a removed the child, and with it the environment pair (`KODA_WINDOW_MCP_URL`/`_TOKEN`) the daemon
+used to inherit, so window capture reached nobody. The engine now reads one file ONCE at ITS start:
+`<isla>/window-mcp.json` — exactly `{"url","token"}` and nothing else, mode **0600**, our uid, a single hard link, never a
+symlink, ≤ 4096 bytes, POSIX only (on Windows nothing is written and the closed code is `unsupported`). `url` is the
+literal loopback URL the server advertises (`http://127.0.0.1:<port>/mcp`, no userinfo); `token` is 8-512 chars of
+`[A-Za-z0-9._~+/=-]`. If an operator sets the complete env pair, the engine prefers it — that precedence is the engine's.
+
+**Stable token and port.** The file is where both live: `windowcapture::host::choose` reuses the token and the port of a
+file that is ours (a fresh `ring` CSPRNG token — 64 hex chars — only when there is none), and `server::start` re-binds the
+preferred loopback port, falling back to a free one if it is taken. So restarting Koda does not invalidate what a running
+engine already holds. **The honest limit:** the engine reads the file once, so if it CHANGED (new port, or capture turned
+on after a start) the engine's service has to be restarted before it uses capture again. Koda says that in this README and
+never offers a restart button (the restart retirement is M6a/M6a-2); the sentence
+«Para que el motor use la captura de ventana hay que reiniciar su servicio.» belongs next to the capture switch, which
+lives in the vendored chat page (`frontend/vendor/coucou/hub/chat.ts`) — outside this unit's surface, so it is written
+here and the placement is reported, not invented as a new panel.
+
+**Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 is never replaced: the
+writer refuses with a closed code (`symlink`, `not_ours`, `mode`, `foreign`, `shape`, `too_big`, `no_root`, `write`,
+`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.tmp` created `create_new` with 0600
+AT CREATION and `O_NOFOLLOW`, write, `sync_all`, rename, directory `sync_all`), idempotent (identical bytes leave the file
+and its mtime untouched), and nothing publishes it unless the person turned capture on. The token never reaches a log, a
+`Debug`, an error text or a notice: `Endpoint`'s `Debug` redacts it and a canary test pins that.
+
+**Tests.** `windowcapture::endpoint_file::tests` pins the contract (mode, exact keys and size, the validators, symlink and
+looser-mode refusals, idempotence/mtime, atomicity under an unwritable directory, the canary, the POSIX gate);
+`windowcapture::host::tests` pins the policy (off ⇒ no file, on ⇒ write then `unchanged`, no island root ⇒ `no_root`, and
+the persisted token/port handed to the server across two launches).
+
+**UNVERIFIED.** No real engine was run: the R26 reader is exercised only by these validators and by the unit's own
+contract, Windows and macOS are `cargo check` only, and the notice sentence is in this README rather than on screen.

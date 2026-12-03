@@ -149,9 +149,11 @@ export async function renderAccounts({ invoke, V, listen, timers, page = 'all', 
     // #503 S26 (Opción A) · K3-09 M6a-2: the engine's state comes FIRST, as icon + word, with «Reintentar» on a failure.
     // There is NO restart control: Koda does not start, stop or relaunch the engine (it is a service of its own), so the
     // one action that exists is the closed `refresh` of the connection.
-    const failing = !!conn && ['lost', 'refused', 'bad_session'].includes(conn.kind);
+    // K3-09 M6a-3 (native review R1-001/R3-001): the view-model owns WHICH states can be retried, so «Sin motor»
+    // (`no_daemon`) gets «Reintentar» too — a person with no engine has exactly one thing to do. A wait never does.
+    const retryView = conn?.retry || null;
     const engineWord = !conn ? ['on', '●', 'Motor corriendo'] : conn.kind === 'connecting' ? ['busy', '…', 'Conectando'] : conn.kind === 'no_daemon' ? ['off', '○', conn.word] : ['error', '✗', conn.word];
-    const retry = failing ? action('Reintentar', () => {
+    const retry = retryView ? action(retryView.label, () => {
       if (retrying) return; retrying = true; paint();
       work(() => agent(V.retryPayload()), next => { apply(next); const c = V.connectionView(next); message.textContent = c ? c.word : 'Motor conectado.'; }).finally(() => { retrying = false; if (s.alive()) paint(); });
     }, retrying) : null;

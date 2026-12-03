@@ -23,6 +23,15 @@ test('engine absent: «Sin motor», says jesscore plainly, shows the automatic r
   assert.equal(first.retry.label, 'Reintentar');
 });
 
+test('the retryable set is closed: absent, lost, refused, bad session and a stopped engine offer «Reintentar»; a wait never does', () => {
+  // K3-09 M6a-3: the vendored banner asks the VIEW-MODEL (`conn.retry`) instead of keeping its own list, so this table is
+  // the single truth both renderers follow. «Sin motor» is retryable on purpose: no engine is a state a person can act on.
+  const retryable = [{ connection: 'no_daemon' }, { connection: 'lost' }, { connection: 'refused' }, { connection: 'bad_session' }, { connection: 'connected', engine: 'stopped' }, { connection: 'connected', engine: 'unavailable' }];
+  const waiting = [{ connection: 'connecting' }, { connection: 'connected' }, { connection: 'connected', engine: 'starting' }, { connection: 'connected', engine: 'restarting' }];
+  for (const s of retryable) assert.equal(S.connectionView(s)?.retry?.label, 'Reintentar', JSON.stringify(s));
+  for (const s of waiting) assert.equal(S.connectionView(s)?.retry, undefined, JSON.stringify(s));
+});
+
 test('reconnecting after a loss: «Reconectando…» with the countdown in whole seconds, a live tone, «Reintentar»', () => {
   const v = S.connectionView({ connection: 'lost', retry_in: 3 });
   assert.equal(v.word, 'Reconectando… 3 s');

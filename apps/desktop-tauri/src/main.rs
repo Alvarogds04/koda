@@ -2403,10 +2403,11 @@ fn main() {
             install_shutdown_handlers();
             // Only the first instance reaches setup. Failure is optional and
             // never tears down the island; runtime errors reach agent:state.
-            // K2-06: the «screenshot my window» endpoint (loopback URL + per-launch bearer).
-            // `windowCapture` (off by default) is read on every call, so turning it off stops captures at once.
-            // M6c-window: the engine is a service now, so nobody hands it this endpoint; a later unit (M6c) publishes
-            // a stable-token `window-mcp.json` (0600) the engine reads at ITS start. Until then the server runs unread.
+            // K2-06: the «screenshot my window» endpoint (loopback URL + bearer). `windowCapture` (off by default) is
+            // read on every call, so turning it off stops captures at once.
+            // K3-09 M6a-3: the engine is a service now, so it is told where to listen through `<isla>/window-mcp.json`
+            // (0600, `{"url","token"}`), published here and read by the engine ONCE at ITS start — a change to it, or a
+            // port that had to move, needs the engine's service restarted before it uses capture again.
             {
                 let enabled_app = handle.clone();
                 koda_island::windowcapture::host::start(

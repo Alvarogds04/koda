@@ -265,9 +265,9 @@ async function renderAccounts({ invoke, V, listen, timers, page = "all", keys: s
     clear(root);
     for (const target of slots) clear(target);
     const conn = V.connectionView(state), d = V.motorRowView();
-    const failing = !!conn && ["lost", "refused", "bad_session"].includes(conn.kind);
+    const retryView = conn?.retry || null;
     const engineWord = !conn ? ["on", "●", "Motor corriendo"] : conn.kind === "connecting" ? ["busy", "…", "Conectando"] : conn.kind === "no_daemon" ? ["off", "○", conn.word] : ["error", "✗", conn.word];
-    const retry = failing ? action("Reintentar", () => {
+    const retry = retryView ? action(retryView.label, () => {
       if (retrying) return;
       retrying = true;
       paint();

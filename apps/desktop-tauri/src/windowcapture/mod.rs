@@ -7,6 +7,8 @@
 pub mod blocklist;
 pub mod session;
 pub mod mcp;
+/// K3-09 M6a-3: the `window-mcp.json` the engine reads at ITS start (POSIX only, 0600, closed shape).
+pub mod endpoint_file;
 pub mod image;
 #[cfg(target_os = "linux")]
 pub mod x11;

@@ -59,6 +59,12 @@ test('S26 Conexiones: an engine failure offers «Reintentar» (the closed connec
   retry.fire('click'); await bad.ui.settled();
   assert.deepEqual(bad.calls.find(([c, p]) => c === 'agent_action' && p.action === 'refresh'), ['agent_action', { action: 'refresh' }], 'the existing closed refresh, nothing new');
   assert(!bad.calls.some(([c]) => c === 'daemon_action'), 'no restart command exists any more (K3-09 M6a-2)');
+  // K3-09 M6a-3 (R1-001/R3-001): «Sin motor» carries the same ONE action — the banner never leaves a person stuck.
+  const absent = await mount(base({ connection: 'no_daemon' }));
+  const retryAbsent = btn(byId(absent.ui, 'engine-status'), 'Reintentar'); assert(retryAbsent, 'no engine: the banner still offers «Reintentar»');
+  assert.deepEqual(all(byId(absent.ui, 'engine-status')).filter(e => e.tagName === 'button').map(e => e.textContent), ['Reintentar'], 'and only that');
+  absent.calls.length = 0; retryAbsent.fire('click'); await absent.ui.settled();
+  assert.deepEqual(absent.calls.find(([c, p]) => c === 'agent_action' && p.action === 'refresh'), ['agent_action', { action: 'refresh' }], 'the closed refresh');
   const good = await mount(base());
   assert(!btn(byId(good.ui, 'engine-status'), 'Reintentar'), 'nothing to retry when it runs');
   assert(!all(good.ui).some(e => e.tagName === 'button' && /^Reiniciar/.test(e.textContent)), 'Koda never restarts the engine: no such control');
