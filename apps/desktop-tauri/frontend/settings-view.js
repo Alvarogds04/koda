@@ -539,12 +539,14 @@
     const src = override ? Object.assign({}, c, override) : c;
     const hash = typeof src.plan_hash === 'string' && PLAN_HASH.test(src.plan_hash) ? src.plan_hash : null;
     const harness = src.mechanism === 'harness' || HOOK_HARNESS_IDS.includes(c.id);
-    // R1-001: an override replaces the WHOLE plan, its diff included — the previous plan's diff is never inherited
+    // R1-001/CV-001: an override replaces the WHOLE plan, its diff included — the previous plan's diff is never inherited.
+    // And a plan with NO diff at all cannot be reviewed here: that one is said and never a 1-click. A large change WITH
+    // its diff stays installable — the row just tells the human to review it in the file.
     const lines = override ? override.diff : src.diff;
     const diff = hash && !harness && Array.isArray(lines) && lines.every(l => typeof l === 'string') ? lines.slice(0, HOOK_DIFF_MAX_LINES) : null;
     const ask = hash && Object.prototype.hasOwnProperty.call(HOOK_ASKS, c.state) ? HOOK_ASKS[c.state] : null;
     const summaryText = !hash ? '' : (override ? String(src.summary || '') : planSummary(src.summary));
-    // R1-001: a non-harness plan with no diff cannot be reviewed here, and an unreviewable plan is never a 1-click.
+    // R1-001: a non-harness plan with no diff cannot be reviewed here, and that is the ONE thing that removes the button.
     const noDiff = Boolean(hash) && !harness && !diff;
     const reviewable = !noDiff && src.reviewable !== false;
     const backupWord = !hash ? '' : (src.backup === true ? 'Con respaldo' : 'Sin respaldo');
@@ -556,7 +558,7 @@
     const installAsk = ask && ask[0] !== 'hooks_remove';
     return {
       id: c.id, name: agentName(c.id), state: c.state, word, icon, tone, hook: true,
-      primary: installAsk && reviewable ? btn : null,
+      primary: installAsk && !noDiff ? btn : null,
       secondary: btn && !installAsk ? btn : null,
       summary: summaryText,
       planHash: hash, planHashShort: hash ? hash.slice(0, 12) : '',
@@ -639,7 +641,6 @@
   // only when its counter `n` is greater than the one seen at click time. Everything else is ignored, silently: a
   // broadcast caused by somebody else shows nothing.
   const HOOK_WAIT_MS = 20000;
-  const HOOK_TIMEOUT = 'Sin respuesta del motor.';
   const HOOK_OK_WORDS = Object.freeze({ install: 'Hooks instalados.', remove: 'Hooks quitados.' });
   // The closed `hooks.result.code` set, in OUR words: the code picks the sentence, never the engine's text.
   const HOOK_ERRORS = Object.freeze({
@@ -679,7 +680,7 @@
     return { plan_hash: hash, summary: planSummary(plan.summary), reviewable: plan.reviewable !== false, trust_review: plan.trust_review === true, backup: plan.backup === true };
   }
   // The current `hooks` preview of one client as `<state>|<plan_hash>`. With no preview counter on the wire, a DIFFERENT
-  // signature IS a fresh frame: it clears a timed-out `unconfirmed` mark and supersedes a remembered replacement plan.
+  // signature IS a fresh frame: it supersedes a remembered replacement plan.
   function hookPreview(state, id) {
     const row = (state && Array.isArray(state.hooks) ? state.hooks : []).find(c => c && c.id === id) || null;
     if (!row) return '';
@@ -957,6 +958,6 @@
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     motorRowView, retryPayload,
-    HOOK_ACTION_IDS, HOOK_NO_PREVIEW, HOOK_WAIT_MS, HOOK_TIMEOUT, hookAsk, hookAskAction, hookPending, hookPlanView, hookPreview, hookVerdict,
+    HOOK_ACTION_IDS, HOOK_NO_PREVIEW, HOOK_WAIT_MS, hookAsk, hookAskAction, hookPending, hookPlanView, hookPreview, hookVerdict,
     THEME_MODES, THEME_LABELS, themeView };
 });

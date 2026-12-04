@@ -2465,15 +2465,26 @@ button is disabled, so a double click is ONE frame. A verdict is shown only whil
 only when its `clientId` and `action` match and only when its `n` is greater than the one kept: a verdict with no pending
 ask (a broadcast caused by somebody else in the same uid, R1-002) shows nothing at all. Every closed code has its own
 Spanish sentence and any unknown code reads as `failed`; `plan_changed` says nothing was written and re-shows the NEW plan
-from `plan`, which never inherits the previous plan's `diff` (a replacement that brings none is cleared) and, when a
-non-harness plan comes with no diff, is not presented as reviewable: «Este plan no trae diff: el cambio no se puede
-revisar aquí» and no one-click install, the rule every other agent row already follows. After 20 s of silence the client
-stays unconfirmed and the row says «Sin respuesta del motor.» plus «Sin confirmar: mira el estado actual de la fila.»,
-because with no request id on the wire a retry's answer cannot be told apart from the abandoned click's: such a verdict
-only clears the ask and is NEVER rendered as the retry's outcome, and a fresh `hooks` preview is what clears the mark (as
-it also supersedes a remembered replacement plan, so a retry after a silence still carries the NEW hash). The hook rows
-are reached from the `hooks` frame; a client the engine's `agents` frame names keeps that frame's row (and its
+from `plan`, which never inherits the previous plan's `diff` (a replacement that brings none is cleared). Only a plan with
+NO diff at all loses the button: a non-harness row whose CURRENT plan — the preview's or the `plan_changed` replacement —
+carries no diff line says «Este plan no trae diff: el cambio no se puede revisar aquí» and offers no one-click install,
+while a `harness` row keeps its button and «resumen + copia» (it never had a diff to show). A large change is not that
+case: with a valid hash, `reviewable:false` and its diff on screen the row says «Es un cambio grande: revisalo en el
+archivo» and STILL offers «Instalar», exactly as it did before (CV-001).
+
+**No retry after a silence.** After 20 s without an answer that client is left UNCONFIRMED: the row says «Sin confirmar:
+mira el estado actual de la fila.» and its button is DISABLED, so there is no retry click — and the click handler refuses
+one as well. The mark is module memory, and only two things clear it: the ARRIVAL of ANY `hooks_action` verdict for that
+client, whatever it says (its content is NEVER rendered as an outcome: with no request id on the wire it cannot be told
+from somebody else's ask), or a page/app reload. Closing the panel does NOT clear it; an in-flight ask does end with the
+panel, and that never sets the mark. A verdict for another client clears nothing, and a `hooks` preview clears nothing
+either: the real state comes from the next preview, which still supersedes a remembered replacement plan — so a retry
+after a FAILED verdict sends the NEW hash and a silence never falls back to the OLD one (R3-002). The hook rows are
+reached from the `hooks` frame; a client the engine's `agents` frame names keeps that frame's row (and its
 `agent_connect`) untouched.
+
+Exact request/verdict correlation waits for the engine's request id (Jesscore R32, engine 0.2.4); until then, after a
+silence Koda refuses to guess.
 
 **Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.
 Retiring a file is nobody's job here: there is no helper, no module and no code path in the host that opens, renames or
@@ -2501,9 +2512,10 @@ of `apps/desktop-tauri/src` (never the `*_tests.rs` modules) with their comments
 `koda-island.json`, `koda-island.js` or a `.koda-retire*` name, or if a retirement module is declared again: the host
 cannot start deleting hook files without failing that pin. For the UI, `test-node/settings-view-check.cjs` holds the pure
 row and verdict model (the plan shown, the harness rule, the old-file notes, the exact ask, every closed code, the stale
-counter and the NEW plan of `plan_changed`) and `test-node/settings-hooks-check.cjs` drives the SHIPPED renderer over a
-fake DOM (what a row shows, one frame per click, zero commands on render, a verdict ignored while nothing is pending, the
-20 s silence, and a `<script>`/token canary in the diff rendered as text).
+counter and the NEW plan of `plan_changed`, and that a large change with its diff is still one click) and
+`test-node/settings-hooks-check.cjs` drives the SHIPPED renderer over a fake DOM (what a row shows, one frame per click,
+zero commands on render, a verdict ignored while nothing is pending, the 20 s silence that disables the button and the
+mark that only a verdict for that client or a reload clears, and a `<script>`/token canary in the diff rendered as text).
 
 **Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
 answered these asks in this unit, and no real engine was run at all. UNVERIFIED in a real window: the hook rows, their

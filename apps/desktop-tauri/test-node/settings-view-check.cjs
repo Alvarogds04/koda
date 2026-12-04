@@ -1776,7 +1776,7 @@ test('hooks: the five hook clients carry summary, a 12-hex hash (complete in ari
   // ONE button, and it carries the FULL hash the row shows
   assert.deepEqual(r.primary, { label: 'Instalar', command: { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H1 } });
   assert.equal(r.secondary, null);
-  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).primary, null, 'an unreviewable plan offers no 1-click');
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).primary.label, 'Instalar', 'CV-001: a large change WITH its diff is still one click');
   assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, diff: ['+ x'] })).primary.label, 'Instalar');
   assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).reviewWord, 'Es un cambio grande: revisalo en el archivo');
   const conn = hookRow(hookClient('cursor', 'connected', { plan_hash: H3, backup: true }));
@@ -1906,5 +1906,29 @@ test('hooks: after plan_changed the row never inherits the OLD diff; a plan with
   // a harness row never had a diff to lose: «resumen + copia» and its button stay
   const harnessRow = S.agentsView(state({ agents: null, hooks: [hookClient('copilot-cli', 'not_connected', { plan_hash: H2 })] }), { hookPlans: { 'copilot-cli': plan } }).rows.find(r => r.id === 'copilot-cli');
   assert.deepEqual([harnessRow.primary.label, harnessRow.diffWord], ['Instalar', 'resumen + copia']);
+});
+test('hooks: a large `reviewable:false` change WITH its diff still offers «Instalar» (CV-001)', () => {
+  // CV-001: a valid hash, the diff on screen and `reviewable:false` only mean «review it in the file»; the row offers
+  // «Instalar» exactly as it did before the plan_changed correction narrowed the rule.
+  const r = hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'], summary: 'Adds the Abito hooks (AfterAgent) to ~/.amp/settings.json. A backup is made first.' }));
+  assert.deepEqual(r.diff, ['+ x']);
+  assert.equal(r.diffWord, 'diff mostrado');
+  assert.equal(r.reviewWord, 'Es un cambio grande: revisalo en el archivo');
+  assert.equal(r.note, '', 'a diff IS on screen: never the «no diff» note');
+  assert.deepEqual(r.primary, { label: 'Instalar', command: { action: 'hooks_install', clientId: 'amp', plan_hash: H2 } });
+  assert.equal(r.secondary, null);
+  assert.deepEqual(S.hookAsk(r), { action: 'hooks_install', clientId: 'amp', plan_hash: H2 }, 'and the click sends the full hash');
+});
+test('hooks: only a non-harness plan with NO diff at all loses the button; a harness row keeps it and «resumen + copia»', () => {
+  const bare = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, summary: 'Adds the Abito hooks to ~/.gemini/settings.json. A backup is made first.' }));
+  assert.equal(bare.primary, null, 'nothing to review here is nothing to one-click');
+  assert.equal(bare.note, 'Este plan no trae diff: el cambio no se puede revisar aquí.');
+  assert.deepEqual([bare.diff, bare.diffWord, bare.reviewable], [null, '', false]);
+  // the two harness clients show no diff by design, so their plan is never «no diff»: button, «resumen + copia», no note
+  for (const id of ['copilot-cli', 'opencode']) {
+    const h = hookRow(hookClient(id, 'not_connected', { plan_hash: H2, diff: ['+ x'], summary: 'Adds the Abito plugin to ~/.copilot/hooks/abito-island.json. A backup is made first.' }));
+    assert.deepEqual([h.primary.label, h.diffWord], ['Instalar', 'resumen + copia'], id);
+    assert.deepEqual([h.diff, h.note], [null, ''], `${id}: no diff block and never the «no diff» note`);
+  }
 });
 console.log(`settings-view-check (K2-05 boot order): ${passed} passed`);

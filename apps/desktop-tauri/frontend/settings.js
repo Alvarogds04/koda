@@ -333,8 +333,9 @@
   }
   function close(byKeyboard) {
     lastRenderKey = null;
-    // K3-09 M6b-2b(ii): a pending hook ask ends with the panel; a 20 s timer nobody waits for is not left behind.
-    for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; delete hookUnconfirmed[id]; }
+    // K3-09 M6b-2b(ii): a pending hook ask ends with the panel; a 20 s timer nobody waits for is not left behind, and
+    // the UNCONFIRMED mark deliberately survives, so reopening never re-arms a button a late verdict could misattribute.
+    hookPanelClosed();
     // Stop every mounted character, including in the dedicated Settings window.
     if (blobsMounted && window.AbitoPillSettings) {
       window.AbitoPillSettings.dispose(blobsHost);
@@ -857,28 +858,27 @@
   // ---- K3-09 M6b-2b(ii): the hook rows' ONE explicit install/remove ----------------------------------------------
   // Nothing here sends anything on render, on connect, on focus or on refresh: the ONLY caller is a trusted click on a
   // hook row's own button (the accepted limit R1-002 — the bridge cannot tell a click, this page does). Per client we
-  // remember what was asked and the verdict counter seen at that moment; only the matching verdict is shown, and the
-  // wait ends after 20 s with its own sentence.
+  // remember what was asked and the verdict counter seen at that moment, and only the matching verdict is shown. After
+  // 20 s of silence that client is UNCONFIRMED and its button is disabled: the wire carries no request id (Jesscore R32,
+  // engine 0.2.4), so a retry's answer could not be told apart from the abandoned click's — there is NO retry.
   let hookPending = Object.create(null); // clientId -> {clientId, action, n, hash, timer}
   let hookNotes = Object.create(null);   // clientId -> {tone, say}: the ONE outcome of an ask, kept until the next one
   let hookPlans = Object.create(null);   // clientId -> the NEW plan a `plan_changed` verdict carried (until a fresher preview)
-  let hookUnconfirmed = Object.create(null); // clientId -> the preview signature seen when a click timed out
+  let hookUnconfirmed = Object.create(null); // clientId -> true: a silent ask; only a verdict for it, or a reload, clears it
+  let hookSeenN = null; // the verdict counter already looked at: an ARRIVAL is a new `n`, not the same frame again
   const HOOK_UNCONFIRMED = 'Sin confirmar: mira el estado actual de la fila.';
   function hookAction(row) {
-    if (hookPending[row.id]) return; // a double click is ONE frame, never two
+    if (hookPending[row.id] || hookUnconfirmed[row.id]) return; // no double click, and no click while unconfirmed
     const ask = V.hookAsk(row);
     const seen = V.hookPending(row, agentState);
     if (!ask || !seen) return; // no plan, no click that could apply one the human did not see
     const timer = setTimeout(() => {
       if (!hookPending[row.id]) return;
       delete hookPending[row.id];
-      // R1-002: with no request id on the wire the next answer cannot be told from the one that timed out, so the
-      // client stays UNCORRELATED until a fresh preview says what its state really is.
-      hookUnconfirmed[row.id] = V.hookPreview(agentState, row.id);
-      hookNotes[row.id] = { tone: 'sun', say: V.HOOK_TIMEOUT }; // the button re-enables with it
-      render(); say(V.HOOK_TIMEOUT);
+      hookUnconfirmed[row.id] = true; // the mark IS the message: «Sin confirmar», and the button is off
+      render();
     }, V.HOOK_WAIT_MS);
-    hookPending[row.id] = Object.assign({}, seen, { timer, uncorrelated: Boolean(hookUnconfirmed[row.id]) });
+    hookPending[row.id] = Object.assign({}, seen, { timer });
     delete hookNotes[row.id];
     render();
     agent(ask).then(next => applyAgent(next), () => {
@@ -889,23 +889,28 @@
       render();
     });
   }
+  // The panel ends with a pending ask (a 20 s timer nobody waits for is not left behind); the UNCONFIRMED mark does NOT
+  // end with it: closing the panel must never re-arm a button that a late verdict could still misattribute.
+  function hookPanelClosed() { for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; } }
   // The verdict of OUR ask, and only that one (V.hookVerdict decides). `plan_changed` wrote NOTHING: the row then shows
   // the NEW plan the engine sent back and its button is enabled with that NEW full hash.
   function applyHookVerdict() {
     const verdict = agentState && agentState.hooks_action;
-    // a DIFFERENT `hooks` preview is a fresh frame: it clears the `unconfirmed` mark and supersedes a remembered plan
-    for (const id of Object.keys(hookUnconfirmed)) if (V.hookPreview(agentState, id) !== hookUnconfirmed[id]) delete hookUnconfirmed[id];
+    const n = verdict && Number.isInteger(verdict.n) ? verdict.n : null;
+    const arrived = n !== null && n !== hookSeenN;
+    if (n !== null) hookSeenN = n;
     for (const id of Object.keys(hookPlans)) if (V.hookPreview(agentState, id) !== hookPlans[id].seen) delete hookPlans[id];
+    // R1-002: ANY verdict for an unconfirmed client only clears the mark, whatever it says: its content can never be the
+    // outcome of the click that timed out, and the state the human acts on comes from the next preview.
+    if (arrived && Object.prototype.hasOwnProperty.call(hookUnconfirmed, verdict.clientId)) delete hookUnconfirmed[verdict.clientId];
     for (const id of Object.keys(hookPending)) {
       const p = hookPending[id], out = V.hookVerdict(p, verdict);
       if (!out.show) continue;
       clearTimeout(p.timer);
       delete hookPending[id];
-      // R3-002: a replacement plan outlives the click, so a retry after a silence still carries the NEW hash
+      // R3-002: a replacement plan outlives the click, so the next click carries the NEW hash
       const sig = V.hookPreview(agentState, id);
       if (out.plan && !sig.endsWith('|' + out.plan.plan_hash)) hookPlans[id] = Object.assign({}, out.plan, { seen: sig });
-      // R1-002: a verdict on an uncorrelated ask may belong to the abandoned click: it only clears the ask, NEVER shown
-      if (p.uncorrelated) continue;
       hookNotes[id] = { tone: out.ok ? 'go' : 'red', say: out.say };
       say(out.say);
     }
@@ -955,11 +960,11 @@
         if (r.hook === true && hookUnconfirmed[r.id]) li.append(el('p', 'snote strust', HOOK_UNCONFIRMED));
         const actions = el('span', 'srow-actions');
         // a hook row's ONE action is its `hooks_*` ask: both slots (install/primary, remove/secondary) go through the
-        // same click lane, and while its ask is in flight the button is disabled
-        const hook = r.hook === true, inFlight = hook && Boolean(hookPending[r.id]);
+        // same click lane, and while its ask is in flight or the client is unconfirmed the button is disabled
+        const hook = r.hook === true, blocked = hook && Boolean(hookPending[r.id] || hookUnconfirmed[r.id]);
         const press = (b, primary) => () => (hook ? hookAction(r) : send(b.command, `${r.name}: ${primary ? (b.label === 'Actualizar' ? 'actualizado' : 'conectado') : 'desconectado'}.`));
-        if (r.primary) actions.append(wordBtn(r.primary.label, press(r.primary, true), { primary: true, disabled: inFlight, aria: `${r.primary.label} ${r.name}. ${r.summary || ''}` }));
-        if (r.secondary) actions.append(wordBtn(r.secondary.label, press(r.secondary, false), { primary: hook, disabled: inFlight, aria: `${r.secondary.label} ${r.name}` }));
+        if (r.primary) actions.append(wordBtn(r.primary.label, press(r.primary, true), { primary: true, disabled: blocked, aria: `${r.primary.label} ${r.name}. ${r.summary || ''}` }));
+        if (r.secondary) actions.append(wordBtn(r.secondary.label, press(r.secondary, false), { primary: hook, disabled: blocked, aria: `${r.secondary.label} ${r.name}` }));
         li.append(actions); list.append(li);
       }
       if (!av.rows.length) list.append(el('li', 'sempty', 'Sin agentes'));
