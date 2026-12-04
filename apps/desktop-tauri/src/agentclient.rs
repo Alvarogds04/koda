@@ -842,9 +842,10 @@ pub fn parse_ui_command(payload: &Value) -> Result<UiCommand, CommandError> {
             wire(&[("type", "hooks_preview")])
         }
         // K3-09 M6b-2a: the ONE way Koda asks the engine to install or remove a client's agent-notice hooks.
-        // The human saw a preview and clicked it: the ask carries that exact `plan_hash` and NOTHING else, so
-        // there is no path, no command, no diff and no automatic install — without a click the frame cannot
-        // exist. Only the closed five-client set is reachable and both fields are mandatory.
+        // The ask carries that exact `plan_hash` and NOTHING else, so there is no path, no command, no diff and no
+        // automatic install. The parser cannot tell a click from any other caller of this bridge in the same process
+        // and uid (documented limit R1-002): the closed grammar and the 64-hex hash are enforced here, the click is
+        // enforced by the Settings UI alone. Only the closed five-client set is reachable and both fields are mandatory.
         "hooks_install" | "hooks_remove" => {
             exact(3)?;
             let id = get("clientId")?;
@@ -1125,8 +1126,8 @@ pub struct ClientState {
     /// bounded closed view (null until the engine answers a `hooks_preview` ask).
     hooks: Value,
     /// K3-09 M6b-2a: the engine's verdict on the ONE `hooks_install`/`hooks_remove` ask, folded to a closed
-    /// `{clientId, action, ok, code, n, plan}` (null until one arrives). `n` counts verdicts so the host retires
-    /// Koda's old artifacts exactly once per `ok:true`; `plan` exists only for `plan_changed`.
+    /// `{clientId, action, ok, code, n, plan}` (null until one arrives). `n` counts verdicts so the host acts on each
+    /// one exactly once; the verdict is only SHOWN — Koda deletes no file for it. `plan` exists only for `plan_changed`.
     hooks_action: Value,
     /// K2-13 T6b-1: the daemon's «Hoy» frame, folded to a bounded closed view
     /// (`{items, truncated}`, null until the daemon answers a `hoy_list` ask). The island renders
@@ -1212,6 +1213,18 @@ fn hook_plan_view(row: &Value) -> Value {
         "trust_review": row.get("trust_review").and_then(Value::as_bool).unwrap_or(false),
         "backup": row.get("backup").and_then(Value::as_bool).unwrap_or(false),
     })
+}
+
+/// K3-09 M6b-2b(i): the engine's `diff` for a hook client, accepted ONLY as bounded plain lines (at most 40 lines of
+/// at most 400 characters, no control characters). A diff that does not fit is not forwarded at all: a half file would
+/// be a lie, so it is dropped rather than trimmed.
+fn hook_diff_view(row: &Value) -> Value {
+    let Some(lines) = row.get("diff").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= 40) else { return Value::Null };
+    lines.iter()
+        .map(|l| l.as_str().filter(|s| !s.is_empty() && s.chars().count() <= 400 && !has_control(s)).map(Value::from))
+        .collect::<Option<Vec<Value>>>()
+        .map(Value::Array)
+        .unwrap_or(Value::Null)
 }
 
 fn clip(v: &Value, key: &str, max: usize) -> Value {
@@ -1537,8 +1550,12 @@ impl ClientState {
                 // #436 T6.5: the read-only hooks preview, folded like the sessions arm: rows are
                 // rebuilt field by field, a present cell off its closed vocabulary drops the ROW
                 // (never sanitized into a lie), the first entry wins per id and the 8-row cap is
-                // the client's too. What never reaches the page: the daemon's name, paths, diffs,
-                // plan hashes and the install/remove plans themselves.
+                // the client's too. What never reaches the page: the daemon's name, paths, and every
+                // engine field this arm does not name. K3-09 M6b-2b(i): the five `HOOK_ACTION_IDS` rows
+                // DO carry `summary`, `plan_hash`, `reviewable`, `trust_review` and — only for a row whose
+                // mechanism is not `harness` — the engine's bounded `diff`, because the Settings click must
+                // send the very hash the human saw and a plan hash is not a secret; every other row keeps the
+                // exact field set it had.
                 // K3-09 M6b-2a: the same frame may carry the engine's verdict on our ONE ask. It folds into its
                 // own closed view: a known client, `install` or `remove`, a boolean verdict and a code from the
                 // closed set (anything else reads as `failed`). Nothing token-like or path-like is echoed, and a
@@ -1580,10 +1597,26 @@ impl ClientState {
                     if seen.contains(&id) { continue; }
                     seen.push(id);
                     let detail = c.get("detail").and_then(Value::as_str).filter(|d| HOOK_DETAILS.contains(d));
-                    out.push(json!({
+                    let mut row = json!({
                         "id": id, "state": state, "mechanism": mechanism, "detail": detail,
                         "backup": c.get("backup").and_then(Value::as_bool).unwrap_or(false),
-                    }));
+                    });
+                    // K3-09 M6b-2b(i): only the five clients Koda may send `hooks_install`/`hooks_remove` for also
+                    // carry their plan, through the SAME sanitiser `plan_changed` and the agents rows use. A plan
+                    // that does not look like ours leaves the row exactly as it was: no hash, no summary, no button.
+                    if HOOK_ACTION_IDS.contains(&id) {
+                        let plan = hook_plan_view(c);
+                        if plan["plan_hash"].is_string() {
+                            row["summary"] = plan["summary"].clone();
+                            row["plan_hash"] = plan["plan_hash"].clone();
+                            row["reviewable"] = plan["reviewable"].clone();
+                            row["trust_review"] = plan["trust_review"].clone();
+                        }
+                        // a harness client owns its own hook surface and sends no diff; never forward one for it.
+                        let diff = if mechanism == "harness" { Value::Null } else { hook_diff_view(c) };
+                        if !diff.is_null() { row["diff"] = diff; }
+                    }
+                    out.push(row);
                 }
                 self.hooks = Value::Array(out);
             }
