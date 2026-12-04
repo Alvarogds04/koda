@@ -500,6 +500,7 @@
   const HOOK_DIFF_WORD = 'diff mostrado';
   const HOOK_HARNESS_WORD = 'resumen + copia';
   const HOOK_DIFF_MAX_LINES = 40;
+  const HOOK_NO_DIFF = 'Este plan no trae diff: el cambio no se puede revisar aquí.';
   // Koda deletes NOTHING: the two files a 0.2 Koda wrote itself are removed by hand, by the human, and each note only
   // ever appears on its own row (the engine neither adopts nor retires them yet).
   const HOOK_OLD_FILES = Object.freeze({
@@ -538,11 +539,16 @@
     const src = override ? Object.assign({}, c, override) : c;
     const hash = typeof src.plan_hash === 'string' && PLAN_HASH.test(src.plan_hash) ? src.plan_hash : null;
     const harness = src.mechanism === 'harness' || HOOK_HARNESS_IDS.includes(c.id);
-    const diff = hash && !harness && Array.isArray(src.diff) && src.diff.every(l => typeof l === 'string') ? src.diff.slice(0, HOOK_DIFF_MAX_LINES) : null;
+    // R1-001: an override replaces the WHOLE plan, its diff included — the previous plan's diff is never inherited
+    const lines = override ? override.diff : src.diff;
+    const diff = hash && !harness && Array.isArray(lines) && lines.every(l => typeof l === 'string') ? lines.slice(0, HOOK_DIFF_MAX_LINES) : null;
     const ask = hash && Object.prototype.hasOwnProperty.call(HOOK_ASKS, c.state) ? HOOK_ASKS[c.state] : null;
     const summaryText = !hash ? '' : (override ? String(src.summary || '') : planSummary(src.summary));
+    // R1-001: a non-harness plan with no diff cannot be reviewed here, and an unreviewable plan is never a 1-click.
+    const noDiff = Boolean(hash) && !harness && !diff;
+    const reviewable = !noDiff && src.reviewable !== false;
     const backupWord = !hash ? '' : (src.backup === true ? 'Con respaldo' : 'Sin respaldo');
-    const reviewWord = !hash ? '' : (src.reviewable === false ? HOOK_REVIEW_WORDS.large : HOOK_REVIEW_WORDS.full);
+    const reviewWord = !hash || noDiff ? '' : (src.reviewable === false ? HOOK_REVIEW_WORDS.large : HOOK_REVIEW_WORDS.full);
     const diffWord = !hash ? '' : (harness ? HOOK_HARNESS_WORD : (diff ? HOOK_DIFF_WORD : ''));
     // ONE action per row, in the shape every other agent row already uses: the install ask is `primary`, the removal is
     // `secondary` (the vendored Settings window reads exactly those two slots, and both keep the full hash).
@@ -550,16 +556,16 @@
     const installAsk = ask && ask[0] !== 'hooks_remove';
     return {
       id: c.id, name: agentName(c.id), state: c.state, word, icon, tone, hook: true,
-      primary: installAsk ? btn : null,
+      primary: installAsk && reviewable ? btn : null,
       secondary: btn && !installAsk ? btn : null,
       summary: summaryText,
       planHash: hash, planHashShort: hash ? hash.slice(0, 12) : '',
       backup: hash ? src.backup === true : false, backupWord,
-      reviewable: src.reviewable !== false, reviewWord,
+      reviewable, reviewWord,
       trust: src.trust_review === true, trustNote: hash && src.trust_review === true ? HOOK_TRUST_NOTE : '',
       diff, diffWord,
       oldFiles: HOOK_OLD_FILES[c.id] || '',
-      note: hash ? '' : HOOK_NO_PREVIEW,
+      note: hash ? (noDiff ? HOOK_NO_DIFF : '') : HOOK_NO_PREVIEW,
       busy: c.state === 'working',
       aria: `${agentName(c.id)}: ${word}${hash ? '. ' + summaryText : '. ' + HOOK_NO_PREVIEW}`,
     };
@@ -666,11 +672,19 @@
     return { clientId: ask.clientId, action: hookAskAction(ask), n: seen, hash: ask.plan_hash };
   }
   // The NEW plan a `plan_changed` verdict carries, sanitised exactly like a preview (a 64-hex hash and our own one-line
-  // sentence, or nothing at all).
+  // sentence, or nothing at all), and it carries NO diff: the verdict's plan never does.
   function hookPlanView(plan) {
     const hash = plan && typeof plan.plan_hash === 'string' && PLAN_HASH.test(plan.plan_hash) ? plan.plan_hash : null;
     if (!hash) return null;
     return { plan_hash: hash, summary: planSummary(plan.summary), reviewable: plan.reviewable !== false, trust_review: plan.trust_review === true, backup: plan.backup === true };
+  }
+  // The current `hooks` preview of one client as `<state>|<plan_hash>`. With no preview counter on the wire, a DIFFERENT
+  // signature IS a fresh frame: it clears a timed-out `unconfirmed` mark and supersedes a remembered replacement plan.
+  function hookPreview(state, id) {
+    const row = (state && Array.isArray(state.hooks) ? state.hooks : []).find(c => c && c.id === id) || null;
+    if (!row) return '';
+    const hash = typeof row.plan_hash === 'string' && PLAN_HASH.test(row.plan_hash) ? row.plan_hash : '';
+    return `${row.state}|${hash}`;
   }
   function hookVerdict(pending, verdict) {
     if (!pending || !verdict || typeof verdict !== 'object') return { show: false };
@@ -943,6 +957,6 @@
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     motorRowView, retryPayload,
-    HOOK_ACTION_IDS, HOOK_NO_PREVIEW, HOOK_WAIT_MS, HOOK_TIMEOUT, hookAsk, hookAskAction, hookPending, hookPlanView, hookVerdict,
+    HOOK_ACTION_IDS, HOOK_NO_PREVIEW, HOOK_WAIT_MS, HOOK_TIMEOUT, hookAsk, hookAskAction, hookPending, hookPlanView, hookPreview, hookVerdict,
     THEME_MODES, THEME_LABELS, themeView };
 });

@@ -26,7 +26,7 @@ class Node2 {
 }
 const walk = node => [node, ...node.children.flatMap(walk)];
 const text = node => [node.textContent, ...node.children.map(text)].join('');
-const client = (id, state, extra = {}) => ({ id, state, mechanism: id === 'copilot-cli' || id === 'opencode' ? 'harness' : 'artifact', detail: null, backup: false, ...extra });
+const client = (id, state, extra = {}) => ({ id, state, mechanism: id === 'copilot-cli' || id === 'opencode' ? 'harness' : 'artifact', detail: null, backup: false, diff: ['+ x'], ...extra });
 
 // The shipped lane is executed as it ships: the hook block runs a render over this DOM with stubs for the few
 // page-level helpers it uses (`el`, `wordBtn`, `agent`, `say`, …), the same way settings-view-check drives the General
@@ -68,6 +68,8 @@ function harness(hooks, extra = {}) {
     button: (name, word = null) => { const b = walk(h.row(name)).find(n => n.tagName === 'button' && (word ? text(n) === word : true)); assert.ok(b, `button ${word || '(any)'} in ${name}`); return b; },
     // what `applyAgent` does with a pushed state: the verdict of OUR ask, then the repaint
     verdict: v => { ctx.agentState = { ...ctx.agentState, hooks_action: v }; ctx.__hooks.applyHookVerdict(); h.draw(); },
+    // a fresh engine push (a new `hooks` preview), what `applyAgent` does with it
+    push: next => { ctx.agentState = { ...ctx.agentState, ...next }; ctx.__hooks.applyHookVerdict(); h.draw(); },
     draw: () => { body.children.length = 0; ctx.__hooks.renderConnectors(); },
     fireTimers: ms => { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.fn(); } },
     renders: () => renders,
@@ -163,24 +165,51 @@ test('only OUR verdict is shown: no pending is ignored, a stale counter is ignor
   assert.equal(h.button('Gemini CLI', 'Instalar').disabled, false, 'the button is live again');
 });
 
-test('plan_changed: nothing was written, the NEW plan is shown, and the next click sends the NEW full hash', () => {
-  const h = harness([client('gemini-cli', 'not_connected', { plan_hash: H1, summary: SUMMARY })]);
+test('plan_changed never inherits the OLD diff: the replacement plan is not reviewable here and is no 1-click', () => {
+  const h = harness([client('gemini-cli', 'not_connected', { plan_hash: H1, summary: SUMMARY, diff: ['+ OLD-PLAN-LINE'] })]);
   h.draw();
+  assert.ok(text(h.row('Gemini CLI')).includes('OLD-PLAN-LINE'), 'the preview the human saw is on screen');
   h.button('Gemini CLI', 'Instalar').fire('click');
   assert.deepEqual(h.calls.map(c => c.plan_hash), [H1]);
   h.verdict({ clientId: 'gemini-cli', action: 'install', ok: false, code: 'plan_changed', n: 1,
-    plan: { plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent, Stop) to ~/.gemini/settings.json. A backup is made first.', reviewable: false, trust_review: false, backup: false } });
+    plan: { plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent, Stop) to ~/.gemini/settings.json. A backup is made first.', reviewable: true } });
   assert.match(h.feedback.join(' '), /no se escribió nada/);
   const row = h.row('Gemini CLI');
   assert.match(text(row), /222222222222/, 'the NEW plan is what the row shows');
-  assert.ok(!text(row).includes('111111111111'), 'the old hash is gone');
-  assert.match(text(row), /\(AfterAgent, Stop\)/);
-  const code = walk(row).find(n => n.className === 'scode');
-  assert.equal(code.attrs.title, H2);
-  const b = h.button('Gemini CLI', 'Instalar');
-  assert.equal(b.disabled, false, 'the button is enabled again');
-  b.fire('click');
-  assert.deepEqual(h.calls.map(c => [c.action, c.plan_hash]), [['hooks_install', H1], ['hooks_install', H2]], 'the second click sends the NEW full hash, never the stale one');
+  assert.ok(!text(row).includes('OLD-PLAN-LINE') && !walk(row).some(n => n.tagName === 'pre'), 'the OLD diff is gone; none new');
+  assert.match(text(row), /Este plan no trae diff: el cambio no se puede revisar aquí\./);
+  assert.equal(walk(row).filter(n => n.tagName === 'button').length, 0, 'an unreviewable plan is not a one-click install');
+  assert.equal(walk(row).find(n => n.className === 'scode').attrs.title, H2, 'the FULL hash the row shows is the new one');
+});
+
+test('a replacement plan survives the click and a silence: the retry sends the NEW hash, never the old one', () => {
+  const h = harness([client('copilot-cli', 'not_connected', { plan_hash: H1, summary: SUMMARY })]);
+  h.draw();
+  h.button('Copilot CLI', 'Instalar').fire('click');
+  h.verdict({ clientId: 'copilot-cli', action: 'install', ok: false, code: 'plan_changed', n: 1, plan: { plan_hash: H2, summary: SUMMARY } });
+  assert.match(text(h.row('Copilot CLI')), /222222222222/);
+  h.button('Copilot CLI', 'Instalar').fire('click');
+  h.fireTimers(20000); // no answer: the row must not fall back to the OLD plan
+  assert.match(text(h.row('Copilot CLI')), /222222222222/);
+  h.button('Copilot CLI', 'Instalar').fire('click');
+  assert.deepEqual(h.calls.map(c => c.plan_hash), [H1, H2, H2], 'the retry carries the NEW hash again');
+});
+
+test('after a silence the retry is UNCORRELATED: a late verdict says nothing and the row asks to look at the state', () => {
+  const h = harness([client('gemini-cli', 'not_connected', { plan_hash: H1, summary: SUMMARY })]);
+  h.draw();
+  h.button('Gemini CLI', 'Instalar').fire('click');
+  h.fireTimers(20000);
+  assert.match(text(h.row('Gemini CLI')), /Sin respuesta del motor\./);
+  h.button('Gemini CLI', 'Instalar').fire('click'); // the retry: allowed, but its verdict cannot be told apart
+  h.verdict({ clientId: 'gemini-cli', action: 'install', ok: false, code: 'failed', n: 1 }); // the FIRST click's answer, late
+  assert.deepEqual(h.feedback.filter(t => t !== V.HOOK_TIMEOUT), [], 'a late verdict is never the retry’s outcome');
+  assert.equal(h.peek().hookPending['gemini-cli'], undefined, 'it only clears the ask');
+  const shown = text(h.row('Gemini CLI'));
+  assert.match(shown, /Sin confirmar: mira el estado actual de la fila\./); assert.ok(!/No se pudo completar/.test(shown));
+  // only a FRESH preview says what really happened, and it clears the mark
+  h.push({ hooks: [client('gemini-cli', 'connected', { plan_hash: H2, summary: SUMMARY })] });
+  assert.ok(!text(h.row('Gemini CLI')).includes('Sin confirmar'));
 });
 
 test('every closed code has its own message (unknown ⇒ failed) and a 20 s silence is said and re-enables', () => {

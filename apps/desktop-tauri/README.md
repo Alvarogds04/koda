@@ -2465,9 +2465,15 @@ button is disabled, so a double click is ONE frame. A verdict is shown only whil
 only when its `clientId` and `action` match and only when its `n` is greater than the one kept: a verdict with no pending
 ask (a broadcast caused by somebody else in the same uid, R1-002) shows nothing at all. Every closed code has its own
 Spanish sentence and any unknown code reads as `failed`; `plan_changed` says nothing was written and re-shows the NEW plan
-from `plan`, with its button enabled and carrying the NEW full hash; 20 s of silence says «Sin respuesta del motor.» and
-re-enables the button. The hook rows are reached from the `hooks` frame; a client the engine's `agents` frame names keeps
-that frame's row (and its `agent_connect`) untouched.
+from `plan`, which never inherits the previous plan's `diff` (a replacement that brings none is cleared) and, when a
+non-harness plan comes with no diff, is not presented as reviewable: «Este plan no trae diff: el cambio no se puede
+revisar aquí» and no one-click install, the rule every other agent row already follows. After 20 s of silence the client
+stays unconfirmed and the row says «Sin respuesta del motor.» plus «Sin confirmar: mira el estado actual de la fila.»,
+because with no request id on the wire a retry's answer cannot be told apart from the abandoned click's: such a verdict
+only clears the ask and is NEVER rendered as the retry's outcome, and a fresh `hooks` preview is what clears the mark (as
+it also supersedes a remembered replacement plan, so a retry after a silence still carries the NEW hash). The hook rows
+are reached from the `hooks` frame; a client the engine's `agents` frame names keeps that frame's row (and its
+`agent_connect`) untouched.
 
 **Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.
 Retiring a file is nobody's job here: there is no helper, no module and no code path in the host that opens, renames or

@@ -334,7 +334,7 @@
   function close(byKeyboard) {
     lastRenderKey = null;
     // K3-09 M6b-2b(ii): a pending hook ask ends with the panel; a 20 s timer nobody waits for is not left behind.
-    for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; }
+    for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; delete hookUnconfirmed[id]; }
     // Stop every mounted character, including in the dedicated Settings window.
     if (blobsMounted && window.AbitoPillSettings) {
       window.AbitoPillSettings.dispose(blobsHost);
@@ -861,7 +861,9 @@
   // wait ends after 20 s with its own sentence.
   let hookPending = Object.create(null); // clientId -> {clientId, action, n, hash, timer}
   let hookNotes = Object.create(null);   // clientId -> {tone, say}: the ONE outcome of an ask, kept until the next one
-  let hookPlans = Object.create(null);   // clientId -> the NEW plan a `plan_changed` verdict carried
+  let hookPlans = Object.create(null);   // clientId -> the NEW plan a `plan_changed` verdict carried (until a fresher preview)
+  let hookUnconfirmed = Object.create(null); // clientId -> the preview signature seen when a click timed out
+  const HOOK_UNCONFIRMED = 'Sin confirmar: mira el estado actual de la fila.';
   function hookAction(row) {
     if (hookPending[row.id]) return; // a double click is ONE frame, never two
     const ask = V.hookAsk(row);
@@ -870,12 +872,14 @@
     const timer = setTimeout(() => {
       if (!hookPending[row.id]) return;
       delete hookPending[row.id];
+      // R1-002: with no request id on the wire the next answer cannot be told from the one that timed out, so the
+      // client stays UNCORRELATED until a fresh preview says what its state really is.
+      hookUnconfirmed[row.id] = V.hookPreview(agentState, row.id);
       hookNotes[row.id] = { tone: 'sun', say: V.HOOK_TIMEOUT }; // the button re-enables with it
       render(); say(V.HOOK_TIMEOUT);
     }, V.HOOK_WAIT_MS);
-    hookPending[row.id] = Object.assign({}, seen, { timer });
+    hookPending[row.id] = Object.assign({}, seen, { timer, uncorrelated: Boolean(hookUnconfirmed[row.id]) });
     delete hookNotes[row.id];
-    delete hookPlans[row.id];
     render();
     agent(ask).then(next => applyAgent(next), () => {
       const p = hookPending[row.id];
@@ -889,13 +893,20 @@
   // the NEW plan the engine sent back and its button is enabled with that NEW full hash.
   function applyHookVerdict() {
     const verdict = agentState && agentState.hooks_action;
+    // a DIFFERENT `hooks` preview is a fresh frame: it clears the `unconfirmed` mark and supersedes a remembered plan
+    for (const id of Object.keys(hookUnconfirmed)) if (V.hookPreview(agentState, id) !== hookUnconfirmed[id]) delete hookUnconfirmed[id];
+    for (const id of Object.keys(hookPlans)) if (V.hookPreview(agentState, id) !== hookPlans[id].seen) delete hookPlans[id];
     for (const id of Object.keys(hookPending)) {
-      const out = V.hookVerdict(hookPending[id], verdict);
+      const p = hookPending[id], out = V.hookVerdict(p, verdict);
       if (!out.show) continue;
-      clearTimeout(hookPending[id].timer);
+      clearTimeout(p.timer);
       delete hookPending[id];
+      // R3-002: a replacement plan outlives the click, so a retry after a silence still carries the NEW hash
+      const sig = V.hookPreview(agentState, id);
+      if (out.plan && !sig.endsWith('|' + out.plan.plan_hash)) hookPlans[id] = Object.assign({}, out.plan, { seen: sig });
+      // R1-002: a verdict on an uncorrelated ask may belong to the abandoned click: it only clears the ask, NEVER shown
+      if (p.uncorrelated) continue;
       hookNotes[id] = { tone: out.ok ? 'go' : 'red', say: out.say };
-      if (out.plan) hookPlans[id] = out.plan;
       say(out.say);
     }
   }
@@ -940,11 +951,8 @@
         if (r.oldFiles) li.append(el('p', 'snote', r.oldFiles));
         if (r.note) li.append(el('p', r.trust ? 'snote strust' : 'snote', r.note));
         const hookNote = r.hook === true ? hookNotes[r.id] : null;
-        if (hookNote) {
-          const say1 = el('p', hookNote.tone === 'red' ? 'snote sproblem' : 'snote', hookNote.say);
-          say1.setAttribute('role', hookNote.tone === 'red' ? 'alert' : 'status');
-          li.append(say1);
-        }
+        if (hookNote) { const n1 = el('p', hookNote.tone === 'red' ? 'snote sproblem' : 'snote', hookNote.say); n1.setAttribute('role', hookNote.tone === 'red' ? 'alert' : 'status'); li.append(n1); }
+        if (r.hook === true && hookUnconfirmed[r.id]) li.append(el('p', 'snote strust', HOOK_UNCONFIRMED));
         const actions = el('span', 'srow-actions');
         // a hook row's ONE action is its `hooks_*` ask: both slots (install/primary, remove/secondary) go through the
         // same click lane, and while its ask is in flight the button is disabled

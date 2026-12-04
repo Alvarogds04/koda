@@ -1762,7 +1762,7 @@ const hookClient = (id, state1, extra = {}) => ({ id, state: state1, mechanism: 
 const hookRow = (entry) => S.agentsView(state({ agents: null, hooks: [entry] })).rows.find(r => r.id === entry.id);
 test('hooks: the five hook clients carry summary, a 12-hex hash (complete in aria), backup, reviewable and trust', () => {
   assert.deepEqual([...S.HOOK_ACTION_IDS], ['gemini-cli', 'amp', 'cursor', 'copilot-cli', 'opencode']);
-  const r = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, backup: true, reviewable: true, trust_review: true,
+  const r = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, backup: true, reviewable: true, trust_review: true, diff: ['+ x'],
     summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.' }));
   assert.equal(r.hook, true);
   assert.equal(r.summary, 'Agrega los hooks de Koda (AfterAgent) a ~/.gemini/settings.json. Antes se hace un respaldo.');
@@ -1776,8 +1776,9 @@ test('hooks: the five hook clients carry summary, a 12-hex hash (complete in ari
   // ONE button, and it carries the FULL hash the row shows
   assert.deepEqual(r.primary, { label: 'Instalar', command: { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H1 } });
   assert.equal(r.secondary, null);
-  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false })).primary.label, 'Instalar');
-  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false })).reviewWord, 'Es un cambio grande: revisalo en el archivo');
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).primary, null, 'an unreviewable plan offers no 1-click');
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, diff: ['+ x'] })).primary.label, 'Instalar');
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).reviewWord, 'Es un cambio grande: revisalo en el archivo');
   const conn = hookRow(hookClient('cursor', 'connected', { plan_hash: H3, backup: true }));
   // the removal keeps the shape every other agent row uses (secondary), so the vendored Settings window reads it too
   assert.equal(conn.primary, null, 'a connected row offers no install: one action per row');
@@ -1888,8 +1889,22 @@ test('hooks: the NEW plan of a plan_changed is what the row shows and what the n
   assert.equal(row.planHash, H2);
   assert.equal(row.planHashShort, '222222222222');
   assert.match(row.summary, /\(AfterAgent, Stop\)/);
-  assert.equal(row.reviewWord, 'Es un cambio grande: revisalo en el archivo');
+  assert.deepEqual([row.reviewWord, row.note], ['', 'Este plan no trae diff: el cambio no se puede revisar aquí.'], 'the replacement plan carries no diff: said, not hidden');
   assert.equal(row.backupWord, 'Sin respaldo');
   assert.deepEqual(S.hookAsk(row), { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H2 }, 'the next click sends the NEW hash');
+});
+test('hooks: after plan_changed the row never inherits the OLD diff; a plan without a diff is not reviewable, no 1-click', () => {
+  const old = hookClient('gemini-cli', 'not_connected', { plan_hash: H1, summary: 'Adds the Abito hooks to ~/.gemini/settings.json. A backup is made first.', diff: ['+ OLD-PLAN-LINE'] });
+  const plan = S.hookPlanView({ plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.', reviewable: true });
+  const row = S.agentsView(state({ agents: null, hooks: [old] }), { hookPlans: { 'gemini-cli': plan } }).rows.find(r => r.id === 'gemini-cli');
+  assert.equal(row.planHash, H2);
+  assert.equal(row.diff, null, 'the old plan’s diff is never inherited by the new one');
+  assert.ok(!JSON.stringify(row).includes('OLD-PLAN-LINE'));
+  assert.deepEqual([row.reviewable, row.primary], [false, null], 'a change that cannot be reviewed here offers no 1-click');
+  assert.equal(row.note, 'Este plan no trae diff: el cambio no se puede revisar aquí.');
+  assert.deepEqual(S.hookAsk(row), { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H2 }, 'a click would send the NEW hash');
+  // a harness row never had a diff to lose: «resumen + copia» and its button stay
+  const harnessRow = S.agentsView(state({ agents: null, hooks: [hookClient('copilot-cli', 'not_connected', { plan_hash: H2 })] }), { hookPlans: { 'copilot-cli': plan } }).rows.find(r => r.id === 'copilot-cli');
+  assert.deepEqual([harnessRow.primary.label, harnessRow.diffWord], ['Instalar', 'resumen + copia']);
 });
 console.log(`settings-view-check (K2-05 boot order): ${passed} passed`);
