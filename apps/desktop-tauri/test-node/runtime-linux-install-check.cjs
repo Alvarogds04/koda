@@ -50,20 +50,7 @@ function stage() {
   fs.writeFileSync(path.join(dir, 'koda-launcher'), L.launcherText(), { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'koda.png'), 'png-bytes', { mode: 0o644 });
   fs.writeFileSync(path.join(dir, `${L.IDENTIFIER}.desktop`), L.desktopText(), { mode: 0o644 });
-  for (const n of L.DAEMON_FILES) {
-    const file = path.join(dir, 'desktop-daemon', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(crate, '..', 'desktop-daemon', n), file); fs.chmodSync(file, 0o644);
-  }
-  for (const n of L.HARNESS_FILES) {
-    const file = path.join(dir, 'desktop-harness', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(crate, '..', 'desktop-harness', n), file); fs.chmodSync(file, 0o644);
-  }
-  for (const name of L.PI_FILES) {
-    const file = path.join(dir, 'desktop-pi', name); fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(crate, '..', 'desktop-pi', name), file); fs.chmodSync(file, 0o644);
-  }
+  // K3-09 M6c-1: the daemon, harness and Pi trees no longer ship (L.STAGED is six flat files plus the archive).
   fs.copyFileSync(archive, path.join(dir, ARCHIVE));
   fs.chmodSync(path.join(dir, ARCHIVE), 0o644); // build.cjs stages the archive 0644 (tar follows the umask)
   const files = {};

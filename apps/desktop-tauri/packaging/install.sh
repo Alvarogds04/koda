@@ -21,8 +21,8 @@
 #   3. EXTRACT the runtime into a private (0700) temp dir on the same filesystem
 #      as PREFIX (its parent), then use THAT node — never a system Node — to run
 #      the lib.cjs closed-set verification (verifyStage + checkInstalledLayout).
-#   4. INSTALL binary, launcher, icon, daemon, harness, Pi payload (+ the .desktop
-#      template and receipt.json) via temp-file + re-hash + rename, so a RUNNING
+#   4. INSTALL binary, launcher, transcription helper, icon (+ the .desktop template and
+#      receipt.json) via temp-file + re-hash + rename, so a RUNNING
 #      binary can be replaced and an interrupted install never leaves a half-written
 #      file; the extracted runtime moves into place as PREFIX/runtime by atomic
 #      rename (an old runtime is moved aside, then removed). On any failure nothing
@@ -38,7 +38,8 @@
 #                 the island derives its project id from this directory).
 #
 # Idempotent: reinstalling over itself is a no-op that succeeds. --uninstall removes
-# exactly the installed files, PREFIX/runtime (only when it is a REAL directory
+# exactly the installed files, the package directories a 0.2.x install still holds (rmdir, real and empty only, never
+# rm -r), PREFIX/runtime (only when it is a REAL directory
 # directly inside PREFIX — a symlink is left alone) and the .desktop, and the install
 # dir only when it is then empty. It never touches the Preview or com.abitog.Abito roots.
 set -eu
@@ -188,6 +189,27 @@ trap 'cleanup; exit 143' TERM
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 131' QUIT
 
+# K3-09 M6c-1: the package directories an earlier release staged (lib.cjs RETIRED_LEGACY_DIRS, deepest first). An UPDATE
+# only tolerates them — an empty directory left by 0.2.x is harmless — so this runs on --uninstall only, and it removes a
+# directory ONLY when it is a real, empty directory inside PREFIX: `rmdir` never recurses, and a symlink (or a path
+# component that is one) is never followed, so a file somebody else put there keeps the directory and prints a note. A
+# failure never ends the run: the leftover is harmless (the layout check tolerates exactly these paths).
+remove_retired_dirs() {
+  for rel in ${RETIRED_DIRS:-}; do
+    victim="$PREFIX/$rel"
+    if path_crosses_link "$rel" || [ -L "$victim" ]; then
+      note "Kept $victim: it is a symlink, not ours to remove."
+    elif [ -d "$victim" ]; then
+      if rmdir "$victim" 2>/dev/null; then
+        echo "removed the retired directory $rel"
+      else
+        note "Kept $victim: it still holds files that are not ours."
+      fi
+    fi
+  done
+  return 0
+}
+
 # ---- uninstall ------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
   [ -z "$STAGE" ] || die "--uninstall takes no stage directory"
@@ -225,11 +247,14 @@ if [ "$UNINSTALL" -eq 1 ]; then
       if [ -L "$walk" ]; then return 0; fi
     done
   }
-  # K3-09 M-INST: the files an earlier release staged and this one retired (same closed list as the update path; the
-  # uninstaller reads it from the installed runtime's node, the only place it exists, and skips it when that is gone).
+  # K3-09 M-INST: the files an earlier release staged and this one retired (same closed list as the update path: the two
+  # named retirements plus the 0.2.x package trees, M6c-1. The uninstaller reads it from the installed runtime's node, the
+  # only place it exists, and skips it when that is gone), and the package directories that same runtime knows about.
   UN_RETIRED=""
+  UN_RETIRED_DIRS=""
   if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ] && [ -f "$PREFIX/runtime/node" ] && [ ! -L "$PREFIX/runtime/node" ]; then
-    UN_RETIRED="$("$PREFIX/runtime/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_FILES.join(" "))' "$LIB" 2>/dev/null)" || UN_RETIRED=""
+    UN_RETIRED="$("$PREFIX/runtime/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_ALL_FILES.join(" "))' "$LIB" 2>/dev/null)" || UN_RETIRED=""
+    UN_RETIRED_DIRS="$("$PREFIX/runtime/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_LEGACY_DIRS.join(" "))' "$LIB" 2>/dev/null)" || UN_RETIRED_DIRS=""
   fi
   for f in $UN_RETIRED $UN_FILES receipt.json; do
     if path_crosses_link "$f"; then die "unsafe installed layout: $PREFIX/$f passes through a symlink (or «..»): nothing was removed"; fi
@@ -248,7 +273,11 @@ if [ "$UNINSTALL" -eq 1 ]; then
   elif [ -L "$PREFIX/runtime" ]; then
     note "Kept $PREFIX/runtime: it is a symlink, not ours to remove."
   fi
-  rmdir "$PREFIX/desktop-daemon/src/minikodas" "$PREFIX/desktop-daemon/src" "$PREFIX/desktop-daemon" "$PREFIX/desktop-harness/bin" "$PREFIX/desktop-harness/src" "$PREFIX/desktop-harness" "$PREFIX/desktop-pi" "$PREFIX" 2>/dev/null || true
+  # K3-09 M6c-1: the package directories of a 0.2.x install (deepest first, real and empty only) and then PREFIX itself when
+  # nothing else is left. This is the ONE place they are removed: an update keeps them (tolerated, empty).
+  RETIRED_DIRS="$UN_RETIRED_DIRS"
+  remove_retired_dirs
+  rmdir "$PREFIX" 2>/dev/null || true
   refresh_desktop_db
   if [ -n "$removed" ]; then note "Removed:$removed"; else note "Nothing to remove (not installed under $PREFIX)."; fi
   if [ -d "$PREFIX" ]; then note "Kept $PREFIX: it still holds files that are not ours."; fi
@@ -353,7 +382,7 @@ tar -xzf "$STAGE/$RUNTIME_ARCHIVE" -C "$RUNTIME_TMP" || die "cannot extract the 
 # a refusal there must leave PREFIX and APPS untouched.
 CLEAN_OK=1
 
-RETIRED="$("$RUNTIME_TMP/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_FILES.join(" "))' "$LIB")" || die "cannot read the retired file list: nothing was installed"
+RETIRED="$("$RUNTIME_TMP/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_ALL_FILES.join(" "))' "$LIB")" || die "cannot read the retired file list: nothing was installed"
 
 # the closed set is now proven: the receipt names exactly lib.cjs' STAGED files
 INSTALL_FILES=""
@@ -383,9 +412,10 @@ chmod 644 "$APPS/.new.$$.$DESKTOP"
 
 for f in $INSTALL_FILES receipt.json; do mv -f "$PREFIX/$f$TMP_SUFFIX" "$PREFIX/$f"; done
 
-# K3-09 M-INST: take away what an earlier release staged and this one retired (lib.cjs RETIRED_FILES: a closed list of
-# relative paths). Only a plain regular file at exactly that path inside PREFIX is removed: a link or a directory was
-# already refused by the layout check above, and the check here repeats it so the rm can never follow anything.
+# K3-09 M-INST: take away what an earlier release staged and this one retired (lib.cjs RETIRED_ALL_FILES: a closed list of
+# relative paths — the two named retirements plus the 0.2.x package trees of M6c-1). Only a plain regular file at exactly
+# that path inside PREFIX is removed: a link or a directory was already refused by the layout check above, and the check
+# here repeats it so the rm can never follow anything.
 # A failing rm must NOT end the script here: under `set -e` that would leave the new files in place beside the old runtime
 # (a mixed state). The leftover is harmless (the layout check tolerates exactly these paths) and the next update retries.
 remove_retired() {

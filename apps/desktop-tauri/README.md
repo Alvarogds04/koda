@@ -1769,6 +1769,27 @@ running binary can be replaced), and writes
 removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
 (11, toy stage in temp dirs). Never touches `com.abitog.Abito*` roots.
 
+### Packaging after K3-09 M6c-1 — the dead JS no longer ships
+
+- **No longer staged:** the 86 files of `desktop-daemon/` (46), `desktop-harness/` (33) and `desktop-pi/` (7), and the
+  seven directories that held them. M6a/M6b removed every spawn, so a stage is now six flat files — `koda`,
+  `koda-launcher`, `koda-transcribe`, `koda.png`, `com.abitog.Koda.desktop`, `receipt.json` — plus
+  `koda-runtime-linux-x64.tar.gz`, and it creates no directory at all. `packaging/build.cjs` copies `lib.cjs` `STAGED`
+  and nothing else; the old lists stay in `lib.cjs` as frozen data (`RETIRED_LEGACY_FILES` / `RETIRED_LEGACY_DIRS`).
+- **Upgrading an installed 0.2.x:** `checkInstalledLayout` tolerates those 86 paths (a regular file at exactly that
+  relative path) and their seven directories (a real directory at exactly that path, never a link), so an update over a
+  0.2.0-0.2.2 prefix installs instead of refusing. The update then retires the 86 files one by one
+  (`RETIRED_ALL_FILES`, regular files only: a symlink or a directory at such a path is left alone with a warning) and
+  KEEPS the seven now-empty directories. `--uninstall` is the only place they are taken away: `rmdir`, deepest first,
+  real and empty only, never `rm -r` — a file somebody else put in one keeps the directory, with a note.
+- **The runtime archive stays:** `install.sh` needs the `node` inside `koda-runtime-linux-x64.tar.gz` to run the
+  closed-set verification (a user machine has no system Node), and `PREFIX/runtime` is what hosts the engine, so the
+  archive is still staged, hashed and extracted on install. Tests: `test-node/packaging-check.cjs` (the shrink) and
+  `test-node/upgrade-check.cjs` (a frozen full 0.2.2 prefix upgraded by the real `install.sh` in a temp HOME).
+- **Not fixed here (M6c-2):** the macOS bundler (`packaging/macos-config.cjs`), the Windows NSIS payload
+  (`packaging/windows/stage-runtime.cjs`) and the CI public smokes still reference and stage those same directories;
+  they are untouched by this step. UNVERIFIED there: cargo/node only, on Linux.
+
 ## #408 — Unified Ajustes with sub-tabs and an island that grows to fit
 
 - **One entry:** the gear (overview and chat header) opens **Ajustes**. The separate Cuentas, Conectores and Modelo header buttons are gone; the old open events (`abito:settings-select` with a tab id) still deep-link into the matching tab.
