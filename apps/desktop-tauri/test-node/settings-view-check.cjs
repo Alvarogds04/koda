@@ -1779,12 +1779,12 @@ test('hooks: the five hook clients carry summary, a 12-hex hash (complete in ari
   assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).primary.label, 'Instalar', 'CV-001: a large change WITH its diff is still one click');
   assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, diff: ['+ x'] })).primary.label, 'Instalar');
   assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).reviewWord, 'Es un cambio grande: revisalo en el archivo');
-  const conn = hookRow(hookClient('cursor', 'connected', { plan_hash: H3, backup: true }));
+  const conn = hookRow(hookClient('cursor', 'connected', { plan_hash: H3, backup: true, diff: ['+ x'] }));
   // the removal keeps the shape every other agent row uses (secondary), so the vendored Settings window reads it too
   assert.equal(conn.primary, null, 'a connected row offers no install: one action per row');
   assert.deepEqual(conn.secondary, { label: 'Quitar', command: { action: 'hooks_remove', clientId: 'cursor', plan_hash: H3 } });
   assert.equal(conn.backupWord, 'Con respaldo');
-  assert.equal(hookRow(hookClient('amp', 'working', { plan_hash: H2 })).primary, null, 'a working row offers no second click');
+  assert.equal(hookRow(hookClient('amp', 'working', { plan_hash: H2, diff: ['+ x'] })).primary, null, 'a working row offers no second click');
 });
 test('hooks: a non-harness row shows the engine diff verbatim; a harness row says «resumen + copia» and never «diff mostrado»', () => {
   const diff = ['--- a/settings.json', '+++ b/settings.json', '+  "hooks": {', '+    "AfterAgent": []', '', '+  }'];
@@ -1930,5 +1930,29 @@ test('hooks: only a non-harness plan with NO diff at all loses the button; a har
     assert.deepEqual([h.primary.label, h.diffWord], ['Instalar', 'resumen + copia'], id);
     assert.deepEqual([h.diff, h.note], [null, ''], `${id}: no diff block and never the «no diff» note`);
   }
+});
+test('hooks: a no-diff plan offers NO install and NO remove; a connected harness row keeps «Quitar»', () => {
+  const note = 'Este plan no trae diff: el cambio no se puede revisar aquí.';
+  const art = hookRow(hookClient('gemini-cli', 'connected', { plan_hash: H1, reviewable: true }));
+  assert.deepEqual([art.primary, art.secondary], [null, null], 'connected artifact client, no diff: nothing to click');
+  assert.equal(art.note, note);
+  const plan = S.hookPlanView({ plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.', reviewable: true });
+  const replaced = S.agentsView(state({ agents: null, hooks: [hookClient('gemini-cli', 'connected', { plan_hash: H1, diff: ['+ OLD-PLAN-LINE'] })] }), { hookPlans: { 'gemini-cli': plan } }).rows.find(r => r.id === 'gemini-cli');
+  assert.deepEqual([replaced.planHash, replaced.primary, replaced.secondary], [H2, null, null], 'a replacement plan with no diff: still nothing to click');
+  assert.equal(replaced.note, note);
+  const harnessRow = hookRow(hookClient('copilot-cli', 'connected', { plan_hash: H2 }));
+  assert.deepEqual([harnessRow.primary, harnessRow.secondary.command.action], [null, 'hooks_remove'], 'a harness row keeps its remove button');
+});
+test('hooks: an EMPTY diff array is no diff at all; a diff of only blank lines IS a diff (R3-002)', () => {
+  for (const st of ['not_connected', 'connected']) {
+    const r = hookRow(hookClient('gemini-cli', st, { plan_hash: H1, diff: [] }));
+    assert.deepEqual([r.diff, r.diffWord], [null, ''], `${st}: an empty array is no diff, so no block`);
+    assert.deepEqual([r.primary, r.secondary], [null, null], `${st}: and nothing to click`);
+    assert.equal(r.note, 'Este plan no trae diff: el cambio no se puede revisar aquí.');
+  }
+  const blank = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, diff: [''] }));
+  assert.deepEqual(blank.diff, [''], 'one blank line is still one line of diff');
+  assert.equal(blank.primary.label, 'Instalar');
+  assert.equal(blank.note, '');
 });
 console.log(`settings-view-check (K2-05 boot order): ${passed} passed`);

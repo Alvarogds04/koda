@@ -540,13 +540,15 @@
     const hash = typeof src.plan_hash === 'string' && PLAN_HASH.test(src.plan_hash) ? src.plan_hash : null;
     const harness = src.mechanism === 'harness' || HOOK_HARNESS_IDS.includes(c.id);
     // R1-001/CV-001: an override replaces the WHOLE plan, its diff included — the previous plan's diff is never inherited.
-    // And a plan with NO diff at all cannot be reviewed here: that one is said and never a 1-click. A large change WITH
+    // And a plan with NO diff at all cannot be reviewed here: that one is said and offers NO button. A large change WITH
     // its diff stays installable — the row just tells the human to review it in the file.
     const lines = override ? override.diff : src.diff;
-    const diff = hash && !harness && Array.isArray(lines) && lines.every(l => typeof l === 'string') ? lines.slice(0, HOOK_DIFF_MAX_LINES) : null;
+    // R3-002: an EMPTY array is truthy but is not a diff; a diff of only blank lines is ('[]' means the engine sent none).
+    const diff = hash && !harness && Array.isArray(lines) && lines.length > 0 && lines.every(l => typeof l === 'string') ? lines.slice(0, HOOK_DIFF_MAX_LINES) : null;
     const ask = hash && Object.prototype.hasOwnProperty.call(HOOK_ASKS, c.state) ? HOOK_ASKS[c.state] : null;
     const summaryText = !hash ? '' : (override ? String(src.summary || '') : planSummary(src.summary));
-    // R1-001: a non-harness plan with no diff cannot be reviewed here, and that is the ONE thing that removes the button.
+    // R1-001: a non-harness plan with no diff cannot be reviewed here, and that is the ONE thing that removes BOTH buttons:
+    // no install, and no remove either (a change nobody could review is not one click in any direction).
     const noDiff = Boolean(hash) && !harness && !diff;
     const reviewable = !noDiff && src.reviewable !== false;
     const backupWord = !hash ? '' : (src.backup === true ? 'Con respaldo' : 'Sin respaldo');
@@ -559,7 +561,7 @@
     return {
       id: c.id, name: agentName(c.id), state: c.state, word, icon, tone, hook: true,
       primary: installAsk && !noDiff ? btn : null,
-      secondary: btn && !installAsk ? btn : null,
+      secondary: btn && !installAsk && !noDiff ? btn : null,
       summary: summaryText,
       planHash: hash, planHashShort: hash ? hash.slice(0, 12) : '',
       backup: hash ? src.backup === true : false, backupWord,

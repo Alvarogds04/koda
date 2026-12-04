@@ -258,6 +258,34 @@ test('a verdict for ANOTHER client never clears the mark', () => {
   assert.equal(h.button('Amp', 'Instalar').disabled, false, 'and the other row is untouched');
 });
 
+test('closing the panel with an ask IN FLIGHT leaves the client unconfirmed: no second click, no borrowed verdict', () => {
+  const h = harness([client('gemini-cli', 'not_connected', { plan_hash: H1, summary: SUMMARY })]);
+  h.draw();
+  h.button('Gemini CLI', 'Instalar').fire('click');
+  h.ctx.__hooks.hookPanelClosed(); // the panel closes while the ask is still in flight
+  assert.deepEqual([...h.timers.values()], [], 'no timer survives the panel');
+  h.draw();                        // …and it opens again
+  assert.match(text(h.row('Gemini CLI')), /Sin confirmar/, 'the dropped ask leaves the client unconfirmed');
+  assert.equal(h.button('Gemini CLI', 'Instalar').disabled, true, 'so no second click is possible');
+  h.button('Gemini CLI', 'Instalar').fire('click');
+  assert.equal(h.calls.length, 1, 'a second click sends NO frame');
+  h.verdict({ clientId: 'gemini-cli', action: 'install', ok: false, code: 'failed', n: 1 }); // the FIRST ask's late answer
+  assert.deepEqual(h.feedback, [], 'it is never rendered as the outcome of a click');
+  h.button('Gemini CLI', 'Instalar').fire('click');
+  assert.equal(h.calls.length, 2, 'the next click works once the mark is gone');
+  h.verdict({ clientId: 'gemini-cli', action: 'install', ok: true, code: null, n: 2 });
+  assert.deepEqual(h.feedback, ['Hooks instalados.'], 'and ITS verdict is the one rendered');
+});
+
+test('a plan whose diff is an EMPTY array is no diff: no block, no button (R3-002)', () => {
+  const h = harness([client('gemini-cli', 'not_connected', { plan_hash: H1, summary: SUMMARY, diff: [] })]);
+  h.draw();
+  const row = h.row('Gemini CLI');
+  assert.equal(walk(row).find(n => n.tagName === 'pre'), undefined, 'no empty diff block');
+  assert.equal(walk(row).filter(n => n.tagName === 'button').length, 0, 'and nothing to click');
+  assert.match(text(row), /Este plan no trae diff/);
+});
+
 test('every closed code has its own message (unknown ⇒ failed)', () => {
   const cases = [['foreign_file', /no lo creó Koda/], ['unsafe_target', /no es privado de tu usuario/], ['unexpected_content', /no sabe conservar/],
     ['unsupported_platform', /no se pueden instalar en esta plataforma/], ['write_failed', /No se pudo escribir/], ['busy', /ocupado/],

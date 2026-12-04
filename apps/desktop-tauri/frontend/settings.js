@@ -889,9 +889,10 @@
       render();
     });
   }
-  // The panel ends with a pending ask (a 20 s timer nobody waits for is not left behind); the UNCONFIRMED mark does NOT
-  // end with it: closing the panel must never re-arm a button that a late verdict could still misattribute.
-  function hookPanelClosed() { for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; } }
+  // The panel ends with a pending ask (a 20 s timer nobody waits for is not left behind) — and that dropped ask leaves its
+  // client UNCONFIRMED, exactly like a silence: a later click could be answered by this one's late verdict (same client,
+  // action and counter), so the mark outlives the panel and only a verdict for that client, or a reload, clears it.
+  function hookPanelClosed() { for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; hookUnconfirmed[id] = true; } }
   // The verdict of OUR ask, and only that one (V.hookVerdict decides). `plan_changed` wrote NOTHING: the row then shows
   // the NEW plan the engine sent back and its button is enabled with that NEW full hash.
   function applyHookVerdict() {

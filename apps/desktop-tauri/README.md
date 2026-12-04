@@ -2467,8 +2467,9 @@ ask (a broadcast caused by somebody else in the same uid, R1-002) shows nothing 
 Spanish sentence and any unknown code reads as `failed`; `plan_changed` says nothing was written and re-shows the NEW plan
 from `plan`, which never inherits the previous plan's `diff` (a replacement that brings none is cleared). Only a plan with
 NO diff at all loses the button: a non-harness row whose CURRENT plan — the preview's or the `plan_changed` replacement —
-carries no diff line says «Este plan no trae diff: el cambio no se puede revisar aquí» and offers no one-click install,
-while a `harness` row keeps its button and «resumen + copia» (it never had a diff to show). A large change is not that
+carries no diff line (an empty array counts as none, a diff of blank lines does not) says «Este plan no trae diff: el
+cambio no se puede revisar aquí» and offers NEITHER an install NOR a remove button, while a `harness` row keeps its
+button and «resumen + copia» (it never had a diff to show). A large change is not that
 case: with a valid hash, `reviewable:false` and its diff on screen the row says «Es un cambio grande: revisalo en el
 archivo» and STILL offers «Instalar», exactly as it did before (CV-001).
 
@@ -2476,8 +2477,10 @@ archivo» and STILL offers «Instalar», exactly as it did before (CV-001).
 mira el estado actual de la fila.» and its button is DISABLED, so there is no retry click — and the click handler refuses
 one as well. The mark is module memory, and only two things clear it: the ARRIVAL of ANY `hooks_action` verdict for that
 client, whatever it says (its content is NEVER rendered as an outcome: with no request id on the wire it cannot be told
-from somebody else's ask), or a page/app reload. Closing the panel does NOT clear it; an in-flight ask does end with the
-panel, and that never sets the mark. A verdict for another client clears nothing, and a `hooks` preview clears nothing
+from somebody else's ask), or a page/app reload. Closing the panel does NOT clear it either: a click still in flight when
+the panel closes ends its pending ask and leaves that client «Sin confirmar» too, because a later click could be answered
+by the first one's late verdict (same client, action and counter). A verdict for another client clears nothing, and a
+`hooks` preview clears nothing
 either: the real state comes from the next preview, which still supersedes a remembered replacement plan — so a retry
 after a FAILED verdict sends the NEW hash and a silence never falls back to the OLD one (R3-002). The hook rows are
 reached from the `hooks` frame; a client the engine's `agents` frame names keeps that frame's row (and its
