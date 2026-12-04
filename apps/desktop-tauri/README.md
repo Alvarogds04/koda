@@ -2440,22 +2440,41 @@ after a successful `hooks_install` (`ok:true`) for `copilot-cli` (resp. `opencod
 `~/.copilot/hooks/koda-island.json` (resp. `~/.config/opencode/plugins/koda-island.js`) — and only if the file really is
 ours:
 
-- a REGULAR file (`lstat` + `O_NOFOLLOW`, the same inode re-checked on the open handle): never a symlink and never a
-  directory, and a symlink is never followed;
-- owned by our uid, at most 64 KiB;
+- the path is walked ONE component at a time from the home with `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, every
+  directory checked with `fstat` to be ours: a symlinked parent (or grandparent) below the home is never followed, and
+  only the home itself may be a symlink (exactly ONE `canonicalize`, for the top directory);
+- a REGULAR file, opened `O_RDONLY|O_NOFOLLOW` and verified on THAT handle (dev+inode, our uid, at most 64 KiB): never a
+  symlink, never a directory;
 - its content carries Koda's marker `koda-island-hooks/1` or the 0.1 `abito-island-hooks/1`, decided exactly as
   `agent-hooks.cjs` decides it: anywhere in a `.json`, in the first two lines of a script.
 
+The delete never works on a shared name. The entry is TAKEN by an atomic no-replace rename (`renameat2` with
+`RENAME_NOREPLACE` on Linux, `renamex_np`/`renameatx_np` with `RENAME_EXCL` on macOS) to a private
+`.koda-retire-<pid>-<nanos>-<counter>` name in the SAME directory; the tombstone's own handle is then checked to be the
+very dev+inode verified a moment before, with the marker re-read on it, and `unlinkat` runs ONLY on that private name. If
+the entry was swapped in between, what we grabbed is somebody else's file: it is put back with the same no-replace rename
+and NOTHING is deleted. A put-back that cannot happen (the name exists again) is `failed` with the tombstone left in
+place, and a platform with no no-replace rename is `failed` and deletes nothing (Windows has no dir-fd walk at all and
+answers `unsupported`). Honest residual: for the microseconds between the take and the put-back a foreign file may sit
+under the private name, and a crash there leaves a harmless `.koda-retire-*` behind — which is never deleted, and which
+can never be a file that was not verified.
+
 Anything else is left byte-for-byte alone and reported as a closed `kept_foreign`; a missing file is `absent`, not an
 error; a read or delete that fails is `failed` and touches nothing. The engine's own new `abito-island*` files are never
-looked at. It runs from the one host callback that sees the folded verdict, once per `ok:true` (the connector holds the
-`n` it already acted on), and never on a failure code, on `plan_changed`, on a removal or on a plain preview.
+looked at. It runs from the one host callback that sees the folded verdict, and only for a verdict that answers an ask
+of THIS host's connection: `Pending` holds one slot per client of the closed five, set when the ask leaves and spent when
+its verdict arrives, so a `hooks` broadcast caused by ANOTHER engine client retires nothing whatever it says, one click
+retires at most once, and a lost or replaced connection drops every slot. A failure code, `plan_changed`, a removal or a
+plain preview never retires anything.
 
 **Tests.** `agentclient_tests` pins the grammar (every accepted client and action, the whole reject table), the exact
 three-field frame, the fold of `ok`, of EVERY closed code, of an unknown code and of an `error` frame, the `plan_changed`
 plan, and a no-token/no-path canary. `hooks_cleanup::tests` pins ours ⇒ removed, foreign ⇒ kept, symlink ⇒ untouched with
 its target untouched, a directory ⇒ untouched, oversized ⇒ untouched, absent ⇒ `absent`, the engine's file never a
-target, and claim-once-per-verdict / never-after-a-failure. Every fixture is a private 0700 directory removed by its own
+target, claim-once-per-verdict / never-after-a-failure / never-on-a-broadcast, and — through a `#[cfg(test)]` seam at the
+verify→take and take→verify windows — a symlinked parent/grandparent never followed, a foreign file swapped in mid-verify
+put back with its bytes intact, a marked copy kept for being another inode, a swapped-in symlink put back with its target
+untouched, and a grab that cannot be given back kept under its private name. Every fixture is a private 0700 directory removed by its own
 `Drop`, and no test touches a real `~/.copilot`, `~/.config`, home or engine.
 
 **Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
