@@ -1781,7 +1781,10 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
   0.2.0-0.2.2 prefix installs instead of refusing. The update then retires the 86 files one by one
   (`RETIRED_ALL_FILES`, regular files only: a symlink or a directory at such a path is left alone with a warning) and
   KEEPS the seven now-empty directories. `--uninstall` is the only place they are taken away: `rmdir`, deepest first,
-  real and empty only, never `rm -r` — a file somebody else put in one keeps the directory, with a note.
+  real and empty only, never `rm -r`, and silently — only a KEPT directory prints a note, and a file somebody else put in
+  one keeps the directory. The retry after that still finds them: `install.sh` carries an independent literal copy of the
+  list (pinned to `RETIRED_LEGACY_DIRS` by `upgrade-check.cjs`), because by then the installed runtime — today the only
+  other source — is already removed.
 - **The runtime archive stays:** `install.sh` needs the `node` inside `koda-runtime-linux-x64.tar.gz` to run the
   closed-set verification (a user machine has no system Node), and `PREFIX/runtime` is what hosts the engine, so the
   archive is still staged, hashed and extracted on install. Tests: `test-node/packaging-check.cjs` (the shrink) and

@@ -189,22 +189,25 @@ trap 'cleanup; exit 143' TERM
 trap 'cleanup; exit 129' HUP
 trap 'cleanup; exit 131' QUIT
 
+# K3-09 M6c-1: a copy of lib.cjs RETIRED_LEGACY_DIRS (the seven package directories of a 0.2.x install, DEEPEST FIRST).
+# --uninstall must not depend on the installed runtime to take them away: after a first run kept a directory the runtime is
+# already gone, and the retry would otherwise leave an empty prefix behind. upgrade-check.cjs pins this literal against
+# RETIRED_LEGACY_DIRS, so the two cannot drift. Same rules as below: rmdir only, real and empty only, never rm -r.
+LEGACY_DIRS_FALLBACK="desktop-daemon/src/minikodas desktop-daemon/src desktop-daemon desktop-harness/bin desktop-harness/src desktop-harness desktop-pi"
+
 # K3-09 M6c-1: the package directories an earlier release staged (lib.cjs RETIRED_LEGACY_DIRS, deepest first). An UPDATE
 # only tolerates them — an empty directory left by 0.2.x is harmless — so this runs on --uninstall only, and it removes a
 # directory ONLY when it is a real, empty directory inside PREFIX: `rmdir` never recurses, and a symlink (or a path
 # component that is one) is never followed, so a file somebody else put there keeps the directory and prints a note. A
 # failure never ends the run: the leftover is harmless (the layout check tolerates exactly these paths).
 remove_retired_dirs() {
-  for rel in ${RETIRED_DIRS:-}; do
-    victim="$PREFIX/$rel"
-    if path_crosses_link "$rel" || [ -L "$victim" ]; then
+  for dir in ${RETIRED_DIRS:-}; do
+    victim="$PREFIX/$dir"
+    if path_crosses_link "$dir" || [ -L "$victim" ]; then
       note "Kept $victim: it is a symlink, not ours to remove."
     elif [ -d "$victim" ]; then
-      if rmdir "$victim" 2>/dev/null; then
-        echo "removed the retired directory $rel"
-      else
-        note "Kept $victim: it still holds files that are not ours."
-      fi
+      # a removed empty directory says nothing (the baseline's rmdir was silent); only a KEPT one is noted
+      rmdir "$victim" 2>/dev/null || note "Kept $victim: it still holds files that are not ours."
     fi
   done
   return 0
@@ -274,8 +277,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
     note "Kept $PREFIX/runtime: it is a symlink, not ours to remove."
   fi
   # K3-09 M6c-1: the package directories of a 0.2.x install (deepest first, real and empty only) and then PREFIX itself when
-  # nothing else is left. This is the ONE place they are removed: an update keeps them (tolerated, empty).
-  RETIRED_DIRS="$UN_RETIRED_DIRS"
+  # nothing else is left. This is the ONE place they are removed: an update keeps them (tolerated, empty). The list comes
+  # from the installed runtime when it can still answer, else from the literal copy in this script: the retry after a kept
+  # directory has no runtime left to ask.
+  RETIRED_DIRS="${UN_RETIRED_DIRS:-$LEGACY_DIRS_FALLBACK}"
   remove_retired_dirs
   rmdir "$PREFIX" 2>/dev/null || true
   refresh_desktop_db

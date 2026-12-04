@@ -232,4 +232,56 @@ test('(h) a partial 0.2.2 install (half the package files already gone) upgrades
   assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
 });
 
+/* (i)-(l) review-4e54cc3a315a07e6 R1-001/R1-002: the removal of the empty package directories must not depend on the
+   installed runtime (it is already gone by the retry after a kept directory) and must be as silent as the baseline. */
+test('(i) the install.sh fallback list of package directories cannot drift from lib.cjs RETIRED_LEGACY_DIRS', () => {
+  const m = /^LEGACY_DIRS_FALLBACK="([^"]*)"$/m.exec(fs.readFileSync(SCRIPT, 'utf8'));
+  assert.ok(m, 'install.sh carries the literal fallback list of package directories');
+  assert.deepEqual(m[1].split(' '), [...L.RETIRED_LEGACY_DIRS], 'same 7 paths, same deepest-first order');
+});
+
+test('(j) a directory kept by the first --uninstall is removed by the retry, after the runtime is gone', () => {
+  const st = stage(), e = oldPrefix(env());
+  assert.equal(install(st, e).status, 0);
+  const note = path.join(e.prefix, 'desktop-pi', 'user-note.txt');
+  fs.writeFileSync(note, 'not ours', { mode: 0o644 });
+  const first = uninstall(e);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.equal(fs.readFileSync(note, 'utf8'), 'not ours', 'the user file survives, and so does its directory');
+  assert.equal(exists(e, 'runtime'), false, 'and the runtime is already gone: the retry cannot ask it anything');
+  fs.rmSync(note); // the human moves the file out of the way
+  const again = uninstall(e);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  for (const d of RETIRED_DIRS) assert.equal(exists(e, d), false, `${d} removed by the retry`);
+  assert.equal(fs.existsSync(e.prefix), false, 'the prefix is fully gone once nothing of the user is left in it');
+  assert.doesNotMatch(again.stdout + again.stderr, /still holds files that are not ours/, 'and it does not claim to keep it');
+});
+
+test('(k) --uninstall with no usable runtime still rmdirs the empty package directories', () => {
+  for (const sabotage of ['gone', 'unusable']) {
+    const st = stage(), e = oldPrefix(env());
+    assert.equal(install(st, e).status, 0);
+    if (sabotage === 'gone') fs.rmSync(path.join(e.prefix, 'runtime'), { recursive: true });
+    else fs.writeFileSync(path.join(e.prefix, 'runtime', 'node'), 'not a node\n', { mode: 0o644 });
+    const r = uninstall(e);
+    assert.equal(r.status, 0, `${sabotage}: ${r.stderr}${r.stdout}`);
+    for (const d of RETIRED_DIRS) assert.equal(exists(e, d), false, `${sabotage}: ${d} removed`);
+    // with no runtime AT ALL the receipt still names the flat files, so the prefix goes; with an UNUSABLE one only
+    // «what is surely ours» is removed (pre-existing rule) and the empty package dirs are not left behind either way.
+    if (sabotage === 'gone') assert.equal(fs.existsSync(e.prefix), false, 'the prefix is gone');
+    else assert.ok(!fs.readdirSync(e.prefix).some(n => RETIRED_DIRS.some(d => d.split('/')[0] === n)), 'no package directory is left');
+  }
+});
+
+test('(l) a clean --uninstall says nothing about the empty package directories it removes', () => {
+  const st = stage(), e = oldPrefix(env());
+  assert.equal(install(st, e).status, 0);
+  const r = uninstall(e);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const lines = `${r.stdout}${r.stderr}`.split('\n').filter(Boolean);
+  for (const d of RETIRED_DIRS) assert.ok(!lines.some(l => l.includes(d)), `no line mentions ${d}: ${lines.join(' | ')}`);
+  assert.ok(lines.some(l => l.startsWith('Removed:')), 'the summary is still printed');
+  assert.ok(!lines.some(l => l.startsWith('Kept ')), 'nothing was kept, so there is no note');
+});
+
 console.log(`upgrade-check: ${passed} passed`);
