@@ -2392,3 +2392,74 @@ NEW token at every simulated start (old bearer refused, port kept), the closed s
 **UNVERIFIED.** No real engine was run: the R26 reader is exercised only by these validators and by the unit's own
 contract, Windows and macOS are `cargo check` only, and the on-screen sentence is pinned by the vendored check, never on a
 real desktop.
+
+### M6b-2: asking the engine to install or remove the agent-notice hooks
+
+**What this adds (M6b-2a, Rust host only).** Koda can now ask the engine, through the SAME island socket it already uses
+for agents (`AgentConn`), to install or remove the agent-notice hooks of a client, and folds the answer into closed,
+token-free UI payloads. Installing and removing is the engine's work, not Koda's: no installer logic lives here and no
+second owner of those files exists.
+
+**The asks (island-agent/1, exactly three fields, nothing else).**
+
+```
+{"type":"hooks_install","clientId":"<id>","plan_hash":"<64 lowercase hex>"}
+{"type":"hooks_remove","clientId":"<id>","plan_hash":"<64 lowercase hex>"}
+```
+
+`agentclient::parse_ui_command` accepts them only as the closed UI commands `hooks_install` / `hooks_remove`
+(`{type, clientId, plan_hash}` with those exact keys). Anything else is refused exactly like every other closed command
+here: another client, `pi`, an upper-case / short / long / non-hex hash, a missing hash, or one extra key. The reply is
+the engine's broadcast `hooks{clients[], result{clientId, action, ok[, code]}}` frame; a request-level `error{code}` uses
+the existing closed set (`bad_request`, `unavailable`, `failed`, `busy`, `paused`). `hooks.result.code` is folded through
+the closed set `bad_request`, `plan_changed`, `foreign_file`, `unsafe_target`, `unexpected_content`, `unsupported_platform`,
+`write_failed`, `busy`, `unavailable`, `failed` — a code outside it reads as plain `failed`, never as raw engine text.
+
+**The id sets are three different sets, on purpose.** The hooks catalogue has eight clients (`claude-code`, `codex`,
+`statusline`, `copilot-cli`, `opencode`, `gemini-cli`, `amp`, `cursor`). Koda may send `hooks_install`/`hooks_remove` for
+exactly **five** (`gemini-cli`, `amp`, `cursor`, `copilot-cli`, `opencode`: `HOOK_ACTION_IDS`). The **six** `agent_connect`
+ids (`AGENT_IDS`) are untouched: `claude-code`, `codex` and `statusline` keep using that route, and `gemini-cli`, `amp`
+and `cursor` are reachable ONLY through `hooks_*`. **`pi` is not in `hooks_install` at all.** And the engine's bug is
+respected rather than worked around: `copilot-cli`, `opencode` and `pi` must NOT go through `agent_connect`
+(`install_failed` until Jesscore fixes it), which is why they are on the `hooks_*` lane.
+
+**Never automatic.** Nothing in Koda sends `hooks_install` on its own: the frame can only exist because a human clicked a
+preview, and the click carries the `plan_hash` of the plan that human saw (the engine recomputes the plan and refuses a
+different one). No startup, no scan, no reconnect and no retry sends it.
+
+**The folded outcome.** `ClientState::hooks_action` is the verdict of the ONE ask, rebuilt field by field:
+`{clientId, action, ok, code, n, plan}` — `null` until the engine answers, `code` `null` when `ok` is true, and `n` a
+counter that increments with every verdict so the host acts on each one exactly once. `plan_changed` is its OWN outcome
+(nothing was written) and carries the NEW plan through the same sanitising the preview uses: `plan_hash` only when it is
+64 lowercase hex, `summary` only when it is one bounded plain-text line, plus `reviewable`, `trust_review` and `backup`.
+The engine's `diff` is never forwarded (harness clients carry none). Failure to reach the engine stays the existing
+«sin motor» path, unchanged.
+
+**Retiring Koda's own old artifacts (`hooks_cleanup`).** The engine does not know the two files Koda 0.2 wrote itself, so
+after a successful `hooks_install` (`ok:true`) for `copilot-cli` (resp. `opencode`), Koda deletes
+`~/.copilot/hooks/koda-island.json` (resp. `~/.config/opencode/plugins/koda-island.js`) — and only if the file really is
+ours:
+
+- a REGULAR file (`lstat` + `O_NOFOLLOW`, the same inode re-checked on the open handle): never a symlink and never a
+  directory, and a symlink is never followed;
+- owned by our uid, at most 64 KiB;
+- its content carries Koda's marker `koda-island-hooks/1` or the 0.1 `abito-island-hooks/1`, decided exactly as
+  `agent-hooks.cjs` decides it: anywhere in a `.json`, in the first two lines of a script.
+
+Anything else is left byte-for-byte alone and reported as a closed `kept_foreign`; a missing file is `absent`, not an
+error; a read or delete that fails is `failed` and touches nothing. The engine's own new `abito-island*` files are never
+looked at. It runs from the one host callback that sees the folded verdict, once per `ok:true` (the connector holds the
+`n` it already acted on), and never on a failure code, on `plan_changed`, on a removal or on a plain preview.
+
+**Tests.** `agentclient_tests` pins the grammar (every accepted client and action, the whole reject table), the exact
+three-field frame, the fold of `ok`, of EVERY closed code, of an unknown code and of an `error` frame, the `plan_changed`
+plan, and a no-token/no-path canary. `hooks_cleanup::tests` pins ours ⇒ removed, foreign ⇒ kept, symlink ⇒ untouched with
+its target untouched, a directory ⇒ untouched, oversized ⇒ untouched, absent ⇒ `absent`, the engine's file never a
+target, and claim-once-per-verdict / never-after-a-failure. Every fixture is a private 0700 directory removed by its own
+`Drop`, and no test touches a real `~/.copilot`, `~/.config`, home or engine.
+
+**Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
+answered these asks in this unit. The cleanup runs on the process's `HOME` (`USERPROFILE` on Windows): on Windows and
+macOS the paths are the same relative shape but that runtime behaviour is `cargo check` only, and only Unix has the uid
+and inode checks (the home is already the user's elsewhere). The Settings button that would let a human click install or
+remove is **M6b-2b, NOT this unit**: until it lands, nothing in the UI sends these asks.

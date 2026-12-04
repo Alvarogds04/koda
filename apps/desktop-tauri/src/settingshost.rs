@@ -37,6 +37,10 @@ static TELEGRAM_LOGIN: LoginGuard = LoginGuard::new();
 /// every login that follows (and keep suppressing the session hand-off after a `telegram_unavailable`).
 static TELEGRAM_ERROR_SEEN: Mutex<Option<(String, u64)>> = Mutex::new(None);
 
+/// K3-09 M6b-2a: the `hooks_action` verdict (`n`) this host already retired Koda's old hook artifact for. ONE
+/// `ok:true` retires once: a re-emitted view, a reconnect or a second read deletes nothing again.
+static HOOKS_ACTION_SEEN: Mutex<Option<u64>> = Mutex::new(None);
+
 /// K2-13 F3: what this host knows about the ONE `telegram_session` reply of the current connection. The sink used to throw
 /// `accept_session`'s answer away while the page claimed «la sesión quedó en el llavero» on any `connected`; the page now
 /// gets this verdict as a boolean.
@@ -820,6 +824,17 @@ pub(crate) fn agent_conn(handle: &AppHandle) -> AgentConn {
         move |mut view: Value| {
             // F3: the same two booleans the command reply carries, so the page's flags never flip on an event.
             telegram_flags(&mut view);
+            // K3-09 M6b-2a: the ONE place the engine's `hooks_install` verdict reaches the host. After an `ok:true` for
+            // copilot-cli (resp. opencode) the old artifact KODA wrote — which the engine does not know — is retired
+            // here, exactly once per verdict and never after a failure or a `plan_changed`. Best-effort and closed: the
+            // outcome is a code, and nothing about it changes the view the page receives.
+            if let Some(client) = koda_island::hooks_cleanup::claim(&view, &mut HOOKS_ACTION_SEEN.lock().unwrap_or_else(|p| p.into_inner())) {
+                match koda_island::hooks_cleanup::retire_now(client) {
+                    Some(koda_island::hooks_cleanup::Outcome::Removed) => eprintln!("hooks: the old Koda artifact for {client} was retired after the engine installed its own"),
+                    Some(outcome) => eprintln!("hooks: the old Koda artifact for {client} was left alone ({})", outcome.code()),
+                    None => eprintln!("hooks: no home to look in, the old Koda artifact for {client} was not checked"),
+                }
+            }
             koda_island::agentkeeper::decorate(&mut view, retry_in());
             #[cfg(target_os = "linux")]
             crate::phonehost::publish_sessions(&phone, &view);

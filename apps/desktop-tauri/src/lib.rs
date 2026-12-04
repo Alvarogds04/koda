@@ -56,6 +56,10 @@ pub fn legacy_pi_extension_enabled() -> bool {
 
 pub mod agentclient;
 pub mod agents_direct;
+/// K3-09 M6b-2a: the ONE retirement of Koda's own old agent-hook artifacts (`~/.copilot/hooks/koda-island.json`,
+/// `~/.config/opencode/plugins/koda-island.js`) after the ENGINE's install succeeded for that client. Never on a
+/// failure, never on `plan_changed`, never a file that is not ours.
+pub mod hooks_cleanup;
 pub mod agentkeeper;
 /// K3-09 M5e: the engine's NON-blocking agent notices (AC-07d). The pure fold the chat connection feeds with
 /// `notice` / `notice_cleared`, negotiated through `hello.caps ["notices"]` and `ready.features.notices`; without
