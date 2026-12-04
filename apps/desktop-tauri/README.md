@@ -578,31 +578,43 @@ unmodified. (The adapter's own opt-in loader would only accept the legacy
 `.runtime` or the Preview's root; the harness passes the runtime explicitly,
 which is what a Pi session wiring would do through `KODA_DESKTOP_SOCKET`.)
 
-### AC-08 — the legacy agent-request path is OFF by default (one reversible switch)
+### AC-08 — the legacy QP/1 question lane is OFF by default (one reversible switch)
 
 AC-08 (S2, S6; human decision, 21 Nov): Koda answers agent requests through
-**jesscore**, so the OLD engine path is **disabled, not deleted**. One switch
-decides both halves of it — the QP/1 question lane inside the receiver
-(`TransportOptions::legacy_questions`, default `false`) and the
-`<runtime>/endpoint.json` handoff that installed hooks and producers read
-(`handoff::should_publish_handoff`):
+**jesscore**, so the OLD engine path is **disabled, not deleted**. The switch
+`KODA_LEGACY_AGENT_REQUESTS` decides the QP/1 question lane inside the receiver
+(`TransportOptions::legacy_questions`, default `false`):
 
 - **Off (default).** A `questions_hello` is never decoded and is refused
 exactly like an unsubscribed question — no `questions_ready`, connection
-closed — and `endpoint.json` is not published, so a hook that is still
-installed finds no endpoint and stays on its own terminal prompt. The v1
-notice lane (`hello` → `ready` → `settled`/`attention`) on the same socket is
-untouched, so notices keep working. The frontend needs no switch of its own:
-with no question ever admitted there is no pending card, no toast and no tray
-indicator to change.
-- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The whole old path comes back exactly as
-it was (QP/1 handshake, question admission, published handoff). Only the exact
-value `1` turns it on; unset, empty, `0` or `true` are off. At startup the
-binary prints one line saying the legacy path is off and how to re-enable it.
-- **Nothing is removed.** No code, hook, producer or install is deleted, and
-`handoff::clear` stays harmless when nothing was published (it removes only the
-file that names our own socket). Deletion is a later step, after the migration
-to jesscore is complete.
+closed. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on the
+same socket is untouched, so notices keep working. The frontend needs no switch
+of its own: with no question ever admitted there is no pending card, no toast
+and no tray indicator to change.
+- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The QP/1 handshake and question admission
+come back exactly as they were. Only the exact value `1` turns them on; unset,
+empty, `0` or `true` are off. At startup the binary prints one line saying the
+legacy path is off and how to re-enable it.
+
+**K3-09 M6b-1 — Koda no longer publishes `<runtime>/endpoint.json`.** The
+legacy handoff that installed hooks and producers read to discover the island's
+socket is **gone** (`handoff.rs`, the non-Unix stub `handoff_unavailable.rs` and
+its 28 tests were deleted, and nothing in the startup path writes or clears
+that file):
+
+- **The engine is the only publisher** of agent-notice endpoints now, so Koda
+never competes for `endpoint.json` and there is no standby watcher any more
+(the publication that produced a `Standby` outcome no longer exists).
+- **Hooks that are already installed keep behaving exactly as they do today:**
+with the legacy switch off — the shipped state — they find no endpoint and exit
+`0` silently, leaving the agent on its own terminal prompt. Nothing is
+uninstalled and nothing on disk is touched.
+- **Honest next step:** reinstalling those hooks through the engine is a later
+unit (M6b-2), and the QP/1 question lane itself is removed in M7. Until then
+the lane above keeps working behind its switch.
+- The Windows only `%LOCALAPPDATA%\Koda\notices\endpoint.json` is a **different**
+file (pipe discovery for the Windows notices transport) and is untouched by
+this change.
 
 ### AC-08b (K-F) — Koda no longer installs the Pi extension (same reversible shape)
 
@@ -2380,3 +2392,87 @@ NEW token at every simulated start (old bearer refused, port kept), the closed s
 **UNVERIFIED.** No real engine was run: the R26 reader is exercised only by these validators and by the unit's own
 contract, Windows and macOS are `cargo check` only, and the on-screen sentence is pinned by the vendored check, never on a
 real desktop.
+
+### M6b-2: asking the engine to install or remove the agent-notice hooks
+
+**What this adds (M6b-2a, Rust host only).** Koda can now ask the engine, through the SAME island socket it already uses
+for agents (`AgentConn`), to install or remove the agent-notice hooks of a client, and folds the answer into closed,
+token-free UI payloads. Installing and removing is the engine's work, not Koda's: no installer logic lives here and no
+second owner of those files exists.
+
+**The asks (island-agent/1, exactly three fields, nothing else).**
+
+```
+{"type":"hooks_install","clientId":"<id>","plan_hash":"<64 lowercase hex>"}
+{"type":"hooks_remove","clientId":"<id>","plan_hash":"<64 lowercase hex>"}
+```
+
+`agentclient::parse_ui_command` accepts them only as the closed UI commands `hooks_install` / `hooks_remove`
+(`{type, clientId, plan_hash}` with those exact keys). Anything else is refused exactly like every other closed command
+here: another client, `pi`, an upper-case / short / long / non-hex hash, a missing hash, or one extra key. The reply is
+the engine's broadcast `hooks{clients[], result{clientId, action, ok[, code]}}` frame; a request-level `error{code}` uses
+the existing closed set (`bad_request`, `unavailable`, `failed`, `busy`, `paused`). `hooks.result.code` is folded through
+the closed set `bad_request`, `plan_changed`, `foreign_file`, `unsafe_target`, `unexpected_content`, `unsupported_platform`,
+`write_failed`, `busy`, `unavailable`, `failed` — a code outside it reads as plain `failed`, never as raw engine text.
+
+**The id sets are three different sets, on purpose.** The hooks catalogue has eight clients (`claude-code`, `codex`,
+`statusline`, `copilot-cli`, `opencode`, `gemini-cli`, `amp`, `cursor`). Koda may send `hooks_install`/`hooks_remove` for
+exactly **five** (`gemini-cli`, `amp`, `cursor`, `copilot-cli`, `opencode`: `HOOK_ACTION_IDS`). The **six** `agent_connect`
+ids (`AGENT_IDS`) are untouched: `claude-code`, `codex` and `statusline` keep using that route, and `gemini-cli`, `amp`
+and `cursor` are reachable ONLY through `hooks_*`. **`pi` is not in `hooks_install` at all.** And the engine's bug is
+respected rather than worked around: `copilot-cli`, `opencode` and `pi` must NOT go through `agent_connect`
+(`install_failed` until Jesscore fixes it), which is why they are on the `hooks_*` lane.
+
+**Never automatic.** Nothing in Koda sends `hooks_install` on its own: no startup, no scan, no reconnect and no retry
+sends it, and no code path here would. The frame is meant to exist only because a human clicked a preview, and it carries
+the `plan_hash` of the plan that human saw (the engine recomputes the plan and refuses a different one) — see the
+documented limit below for what that hash does and does not prove.
+
+**The folded outcome.** `ClientState::hooks_action` is the verdict of the ONE ask, rebuilt field by field:
+`{clientId, action, ok, code, n, plan}` — `null` until the engine answers, `code` `null` when `ok` is true, and `n` a
+counter that increments with every verdict so the host acts on each one exactly once. `plan_changed` is its OWN outcome
+(nothing was written) and carries the NEW plan through the same sanitising the preview uses: `plan_hash` only when it is
+64 lowercase hex, `summary` only when it is one bounded plain-text line, plus `reviewable`, `trust_review` and `backup`.
+The verdict's `plan` never carries the engine's `diff`; the preview rows do, for non-harness clients only (below). Failure
+to reach the engine stays the existing «sin motor» path, unchanged.
+
+**Hooks preview fold (M6b-2b(i)).** The preview rows of the FIVE `hooks_*` clients (`gemini-cli`, `amp`, `cursor`,
+`copilot-cli`, `opencode`) also carry `summary`, `plan_hash`, `reviewable` and `trust_review`: the plan the human is
+about to approve, because the Settings click must send back the very hash they saw, and a plan hash is not a secret. A
+row whose plan passed that validation — and only then, and never a `harness` one — also carries the engine's `diff`, as
+bounded plain lines (≤40 lines of ≤400 chars, no control characters, empty lines allowed) that may name the hook file,
+so the change can be reviewed. The plan goes through the same sanitiser as the agents rows and `plan_changed`, so a hash
+that is not 64 lowercase hex or a summary that is not one plain bounded line leaves the row byte-identical to before
+(no hash, no summary, no diff, no button). Every other row
+(`claude-code`, `codex`, `statusline`, unknown ids) is unchanged and the engine's unknown fields are still dropped.
+
+**Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.
+Retiring a file is nobody's job here: there is no helper, no module and no code path in the host that opens, renames or
+unlinks a hook artifact, and a source pin fails the moment one comes back.
+
+**The two old files the engine does not recognise.** For `copilot-cli` and `opencode` the engine installs its own
+`abito-island*` files, and it neither removes nor adopts the two files Koda 0.2 wrote itself:
+`~/.copilot/hooks/koda-island.json` and `~/.config/opencode/plugins/koda-island.js`. Until Jesscore's installer retires
+them on the engine's side (requested, not in this unit), each of those files keeps producing its own notices, so the
+human sees duplicates next to the engine's. The Settings screen (**M6b-2b**, NOT this unit) will tell the human exactly
+that, with both paths, and ask them to remove those two files by hand: the removal is the human's, outside the app, and
+Koda touches nothing.
+
+**Documented limit: the `plan_hash` proves the plan is current, not that a human consented.** The UI command bridge
+accepts a `hooks_install` / `hooks_remove` carrying a supported client and a 64-hex `plan_hash` from ANY caller of the
+bridge in the same process and uid. The closed grammar and the hash are enforced there; the click is not. The engine
+recomputes the plan and refuses a different `plan_hash`, so an accepted ask always acts on the plan that hash names — but
+nothing at this layer can tell a click from anything else able to reach the bridge. The click is enforced only by the
+Settings UI that sends it (**M6b-2b**). This is an accepted limit (R1-002), not a pending fix in this unit.
+
+**Tests.** `agentclient_tests` pins the grammar (every accepted client and action, the whole reject table), the exact
+three-field frame, the fold of `ok`, of EVERY closed code, of an unknown code and of an `error` frame, the `plan_changed`
+plan, and a no-token/no-path canary. One source pin (`the_host_never_deletes_a_hook_file`) walks the top-level sources
+of `apps/desktop-tauri/src` (never the `*_tests.rs` modules) with their comments stripped and fails if one names
+`koda-island.json`, `koda-island.js` or a `.koda-retire*` name, or if a retirement module is declared again: the host
+cannot start deleting hook files without failing that pin.
+
+**Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
+answered these asks in this unit, and no real engine was run at all. Windows and macOS are `cargo check` only. The
+Settings button that would let a human click install or remove is **M6b-2b, NOT this unit**: until it lands, nothing in
+the UI sends these asks.

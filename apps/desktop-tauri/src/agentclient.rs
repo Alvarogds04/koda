@@ -836,12 +836,27 @@ pub fn parse_ui_command(payload: &Value) -> Result<UiCommand, CommandError> {
             wire(&[("type", "sessions_list")])
         }
         // #436 T6.5 (R4): the daemon's read-only hooks preview. One closed ask, no fields; the
-        // engine answers with a `hooks` frame, folded into a bounded closed view below. There is
-        // deliberately NO hooks_install / hooks_remove here: installing or removing from the UI
-        // is out of scope, so the page has no way to even ask.
+        // engine answers with a `hooks` frame, folded into a bounded closed view below.
         "hooks_preview" => {
             exact(1)?;
             wire(&[("type", "hooks_preview")])
+        }
+        // K3-09 M6b-2a: the ONE way Koda asks the engine to install or remove a client's agent-notice hooks.
+        // The ask carries that exact `plan_hash` and NOTHING else, so there is no path, no command, no diff and no
+        // automatic install. The parser cannot tell a click from any other caller of this bridge in the same process
+        // and uid (documented limit R1-002): the closed grammar and the 64-hex hash are enforced here, the click is
+        // enforced by the Settings UI alone. Only the closed five-client set is reachable and both fields are mandatory.
+        "hooks_install" | "hooks_remove" => {
+            exact(3)?;
+            let id = get("clientId")?;
+            if !HOOK_ACTION_IDS.contains(&id) {
+                return Err(CommandError);
+            }
+            let hash = map.get("plan_hash").and_then(Value::as_str).ok_or(CommandError)?;
+            if !plan_hash_ok(hash) {
+                return Err(CommandError);
+            }
+            wire(&[("type", action), ("clientId", id), ("plan_hash", hash)])
         }
         // K2-13 T6b-1 (S3/L17): «Hoy» is read-only to ask for, and a proposal is decided by its ID ALONE. `exact(2)`
         // is the PIN gate: the human removed it (L17), so a payload carrying `pin` — or any other stray field — is not
@@ -1110,6 +1125,10 @@ pub struct ClientState {
     /// #436 T6.5: the engine's `hooks` frame (the read-only hooks preview), folded to a
     /// bounded closed view (null until the engine answers a `hooks_preview` ask).
     hooks: Value,
+    /// K3-09 M6b-2a: the engine's verdict on the ONE `hooks_install`/`hooks_remove` ask, folded to a closed
+    /// `{clientId, action, ok, code, n, plan}` (null until one arrives). `n` counts verdicts so the host acts on each
+    /// one exactly once; the verdict is only SHOWN — Koda deletes no file for it. `plan` exists only for `plan_changed`.
+    hooks_action: Value,
     /// K2-13 T6b-1: the daemon's «Hoy» frame, folded to a bounded closed view
     /// (`{items, truncated}`, null until the daemon answers a `hoy_list` ask). The island renders
     /// these rows as plain text: nothing here is markup, and no field is invented.
@@ -1166,11 +1185,47 @@ pub fn fold_direct(output: &Value) -> Option<Value> {
 pub const AGENT_IDS: [&str; 6] = ["pi", "claude-code", "codex", "copilot-cli", "opencode", "statusline"];
 
 /// #436 T6.5: the six hook clients the daemon's `hooks` frame may name (its own closed
-/// list). Wider than AGENT_IDS on purpose: the page shows their state, and installs
-/// nothing (read-only preview, UI install/remove is out of scope).
+/// list). Wider than AGENT_IDS on purpose: three of them (`gemini-cli`, `amp`, `cursor`)
+/// have no `agent_connect` at all and are reached only through `hooks_install`/`hooks_remove`.
 pub const HOOK_IDS: [&str; 7] = ["claude-code", "codex", "gemini-cli", "copilot-cli", "opencode", "amp", "cursor"];
+/// K3-09 M6b-2a: the ONLY client ids Koda may send `hooks_install` / `hooks_remove` for. `claude-code`, `codex` and
+/// `statusline` stay on the existing `agent_connect` lane (the engine's `hooks_*` lane does not install them) and `pi`
+/// is not a hook client at all — never sent here, not even by mistake.
+pub const HOOK_ACTION_IDS: [&str; 5] = ["gemini-cli", "amp", "cursor", "copilot-cli", "opencode"];
+/// K3-09 M6b-2a: the engine's closed `hooks.result.code` set. A code outside it reads as plain `failed`; nothing raw
+/// from the engine ever reaches the page.
+const HOOK_ACTION_CODES: [&str; 10] = ["bad_request", "plan_changed", "foreign_file", "unsafe_target", "unexpected_content", "unsupported_platform", "write_failed", "busy", "unavailable", "failed"];
 const HOOK_MECHANISMS: [&str; 2] = ["harness", "artifact"];
 const HOOK_DETAILS: [&str; 10] = ["config_invalid", "not_writable", "backup_failed", "plan_changed", "audit_unavailable", "install_failed", "foreign_file", "unsafe_target", "unexpected_content", "unsupported_platform"];
+
+/// K3-09 M6b-2a: the plan the engine sends with a `plan_changed` verdict, through the SAME rules the agents preview
+/// applies (a 64-hex hash and a one-line plain-text summary, or nothing) so an unverifiable plan never reaches the page.
+fn hook_plan_view(row: &Value) -> Value {
+    let hash = row.get("plan_hash").and_then(Value::as_str).filter(|h| plan_hash_ok(h));
+    let summary = row.get("summary").and_then(Value::as_str).filter(|t| plan_summary_ok(t));
+    let (hash, summary) = match (hash, summary) {
+        (Some(h), Some(t)) => (json!(h), json!(t)),
+        _ => (Value::Null, Value::Null),
+    };
+    json!({
+        "plan_hash": hash, "summary": summary,
+        "reviewable": row.get("reviewable").and_then(Value::as_bool).unwrap_or(true),
+        "trust_review": row.get("trust_review").and_then(Value::as_bool).unwrap_or(false),
+        "backup": row.get("backup").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// K3-09 M6b-2b(i): the engine's `diff` for a hook client, accepted ONLY as bounded plain lines (at most 40 lines of
+/// at most 400 characters, no control characters; an EMPTY line is a valid line, a real hook-file change has them).
+/// A diff that does not fit is not forwarded at all: a half file would be a lie, so it is dropped rather than trimmed.
+fn hook_diff_view(row: &Value) -> Value {
+    let Some(lines) = row.get("diff").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= 40) else { return Value::Null };
+    lines.iter()
+        .map(|l| l.as_str().filter(|s| s.chars().count() <= 400 && !has_control(s)).map(Value::from))
+        .collect::<Option<Vec<Value>>>()
+        .map(Value::Array)
+        .unwrap_or(Value::Null)
+}
 
 fn clip(v: &Value, key: &str, max: usize) -> Value {
     v.get(key).and_then(Value::as_str).map(|s| Value::from(s.chars().filter(|c| !c.is_control()).take(max).collect::<String>())).unwrap_or(Value::Null)
@@ -1196,6 +1251,7 @@ impl ClientState {
             models: Value::Null,
             sessions: Value::Null,
             hooks: Value::Null,
+            hooks_action: Value::Null,
             hoy: Value::Null,
             minikodas: Value::Null,
             engine: Value::Null,
@@ -1494,8 +1550,41 @@ impl ClientState {
                 // #436 T6.5: the read-only hooks preview, folded like the sessions arm: rows are
                 // rebuilt field by field, a present cell off its closed vocabulary drops the ROW
                 // (never sanitized into a lie), the first entry wins per id and the 8-row cap is
-                // the client's too. What never reaches the page: the daemon's name, paths, diffs,
-                // plan hashes and the install/remove plans themselves.
+                // the client's too. What never reaches the page: the daemon's name, a client's own path field,
+                // and every engine field this arm does not name. K3-09 M6b-2b(i): the five `HOOK_ACTION_IDS` rows
+                // DO carry `summary`, `plan_hash`, `reviewable` and `trust_review`, plus — only WITH that valid plan
+                // and never for a `harness` row — the engine's bounded plain-text `diff`, whose lines are forwarded
+                // VERBATIM and may therefore name the hook file: the click must send the very hash the human saw and
+                // a plan hash is not a secret. Every other row keeps the exact field set it had.
+                // K3-09 M6b-2a: the same frame may carry the engine's verdict on our ONE ask. It folds into its
+                // own closed view: a known client, `install` or `remove`, a boolean verdict and a code from the
+                // closed set (anything else reads as `failed`). Nothing token-like or path-like is echoed, and a
+                // `plan_changed` carries the NEW plan through the same sanitising the preview uses — a verdict
+                // off the vocabulary changes nothing at all rather than being sanitised into a lie.
+                if let Some(result) = frame.get("result").filter(|r| r.is_object()) {
+                    let client = result.get("clientId").and_then(Value::as_str).and_then(|i| HOOK_ACTION_IDS.iter().copied().find(|k| *k == i));
+                    let action = result.get("action").and_then(Value::as_str).filter(|a| matches!(*a, "install" | "remove"));
+                    let ok = result.get("ok").and_then(Value::as_bool);
+                    if let (Some(client), Some(action), Some(ok)) = (client, action, ok) {
+                        let code = if ok {
+                            Value::Null
+                        } else {
+                            json!(match result.get("code").and_then(Value::as_str) {
+                                Some(c) if HOOK_ACTION_CODES.contains(&c) => c,
+                                _ => "failed",
+                            })
+                        };
+                        let plan = if code.as_str() == Some("plan_changed") {
+                            let row = frame.get("clients").and_then(Value::as_array)
+                                .and_then(|l| l.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(client)));
+                            hook_plan_view(row.unwrap_or(&Value::Null))
+                        } else {
+                            Value::Null
+                        };
+                        let n = self.hooks_action.get("n").and_then(Value::as_u64).unwrap_or(0) + 1;
+                        self.hooks_action = json!({"clientId": client, "action": action, "ok": ok, "code": code, "n": n, "plan": plan});
+                    }
+                }
                 let Some(list) = frame.get("clients").and_then(Value::as_array) else { return Ok(()) };
                 let mut seen: Vec<&str> = Vec::new();
                 let mut out: Vec<Value> = Vec::new();
@@ -1508,10 +1597,27 @@ impl ClientState {
                     if seen.contains(&id) { continue; }
                     seen.push(id);
                     let detail = c.get("detail").and_then(Value::as_str).filter(|d| HOOK_DETAILS.contains(d));
-                    out.push(json!({
+                    let mut row = json!({
                         "id": id, "state": state, "mechanism": mechanism, "detail": detail,
                         "backup": c.get("backup").and_then(Value::as_bool).unwrap_or(false),
-                    }));
+                    });
+                    // K3-09 M6b-2b(i): only the five clients Koda may send `hooks_install`/`hooks_remove` for also
+                    // carry their plan, through the SAME sanitiser `plan_changed` and the agents rows use. A plan
+                    // that does not look like ours leaves the row exactly as it was: no hash, no summary, no button.
+                    if HOOK_ACTION_IDS.contains(&id) {
+                        let plan = hook_plan_view(c);
+                        if plan["plan_hash"].is_string() {
+                            row["summary"] = plan["summary"].clone();
+                            row["plan_hash"] = plan["plan_hash"].clone();
+                            row["reviewable"] = plan["reviewable"].clone();
+                            row["trust_review"] = plan["trust_review"].clone();
+                            // and the engine's diff travels only with that plan, and never for a harness client (it
+                            // owns its own hook surface): a row without a plan keeps the baseline shape.
+                            let diff = if mechanism == "harness" { Value::Null } else { hook_diff_view(c) };
+                            if !diff.is_null() { row["diff"] = diff; }
+                        }
+                    }
+                    out.push(row);
                 }
                 self.hooks = Value::Array(out);
             }

@@ -2957,25 +2957,117 @@ fn chathost_kd_an_over_limit_answer_is_refused_with_its_own_reason() {
     assert_eq!(host.project(&link.view(), T0 + 2)["asks"][0]["answering"], json!(false), "the ask stays answerable");
 }
 
-/// K-D / item 4: the standby watcher exists ONLY inside the K-C gate. The handoff (and so a Standby outcome)
-/// is published only while the legacy path is on, and the watcher is spawned from that same arm: with the
-/// switch off there is no publish, no Standby and no thread.
+/// The CODE of a source file, without its comment lines. A pin must judge what the app DOES: the retirement of
+/// the handoff is documented in `//`/`//!`/`///` comments that legitimately still name `endpoint.json` and
+/// `handoff`, so only real statements count. A trailing comment after code is kept, which can only make a pin
+/// stricter, never laxer.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !(trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// K3-09 M6b-1: Koda STOPPED publishing `<runtime>/endpoint.json` — the legacy QP/1 handoff installed hooks
+/// and producers read — and with it the standby watcher (no foreign owner can exist once nobody publishes).
+/// The QP/1 QUESTION lane is M7's to remove and keeps its one reversible switch, so the startup must keep
+/// `.legacy_questions(legacy_agent_requests)` while touching nothing of the retired publication.
 #[test]
-fn chathost_kd_the_standby_watcher_lives_inside_the_legacy_path_gate() {
-    let main = include_str!("main.rs");
-    assert_eq!(main.matches("spawn_standby_watcher(").count(), 2, "one definition and exactly one call site");
-    let gate = main.find("if koda_island::should_publish_handoff(legacy_agent_requests)").expect("the K-C gate stays");
-    let inside = &main[gate..];
-    let publish = inside.find("koda_island::handoff::publish(").expect("the publish inside the gate");
-    let spawn = inside.find("spawn_standby_watcher(").expect("the watcher is started inside the gate");
-    assert!(publish < spawn, "the watcher only starts after a publish actually returned Standby");
-    let standby = inside.find("Published::Standby").expect("the Standby arm");
-    assert!(standby < spawn, "and only for the Standby outcome");
-    // the loop itself stops on the documented conditions and sleeps the documented interval
-    let watcher = &main[main.find("fn spawn_standby_watcher").expect("the watcher fn")..];
-    let body = &watcher[..watcher.find("\n}\n").expect("its body")];
-    assert!(body.contains("handoff::STANDBY_RETRY_MS"), "the interval is the handoff constant: {body}");
-    assert!(body.contains("QUITTING.load"), "stops on quit");
-    assert!(body.contains("handoff::retry_publish("), "uses the pure step");
-    assert_eq!(body.matches("return;").count(), 3, "stops on quit, on Written and on a gone transport");
+fn chathost_m6b_the_host_has_no_handoff_publisher_and_no_standby_watcher() {
+    let main = without_comments(include_str!("main.rs"));
+    for gone in ["spawn_standby_watcher", "handoff::", "should_publish_handoff", "endpoint.json", "Published::Standby"] {
+        assert!(!main.contains(gone), "main.rs still reaches the retired handoff publication: {gone}");
+    }
+    // the QP/1 lane (M7) keeps its gate and its one switch: this unit removes the publication only
+    assert!(main.contains("koda_island::legacy_agent_requests_enabled()"), "the one reversible switch stays");
+    assert!(main.contains(".legacy_questions(legacy_agent_requests)"), "the QP/1 lane keeps its gate until M7");
+    let lib = without_comments(include_str!("lib.rs"));
+    assert!(!lib.contains("pub mod handoff"), "the handoff module is no longer declared");
+    assert!(!lib.contains("should_publish_handoff"), "nor is its publish decision");
+    assert!(lib.contains("LEGACY_AGENT_REQUESTS_ENV"), "the QP/1 switch itself stays");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for gone in ["handoff.rs", "handoff_unavailable.rs", "handoff_tests.rs"] {
+        assert!(!dir.join(gone).exists(), "the handoff module and its tests are deleted: {gone}");
+    }
+}
+
+/// K3-09 M6b-1: the host never writes the legacy `<runtime>/endpoint.json`, at startup or on exit. The engine
+/// is the only publisher of agent-notice endpoints now. This is the pin that fails the moment the publication
+/// comes back: on Unix a REAL receiver is bound on a private fixture runtime exactly as `main.rs` binds it —
+/// with the legacy switch ON, the worst case — and the runtime dir may hold nothing but our own `p-XXXXXX`
+/// socket dir; on every target no production source may reach the deleted module or write that file.
+#[test]
+fn chathost_m6b_the_host_never_writes_the_legacy_endpoint_file() {
+    // The receiver is Unix-only (`transport`), so the runtime half runs where a runtime exists at all.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        /// Removes the fixture even when an assertion panics: a FAILING run must not leave a runtime behind.
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // 0700 at creation: one DirBuilder call, never a create-then-chmod window.
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().canonicalize().expect("canonical per-user temp dir"));
+        let fixture = base.join(format!("koda-m6b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fixture);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&fixture).expect("private fixture parent");
+        let _fixture = Fixture(fixture.clone());
+        let runtime = fixture.join("rt");
+        let listing = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .expect("runtime dir")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let transport = crate::transport::create_transport(
+            crate::transport::TransportOptions::new(&runtime, "m6b-pin").legacy_questions(true),
+        )
+        .expect("the receiver binds on a private runtime");
+        // the exact moment `main.rs` used to publish: nothing was written beside the generated socket dir
+        let after_bind = listing(&runtime);
+        assert_eq!(after_bind.len(), 1, "only our own generated dir lives in the runtime: {after_bind:?}");
+        assert!(after_bind[0].starts_with("p-"), "and it is the generated socket dir: {after_bind:?}");
+        assert!(!runtime.join("endpoint.json").exists(), "the legacy endpoint file is never published");
+        // exit: the retired `clear` used to run right after this close; with nobody publishing, no file is left
+        // to remove — and the close must never CREATE one either
+        transport.close().expect("close");
+        assert!(!runtime.join("endpoint.json").exists(), "the close neither leaves nor creates the endpoint file");
+        for name in listing(&runtime) {
+            assert!(name.starts_with("p-"), "the runtime holds only generated socket dirs, never a metadata file: {name}");
+        }
+        drop(transport);
+    }
+    // and no production source can write it: `*_tests.rs` files are not linked into the app. The Windows
+    // notices discovery file (`winipc.rs`, `transport_win.rs`, `%LOCALAPPDATA%\Koda\notices\endpoint.json`)
+    // is a DIFFERENT file that stays, so it is named here rather than silently skipped.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let windows_discovery = ["winipc.rs", "transport_win.rs"];
+    let mut offenders: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("src dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = without_comments(&std::fs::read_to_string(&path).expect("read"));
+        for needle in ["handoff::", "mod handoff", "should_publish_handoff"] {
+            if text.contains(needle) {
+                offenders.push(format!("{name}: {needle}"));
+            }
+        }
+        if text.contains("endpoint.json") && !windows_discovery.contains(&name.as_str()) {
+            offenders.push(format!("{name}: endpoint.json"));
+        }
+    }
+    assert!(offenders.is_empty(), "production code still relates to the retired handoff: {offenders:?}");
 }

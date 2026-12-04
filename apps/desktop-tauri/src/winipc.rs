@@ -187,8 +187,9 @@ pub mod ffi {
         ResetEvent, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
-    /// Discovery metadata file name (the Windows analogue of the Unix
-    /// `<runtime>/endpoint.json`; this target's `handoff` is unavailable).
+    /// Discovery metadata file name: the Windows notices pipe's own file
+    /// under `%LOCALAPPDATA%\Koda\notices\`, NOT the Unix `<runtime>/endpoint.json`
+    /// socket handoff that Koda stopped publishing in K3-09 M6b-1.
     pub const ENDPOINT_FILE: &str = "endpoint.json";
     const MAX_META_FILE: u64 = 4096;
     const PIPE_BUFFER: u32 = 8192;

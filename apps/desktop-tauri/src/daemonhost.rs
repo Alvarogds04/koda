@@ -162,7 +162,7 @@ mod island_session_tests {
         std::fs::create_dir_all(&runtime).unwrap();
         let file = runtime.join("session.json");
         let me = std::process::id();
-        let start = match crate::handoff::proc_start(me) {
+        let start = match crate::identity::proc_start(me) {
             Some(start) => start,
             // No readable start time here: the documented degrade, and there is nothing to compare against.
             None => {

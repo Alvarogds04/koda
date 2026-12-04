@@ -51,23 +51,19 @@ def launch(name, while_running=None):
     return text
 
 
-def endpoint_published(pid):
-    # HU-068: the stable handoff Pi and the hooks read to find the island (it used to be a «no receiver» stub here)
-    import json
+def endpoint_not_published(pid):
+    # K3-09 M6b-1: Koda stopped publishing the legacy `<runtime>/endpoint.json` handoff, so the engine is the only
+    # publisher of agent-notice endpoints. Twenty seconds in, with the daemon ready, that file must NOT exist:
+    # this is the smoke half of the unit pin (`chathost_m6b_the_host_never_writes_the_legacy_endpoint_file`).
     runtime = pathlib.Path(env.get("TMPDIR") or tempfile.gettempdir()) / "koda"
     handoff = runtime / "endpoint.json"
-    assert handoff.is_file(), f"no endpoint.json in {runtime}: {sorted(p.name for p in runtime.iterdir())}"
-    assert handoff.stat().st_mode & 0o777 == 0o600, oct(handoff.stat().st_mode)
-    data = json.loads(handoff.read_text())
-    assert set(data) == {"v", "endpoint", "pid", "procStart"}, data
-    assert data["v"] == 1 and data["pid"] == pid, data
-    assert pathlib.Path(data["endpoint"]).is_socket(), data
-    assert data["procStart"].isdigit(), data
-    print("endpoint.json published:", data, flush=True)
+    names = sorted(p.name for p in runtime.iterdir()) if runtime.is_dir() else []
+    assert not handoff.exists(), f"Koda still publishes the retired handoff {handoff}: {names}"
+    print("endpoint.json not published (the engine owns agent-notice endpoints):", names, flush=True)
 
 
-healthy = launch("runtime-present", endpoint_published)
-assert "endpoint handoff not published" not in healthy, "the handoff must be published on macOS"
+healthy = launch("runtime-present", endpoint_not_published)
+assert "endpoint handoff" not in healthy, "the retired handoff publication is gone from the binary"
 assert "koda-daemon: running (pid " in healthy, "daemon never became ready"
 assert "KODA_DESKTOP_SOCKET=" in healthy, "notice transport never started"
 assert "no_daemon" not in healthy and "transport unavailable" not in healthy

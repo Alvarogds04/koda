@@ -14,12 +14,12 @@
 //! script.
 
 /// AC-08/K-C (S2, S6): the switch for the OLD engine path of agent requests — the QP/1 question lane
-/// inside the receiver plus the `<runtime>/endpoint.json` handoff that installed hooks and producers
-/// read. The human decided (21 Nov) that this path is DISABLED, not deleted: nothing is removed and
-/// nothing is uninstalled, so setting this to exactly `1` restores every part of it.
+/// inside the receiver. The human decided (21 Nov) that this path is DISABLED, not deleted: nothing is
+/// removed and nothing is uninstalled, so setting this to exactly `1` restores every part of it.
 ///
-/// It lives at the crate root because both halves are target-specific (`handoff` is the Unix socket
-/// handoff on Unix and an inert stub elsewhere) and one switch must decide them the same way.
+/// K3-09 M6b-1: the `<runtime>/endpoint.json` handoff this switch also gated is GONE — Koda publishes no
+/// agent-notice endpoint any more (the engine is the only publisher). The question lane stays behind this
+/// switch until M7 removes it, so the switch keeps its name, its exact-`1` rule and this crate-root home.
 pub const LEGACY_AGENT_REQUESTS_ENV: &str = "KODA_LEGACY_AGENT_REQUESTS";
 
 /// The switch as a pure function of one value: unit-testable without touching the process environment.
@@ -32,13 +32,6 @@ pub fn legacy_agent_requests_switch(value: Option<&str>) -> bool {
 /// through jesscore, and the old path is disabled (not deleted) behind this one reversible switch.
 pub fn legacy_agent_requests_enabled() -> bool {
     legacy_agent_requests_switch(std::env::var(LEGACY_AGENT_REQUESTS_ENV).ok().as_deref())
-}
-
-/// AC-08/K-C: publish `<runtime>/endpoint.json` only while the legacy path is on. With it off, an
-/// installed hook or producer must find no endpoint at all, so it keeps its own terminal prompt
-/// instead of connecting to a receiver that no longer answers questions.
-pub fn should_publish_handoff(legacy_agent_requests: bool) -> bool {
-    legacy_agent_requests
 }
 
 /// AC-08/K-F (S2, S6; human decision, 22 Nov, carried from jesscore): the switch for the OLD Pi extension install — the
@@ -119,12 +112,6 @@ pub mod fakemodel;
 pub mod flow;
 pub mod dictation_cmd;
 pub mod geometry;
-// HU-068: macOS publishes the same Unix-socket handoff as Linux (it has a receiver since M-T1); only Windows has none.
-#[cfg(unix)]
-pub mod handoff;
-#[cfg(not(unix))]
-#[path = "handoff_unavailable.rs"]
-pub mod handoff;
 pub mod hotkey;
 pub mod http;
 pub mod identity;

@@ -1,7 +1,8 @@
 //! K3-09 M5e — the engine's NON-blocking agent notices (`notice` / `notice_cleared`, AC-07d) in the island.
 //!
 //! Koda reads them over the connection it ALREADY has to the engine (the island chat connection, `agentconn::ChatConn`),
-//! never over a new socket and never from the legacy `endpoint.json`/QP-1 handoff, which keeps working exactly as it did.
+//! never over a new socket and never from the legacy QP-1 handoff — which no longer exists since K3-09 M6b-1 (Koda
+//! publishes no `<runtime>/endpoint.json` any more; the engine is the only publisher of agent-notice endpoints).
 //!
 //! The contract is Abito-core's (`engine/docs/PROTOCOL.md`, «Agent notices», AC-07d) and this module is only the CLIENT
 //! half of it:
@@ -399,7 +400,8 @@ pub fn fold(store: &mut EngineNotices, event: Event<'_>, now: u64) -> bool {
 /// The island's ONE notice list (`desktop::Snapshot.notices`): the legacy lane's rows EXACTLY as they are — its own
 /// order, its own dedupe, its own expiry — and then the engine's own notices, oldest first.
 ///
-/// The two lanes coexist on purpose (this unit never removes the `endpoint.json`/QP-1 lane) and they share NO id space:
+/// The two lanes coexist on purpose (the QP/1 question lane stays behind `KODA_LEGACY_AGENT_REQUESTS=1` until M7;
+/// the `<runtime>/endpoint.json` that announced it is gone since M6b-1) and they share NO id space:
 /// the engine derives its `id` from project + session + producer id, the legacy lane carries the producer's own, so the
 /// island cannot recognise «the same event» across them. What it does here is what M5e did: never let the engine's rows
 /// disturb a single legacy row.
