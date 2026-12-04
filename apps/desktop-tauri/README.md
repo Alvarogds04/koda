@@ -2439,10 +2439,11 @@ to reach the engine stays the existing «sin motor» path, unchanged.
 **Hooks preview fold (M6b-2b(i)).** The preview rows of the FIVE `hooks_*` clients (`gemini-cli`, `amp`, `cursor`,
 `copilot-cli`, `opencode`) also carry `summary`, `plan_hash`, `reviewable` and `trust_review`: the plan the human is
 about to approve, because the Settings click must send back the very hash they saw, and a plan hash is not a secret. A
-row whose mechanism is not `harness` also carries the engine's `diff`, as bounded plain lines (≤40 lines of ≤400 chars,
-no control characters) so it can be reviewed; a `harness` row never carries one. The plan goes through the same
-sanitiser as the agents rows and `plan_changed`, so a hash that is not 64 lowercase hex or a summary that is not one
-plain bounded line leaves the row byte-identical to before (no hash, no summary, no button). Every other row
+row whose plan passed that validation — and only then, and never a `harness` one — also carries the engine's `diff`, as
+bounded plain lines (≤40 lines of ≤400 chars, no control characters, empty lines allowed) that may name the hook file,
+so the change can be reviewed. The plan goes through the same sanitiser as the agents rows and `plan_changed`, so a hash
+that is not 64 lowercase hex or a summary that is not one plain bounded line leaves the row byte-identical to before
+(no hash, no summary, no diff, no button). Every other row
 (`claude-code`, `codex`, `statusline`, unknown ids) is unchanged and the engine's unknown fields are still dropped.
 
 **Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.

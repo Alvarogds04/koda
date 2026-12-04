@@ -1216,12 +1216,12 @@ fn hook_plan_view(row: &Value) -> Value {
 }
 
 /// K3-09 M6b-2b(i): the engine's `diff` for a hook client, accepted ONLY as bounded plain lines (at most 40 lines of
-/// at most 400 characters, no control characters). A diff that does not fit is not forwarded at all: a half file would
-/// be a lie, so it is dropped rather than trimmed.
+/// at most 400 characters, no control characters; an EMPTY line is a valid line, a real hook-file change has them).
+/// A diff that does not fit is not forwarded at all: a half file would be a lie, so it is dropped rather than trimmed.
 fn hook_diff_view(row: &Value) -> Value {
     let Some(lines) = row.get("diff").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= 40) else { return Value::Null };
     lines.iter()
-        .map(|l| l.as_str().filter(|s| !s.is_empty() && s.chars().count() <= 400 && !has_control(s)).map(Value::from))
+        .map(|l| l.as_str().filter(|s| s.chars().count() <= 400 && !has_control(s)).map(Value::from))
         .collect::<Option<Vec<Value>>>()
         .map(Value::Array)
         .unwrap_or(Value::Null)
@@ -1550,12 +1550,12 @@ impl ClientState {
                 // #436 T6.5: the read-only hooks preview, folded like the sessions arm: rows are
                 // rebuilt field by field, a present cell off its closed vocabulary drops the ROW
                 // (never sanitized into a lie), the first entry wins per id and the 8-row cap is
-                // the client's too. What never reaches the page: the daemon's name, paths, and every
-                // engine field this arm does not name. K3-09 M6b-2b(i): the five `HOOK_ACTION_IDS` rows
-                // DO carry `summary`, `plan_hash`, `reviewable`, `trust_review` and — only for a row whose
-                // mechanism is not `harness` — the engine's bounded `diff`, because the Settings click must
-                // send the very hash the human saw and a plan hash is not a secret; every other row keeps the
-                // exact field set it had.
+                // the client's too. What never reaches the page: the daemon's name, a client's own path field,
+                // and every engine field this arm does not name. K3-09 M6b-2b(i): the five `HOOK_ACTION_IDS` rows
+                // DO carry `summary`, `plan_hash`, `reviewable` and `trust_review`, plus — only WITH that valid plan
+                // and never for a `harness` row — the engine's bounded plain-text `diff`, whose lines are forwarded
+                // VERBATIM and may therefore name the hook file: the click must send the very hash the human saw and
+                // a plan hash is not a secret. Every other row keeps the exact field set it had.
                 // K3-09 M6b-2a: the same frame may carry the engine's verdict on our ONE ask. It folds into its
                 // own closed view: a known client, `install` or `remove`, a boolean verdict and a code from the
                 // closed set (anything else reads as `failed`). Nothing token-like or path-like is echoed, and a
@@ -1611,10 +1611,11 @@ impl ClientState {
                             row["plan_hash"] = plan["plan_hash"].clone();
                             row["reviewable"] = plan["reviewable"].clone();
                             row["trust_review"] = plan["trust_review"].clone();
+                            // and the engine's diff travels only with that plan, and never for a harness client (it
+                            // owns its own hook surface): a row without a plan keeps the baseline shape.
+                            let diff = if mechanism == "harness" { Value::Null } else { hook_diff_view(c) };
+                            if !diff.is_null() { row["diff"] = diff; }
                         }
-                        // a harness client owns its own hook surface and sends no diff; never forward one for it.
-                        let diff = if mechanism == "harness" { Value::Null } else { hook_diff_view(c) };
-                        if !diff.is_null() { row["diff"] = diff; }
                     }
                     out.push(row);
                 }

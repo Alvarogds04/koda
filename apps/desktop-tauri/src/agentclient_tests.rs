@@ -521,9 +521,9 @@ fn a_plan_off_the_closed_shape_never_becomes_the_hash_a_click_would_send() {
     for hash in [json!(&HASH[..63]), json!(format!("{HASH}0")), json!(HASH.to_uppercase()), json!("z".repeat(64)), json!(7), json!(null)] {
         let mut st = ClientState::connected();
         st.apply(&json!({"type":"hooks","clients":[{"id":"opencode","mechanism":"artifact","state":"not_connected",
-            "summary":HOOK_SUMMARY,"plan_hash":hash}]})).unwrap();
+            "summary":HOOK_SUMMARY,"plan_hash":hash,"diff":["+ a hook line"]}]})).unwrap();
         assert_eq!(serde_json::to_value(&st).unwrap()["hooks"][0], hook_row("opencode", "not_connected", "artifact", false),
-            "{hash} must not become a button hash");
+            "{hash} must not become a button hash, and its diff travels only with a plan that passed");
     }
     // A summary that is not one plain bounded line is dropped by the SAME rule the agents rows apply: the hooks row
     // and the agents row of the same frame agree that no hash without a summary reaches the page.
@@ -533,7 +533,7 @@ fn a_plan_off_the_closed_shape_never_becomes_the_hash_a_click_would_send() {
         st.apply(&json!({"type":"agents","agents":[{"id":"opencode","state":"not_connected","detail":null,
             "summary":summary,"plan_hash":HASH}]})).unwrap();
         st.apply(&json!({"type":"hooks","clients":[{"id":"opencode","mechanism":"artifact","state":"not_connected",
-            "summary":summary,"plan_hash":HASH}]})).unwrap();
+            "summary":summary,"plan_hash":HASH,"diff":["+ a hook line"]}]})).unwrap();
         let v = serde_json::to_value(&st).unwrap();
         assert_eq!(v["agents"][0]["summary"], json!(null), "the agents row drops it: {summary}");
         assert_eq!(v["agents"][0]["plan_hash"], json!(null), "and leaves no hash either: {summary}");
@@ -545,8 +545,14 @@ fn a_plan_off_the_closed_shape_never_becomes_the_hash_a_click_would_send() {
     st.apply(&json!({"type":"hooks","clients":[{"id":"amp","mechanism":"artifact","state":"not_connected",
         "summary":edge,"plan_hash":HASH}]})).unwrap();
     assert_eq!(serde_json::to_value(&st).unwrap()["hooks"][0]["summary"], edge);
+    // A realistic hook-file diff has BLANK lines: an empty line is a valid bounded plain line and travels verbatim.
+    let mut st = ClientState::connected();
+    st.apply(&json!({"type":"hooks","clients":[{"id":"amp","mechanism":"artifact","state":"not_connected",
+        "summary":HOOK_SUMMARY,"plan_hash":HASH,"diff":["", "+ line 1", "", "   }", ""]}]})).unwrap();
+    let v = serde_json::to_value(&st).unwrap();
+    assert_eq!(v["hooks"][0]["diff"], json!(["", "+ line 1", "", "   }", ""]), "empty lines are lines: the diff travels verbatim and bounded");
     // a diff that is not bounded plain lines is not forwarded at all, never trimmed into a half file.
-    for diff in [json!([]), json!("one string"), json!(["ok", 7]), json!(["bad\u{7}"])] {
+    for diff in [json!([]), json!("one string"), json!(["ok", 7]), json!(["bad\u{7}"]), json!(["+ ok", "a".repeat(401)])] {
         let mut st = ClientState::connected();
         st.apply(&json!({"type":"hooks","clients":[{"id":"amp","mechanism":"artifact","state":"not_connected",
             "summary":HOOK_SUMMARY,"plan_hash":HASH,"diff":diff}]})).unwrap();
