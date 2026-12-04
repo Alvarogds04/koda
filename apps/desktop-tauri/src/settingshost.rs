@@ -37,10 +37,6 @@ static TELEGRAM_LOGIN: LoginGuard = LoginGuard::new();
 /// every login that follows (and keep suppressing the session hand-off after a `telegram_unavailable`).
 static TELEGRAM_ERROR_SEEN: Mutex<Option<(String, u64)>> = Mutex::new(None);
 
-/// K3-09 M6b-2a: the `hooks_install` asks THIS host sent and the verdict counter already retired for
-/// ([`hooks_cleanup::Pending`]): the ask has to be on record or the verdict is somebody else's broadcast.
-static HOOKS_RETIRE: Mutex<koda_island::hooks_cleanup::Pending> = Mutex::new(koda_island::hooks_cleanup::Pending::new());
-
 /// K2-13 F3: what this host knows about the ONE `telegram_session` reply of the current connection. The sink used to throw
 /// `accept_session`'s answer away while the page claimed «la sesión quedó en el llavero» on any `connected`; the page now
 /// gets this verdict as a boolean.
@@ -799,9 +795,6 @@ pub(crate) fn agent_conn(handle: &AppHandle) -> AgentConn {
     // N2: a new connection's `last_error` starts over at `{code: null, n: 0}`: the (code, n) the previous connection ended on
     // is not this one's first error, even when both are the same code with the same counter.
     reset_seen(&mut TELEGRAM_ERROR_SEEN.lock().expect("telegram error lock"));
-    // K3-09 M6b-2a (R1-003): the same for the hook asks. A new connection answers nothing the previous one was asked:
-    // its markers and its verdict counter start over, or an old `ok:true` would retire on the wrong connection's behalf.
-    *HOOKS_RETIRE.lock().unwrap_or_else(|p| p.into_inner()) = koda_island::hooks_cleanup::Pending::new();
     // K2-13 T6b-3 (S20): the ONE `telegram_session` reply of this connection goes straight into the OS keychain, from the
     // reader thread and BEFORE the «connected» view is published. It never reaches the WebView, a log line or a frame. F3:
     // what became of it is recorded, so the next view says honestly whether the session really is in the keychain.
@@ -827,19 +820,6 @@ pub(crate) fn agent_conn(handle: &AppHandle) -> AgentConn {
         move |mut view: Value| {
             // F3: the same two booleans the command reply carries, so the page's flags never flip on an event.
             telegram_flags(&mut view);
-            // K3-09 M6b-2a: the ONE place the engine's `hooks_install` verdict reaches the host. Only an `ok:true` that
-            // answers an ask of OURS (never a broadcast another engine client caused) retires the old artifact KODA wrote,
-            // which the engine does not know: at most once per ask, never after a failure or a `plan_changed`, and the
-            // outcome is a code that changes nothing in the view the page receives.
-            let mut guard = HOOKS_RETIRE.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(client) = koda_island::hooks_cleanup::claim(&view, &mut guard) {
-                drop(guard);
-                match koda_island::hooks_cleanup::retire_now(client) {
-                    Some(koda_island::hooks_cleanup::Outcome::Removed) => eprintln!("hooks: the old Koda artifact for {client} was retired after the engine installed its own"),
-                    Some(outcome) => eprintln!("hooks: the old Koda artifact for {client} was left alone ({})", outcome.code()),
-                    None => eprintln!("hooks: no home to look in, the old Koda artifact for {client} was not checked"),
-                }
-            }
             koda_island::agentkeeper::decorate(&mut view, retry_in());
             #[cfg(target_os = "linux")]
             crate::phonehost::publish_sessions(&phone, &view);
@@ -995,18 +975,9 @@ pub async fn agent_action(
             // was told — see N4 below.
             TELEGRAM_LOGIN.cancel();
         }
-        // K3-09 M6b-2a (R1-003/R3-001): a `hooks_install` is recorded as OUR ask BEFORE it leaves, so its verdict can be
-        // told apart from the `hooks` broadcast the engine sends when ANOTHER client installs something. Only a client of
-        // the closed five can be recorded, and a send that never left takes its marker back.
-        let asked = payload.get("action").and_then(Value::as_str).filter(|a| *a == "hooks_install")
-            .and_then(|_| payload.get("clientId").and_then(Value::as_str)).filter(|c| HOOKS_RETIRE.lock().unwrap_or_else(|p| p.into_inner()).begin(c))
-            .map(str::to_owned);
         let mut view = match conn.command(&payload) {
             Ok(view) => view,
             Err(_) => {
-                if let Some(client) = asked.as_deref() {
-                    HOOKS_RETIRE.lock().unwrap_or_else(|p| p.into_inner()).cancel(client);
-                }
                 if telegram_action == Some("telegram_login_start") {
                     TELEGRAM_LOGIN.cancel();
                 }

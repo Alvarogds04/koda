@@ -597,6 +597,50 @@ fn a_hooks_result_off_the_closed_vocabulary_changes_nothing_and_an_error_frame_k
     assert_eq!(serde_json::to_value(ClientState::disconnected(Reason::Lost)).unwrap()["hooks_action"], json!(null));
 }
 
+/// The CODE of a source file, without its comment lines. The pin below judges what the host DOES: the two files
+/// Koda used to write are named in the README and in `//`/`//!`/`///` prose that legitimately mentions them, so
+/// only real statements count. A trailing comment after code is kept, which can only make the pin stricter.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !(trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// K3-09 M6b-2a (reduced): the host NEVER touches the disk for the old hook files. Installing and removing
+/// agent-notice hooks is the engine's work, and the old-artifact retirement this unit once carried was removed:
+/// no production source may name the two files Koda 0.2 wrote, nor a private tombstone name to take one, and no
+/// retirement module may be declared. Nothing else in the crate deletes a hook file, so this is the whole pin.
+#[test]
+fn the_host_never_deletes_a_hook_file() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert!(!dir.join("hooks_cleanup.rs").exists(), "the old-artifact retirement module is gone for good");
+    let lib = without_comments(include_str!("lib.rs"));
+    assert!(!lib.contains("hooks_cleanup"), "and nothing declares it any more");
+    let mut offenders: Vec<String> = Vec::new();
+    let mut scanned = 0usize;
+    for entry in std::fs::read_dir(&dir).expect("src dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        // `_tests.rs` files are not linked into the app and their fixtures legitimately show an engine diff.
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        scanned += 1;
+        let text = without_comments(&std::fs::read_to_string(&path).expect("read"));
+        for needle in ["koda-island.json", "koda-island.js", ".koda-retire"] {
+            if text.contains(needle) {
+                offenders.push(format!("{name}: {needle}"));
+            }
+        }
+    }
+    assert!(scanned > 20, "the scan really walks the crate's sources: {scanned}");
+    assert!(offenders.is_empty(), "production code still reaches a hook file Koda would have to delete: {offenders:?}");
+}
+
 // ---- #310 final contract (H2b): the plan the human sees travels back with the click ---------------------------
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

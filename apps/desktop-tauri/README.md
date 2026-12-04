@@ -2423,9 +2423,10 @@ and `cursor` are reachable ONLY through `hooks_*`. **`pi` is not in `hooks_insta
 respected rather than worked around: `copilot-cli`, `opencode` and `pi` must NOT go through `agent_connect`
 (`install_failed` until Jesscore fixes it), which is why they are on the `hooks_*` lane.
 
-**Never automatic.** Nothing in Koda sends `hooks_install` on its own: the frame can only exist because a human clicked a
-preview, and the click carries the `plan_hash` of the plan that human saw (the engine recomputes the plan and refuses a
-different one). No startup, no scan, no reconnect and no retry sends it.
+**Never automatic.** Nothing in Koda sends `hooks_install` on its own: no startup, no scan, no reconnect and no retry
+sends it, and no code path here would. The frame is meant to exist only because a human clicked a preview, and it carries
+the `plan_hash` of the plan that human saw (the engine recomputes the plan and refuses a different one) — see the
+documented limit below for what that hash does and does not prove.
 
 **The folded outcome.** `ClientState::hooks_action` is the verdict of the ONE ask, rebuilt field by field:
 `{clientId, action, ok, code, n, plan}` — `null` until the engine answers, `code` `null` when `ok` is true, and `n` a
@@ -2435,50 +2436,33 @@ counter that increments with every verdict so the host acts on each one exactly 
 The engine's `diff` is never forwarded (harness clients carry none). Failure to reach the engine stays the existing
 «sin motor» path, unchanged.
 
-**Retiring Koda's own old artifacts (`hooks_cleanup`).** The engine does not know the two files Koda 0.2 wrote itself, so
-after a successful `hooks_install` (`ok:true`) for `copilot-cli` (resp. `opencode`), Koda deletes
-`~/.copilot/hooks/koda-island.json` (resp. `~/.config/opencode/plugins/koda-island.js`) — and only if the file really is
-ours:
+**Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.
+Retiring a file is nobody's job here: there is no helper, no module and no code path in the host that opens, renames or
+unlinks a hook artifact, and a source pin fails the moment one comes back.
 
-- the path is walked ONE component at a time from the home with `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, every
-  directory checked with `fstat` to be ours: a symlinked parent (or grandparent) below the home is never followed, and
-  only the home itself may be a symlink (exactly ONE `canonicalize`, for the top directory);
-- a REGULAR file, opened `O_RDONLY|O_NOFOLLOW` and verified on THAT handle (dev+inode, our uid, at most 64 KiB): never a
-  symlink, never a directory;
-- its content carries Koda's marker `koda-island-hooks/1` or the 0.1 `abito-island-hooks/1`, decided exactly as
-  `agent-hooks.cjs` decides it: anywhere in a `.json`, in the first two lines of a script.
+**The two old files the engine does not recognise.** For `copilot-cli` and `opencode` the engine installs its own
+`abito-island*` files, and it neither removes nor adopts the two files Koda 0.2 wrote itself:
+`~/.copilot/hooks/koda-island.json` and `~/.config/opencode/plugins/koda-island.js`. Until Jesscore's installer retires
+them on the engine's side (requested, not in this unit), each of those files keeps producing its own notices, so the
+human sees duplicates next to the engine's. The Settings screen (**M6b-2b**, NOT this unit) will tell the human exactly
+that, with both paths, and ask them to remove those two files by hand: the removal is the human's, outside the app, and
+Koda touches nothing.
 
-The delete never works on a shared name. The entry is TAKEN by an atomic no-replace rename (`renameat2` with
-`RENAME_NOREPLACE` on Linux, `renamex_np`/`renameatx_np` with `RENAME_EXCL` on macOS) to a private
-`.koda-retire-<pid>-<nanos>-<counter>` name in the SAME directory; the tombstone's own handle is then checked to be the
-very dev+inode verified a moment before, with the marker re-read on it, and `unlinkat` runs ONLY on that private name. If
-the entry was swapped in between, what we grabbed is somebody else's file: it is put back with the same no-replace rename
-and NOTHING is deleted. A put-back that cannot happen (the name exists again) is `failed` with the tombstone left in
-place, and a platform with no no-replace rename is `failed` and deletes nothing (Windows has no dir-fd walk at all and
-answers `unsupported`). Honest residual: for the microseconds between the take and the put-back a foreign file may sit
-under the private name, and a crash there leaves a harmless `.koda-retire-*` behind — which is never deleted, and which
-can never be a file that was not verified.
-
-Anything else is left byte-for-byte alone and reported as a closed `kept_foreign`; a missing file is `absent`, not an
-error; a read or delete that fails is `failed` and touches nothing. The engine's own new `abito-island*` files are never
-looked at. It runs from the one host callback that sees the folded verdict, and only for a verdict that answers an ask
-of THIS host's connection: `Pending` holds one slot per client of the closed five, set when the ask leaves and spent when
-its verdict arrives, so a `hooks` broadcast caused by ANOTHER engine client retires nothing whatever it says, one click
-retires at most once, and a lost or replaced connection drops every slot. A failure code, `plan_changed`, a removal or a
-plain preview never retires anything.
+**Documented limit: the `plan_hash` proves the plan is current, not that a human consented.** The UI command bridge
+accepts a `hooks_install` / `hooks_remove` carrying a supported client and a 64-hex `plan_hash` from ANY caller of the
+bridge in the same process and uid. The closed grammar and the hash are enforced there; the click is not. The engine
+recomputes the plan and refuses a different `plan_hash`, so an accepted ask always acts on the plan that hash names — but
+nothing at this layer can tell a click from anything else able to reach the bridge. The click is enforced only by the
+Settings UI that sends it (**M6b-2b**). This is an accepted limit (R1-002), not a pending fix in this unit.
 
 **Tests.** `agentclient_tests` pins the grammar (every accepted client and action, the whole reject table), the exact
 three-field frame, the fold of `ok`, of EVERY closed code, of an unknown code and of an `error` frame, the `plan_changed`
-plan, and a no-token/no-path canary. `hooks_cleanup::tests` pins ours ⇒ removed, foreign ⇒ kept, symlink ⇒ untouched with
-its target untouched, a directory ⇒ untouched, oversized ⇒ untouched, absent ⇒ `absent`, the engine's file never a
-target, claim-once-per-verdict / never-after-a-failure / never-on-a-broadcast, and — through a `#[cfg(test)]` seam at the
-verify→take and take→verify windows — a symlinked parent/grandparent never followed, a foreign file swapped in mid-verify
-put back with its bytes intact, a marked copy kept for being another inode, a swapped-in symlink put back with its target
-untouched, and a grab that cannot be given back kept under its private name. Every fixture is a private 0700 directory removed by its own
-`Drop`, and no test touches a real `~/.copilot`, `~/.config`, home or engine.
+plan, and a no-token/no-path canary. One source pin (`the_host_never_deletes_a_hook_file`) walks the top-level sources
+of `apps/desktop-tauri/src` (never the `*_tests.rs` modules) with their comments stripped and fails if one names
+`koda-island.json`, `koda-island.js` or a `.koda-retire*` name, or if a retirement module is declared again: the host
+cannot start deleting hook files without failing that pin.
 
 **Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
-answered these asks in this unit. The cleanup runs on the process's `HOME` (`USERPROFILE` on Windows): on Windows and
-macOS the paths are the same relative shape but that runtime behaviour is `cargo check` only, and only Unix has the uid
-and inode checks (the home is already the user's elsewhere). The Settings button that would let a human click install or
-remove is **M6b-2b, NOT this unit**: until it lands, nothing in the UI sends these asks.
+answered these asks in this unit, and no real engine was run at all. Windows and macOS are `cargo check` only. The
+Settings button that would let a human click install or remove is **M6b-2b, NOT this unit**: until it lands, nothing in
+the UI sends these asks.
