@@ -98,22 +98,8 @@ function stage() {
   fs.writeFileSync(path.join(dir, 'koda-launcher'), L.launcherText(), { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'koda.png'), 'png-bytes', { mode: 0o644 });
   fs.writeFileSync(path.join(dir, `${L.IDENTIFIER}.desktop`), L.desktopText(), { mode: 0o644 });
-  for (const n of L.DAEMON_FILES) {
-    const file = path.join(dir, 'desktop-daemon', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-daemon', n), file);
-    fs.chmodSync(file, 0o644);
-  }
-  for (const n of L.HARNESS_FILES) {
-    const file = path.join(dir, 'desktop-harness', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-harness', n), file);
-    fs.chmodSync(file, 0o644);
-  }
-  for (const name of L.PI_FILES) {
-    const file = path.join(dir, 'desktop-pi', name); fs.mkdirSync(path.dirname(file), {recursive:true,mode:0o755});
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-pi', name), file); fs.chmodSync(file, 0o644);
-  }
+  // K3-09 M6c-1: the daemon, harness and Pi trees no longer ship: the stage is six flat files plus the runtime archive
+  // (stage() of a 0.2.x build staged 92 more, now RETIRED_LEGACY_FILES).
   runtimeArchive(dir); // the bundled runtime archive is a staged file like any other (K2-02 T2)
   const files = {};
   for (const n of new Set([...L.STAGED, ARCHIVE])) files[n] = sha(fs.readFileSync(path.join(dir, n)));
@@ -380,12 +366,12 @@ test('the generated .desktop is valid for desktop-file-validate (when available)
 
 test('VERIFY FIRST: any mismatch / missing / extra / bad receipt aborts and touches NOTHING', () => {
   const mutations = {
-    'tampered daemon': st => fs.appendFileSync(path.join(st, 'desktop-daemon/src/cli.cjs'), '\n// tamper'),
-    'extra daemon file': st => fs.writeFileSync(path.join(st, 'desktop-daemon/src/extra.cjs'), 'x'),
-    'missing daemon file': st => fs.rmSync(path.join(st, 'desktop-daemon/src/cli.cjs')),
-    'symlink daemon file': st => { fs.rmSync(path.join(st, 'desktop-daemon/src/cli.cjs')); fs.symlinkSync('/bin/true', path.join(st, 'desktop-daemon/src/cli.cjs')); },
-    'symlink daemon directory': st => { fs.renameSync(path.join(st, 'desktop-daemon/src'), path.join(st, 'moved')); fs.symlinkSync('../moved', path.join(st, 'desktop-daemon/src')); },
-    'extra empty directory': st => fs.mkdirSync(path.join(st, 'desktop-daemon/extra')),
+    'tampered file': st => fs.appendFileSync(path.join(st, L.TRANSCRIBE_BIN), '\n// tamper'),
+    'extra nested file': st => { fs.mkdirSync(path.join(st, 'unexpected')); fs.writeFileSync(path.join(st, 'unexpected', 'x'), 'x'); },
+    'missing transcriber': st => fs.rmSync(path.join(st, L.TRANSCRIBE_BIN)),
+    'symlink file': st => { fs.rmSync(path.join(st, L.TRANSCRIBE_BIN)); fs.symlinkSync('/bin/true', path.join(st, L.TRANSCRIBE_BIN)); },
+    'symlink inside an unexpected directory': st => { fs.mkdirSync(path.join(st, 'unexpected')); fs.symlinkSync('/bin/true', path.join(st, 'unexpected', 'link')); },
+    'extra empty directory': st => fs.mkdirSync(path.join(st, 'unexpected')),
     'extra receipt key': st => { const r = receipt(st); r.files['desktop-daemon/extra'] = 'a'.repeat(64); fs.writeFileSync(path.join(st, 'receipt.json'), JSON.stringify(r, null, 2)); },
     'tampered binary': st => fs.appendFileSync(path.join(st, 'koda'), 'x'),
     'tampered launcher': st => fs.writeFileSync(path.join(st, 'koda-launcher'), '#!/bin/sh\nexec "$@"\n'),
@@ -415,15 +401,16 @@ test('installed directory symlink and extra files are refused without writing th
   const st = stage(), e = env();
   assert.equal(install(st, e).status, 0);
   const external = tmp();
-  fs.rmSync(path.join(e.prefix, 'desktop-daemon/src'), { recursive: true });
-  fs.symlinkSync(external, path.join(e.prefix, 'desktop-daemon/src'));
+  // M6c-1: desktop-daemon/ is a RETIRED directory now, tolerated only as a real directory (a real 0.2.x install has it).
+  // A symlink sitting at that path is still refused, and nothing is written through it.
+  fs.symlinkSync(external, path.join(e.prefix, 'desktop-daemon'));
   const r = install(st, e);
   assert.equal(r.status, 1, r.stderr);
   assert.deepEqual(fs.readdirSync(external), []);
   assert.equal(r.stdout, 'Stage verified against receipt.json (' + st + ').\n');
   assert.match(r.stderr, /symlink/);
   const other = env(); assert.equal(install(st, other).status, 0);
-  fs.writeFileSync(path.join(other.prefix, 'desktop-daemon/extra'), 'keep');
+  fs.writeFileSync(path.join(other.prefix, 'desktop-daemon-notes.txt'), 'keep');
   const before = fs.readFileSync(path.join(other.prefix, 'receipt.json'));
   const extra = install(st, other);
   assert.equal(extra.status, 1); assert.match(extra.stderr, /unexpected/);
@@ -523,10 +510,14 @@ test('an audit/ that is not a plain private folder of regular files is still ref
 
 // K3-09 M-INST: an install laid down by Koda 0.2.0-0.2.2 still holds files that later releases retired
 // (`desktop-daemon/src/agents-direct.cjs`, `desktop-pi/ask-tool.cjs`). Updating over it used to abort with
-// «unsafe installed layout: nothing was installed». The installer now removes exactly the closed list `L.RETIRED_FILES`.
+// «unsafe installed layout: nothing was installed». The installer now removes exactly the closed list `L.RETIRED_ALL_FILES`
+// (M6c-1 added the 0.2.x package trees to it; the 86 files and their directories are what upgrade-check.cjs covers).
 const planted = (e, rel, body = '// retired by an earlier release\n') => {
   const file = path.join(e.prefix, ...rel.split('/'));
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+  // The package directories of a real 0.2.x install are 0755 (install.sh runs with umask 022); this test process may run
+  // with another umask, and a 0775 directory is (rightly) refused by the layout check.
+  for (let d = path.dirname(file); d.startsWith(`${e.prefix}/`); d = path.dirname(d)) fs.chmodSync(d, 0o755);
   fs.writeFileSync(file, body, { mode: 0o644 });
   return file;
 };
@@ -538,7 +529,7 @@ test('M-INST: updating over a real 0.2.x install (retired files present) succeed
   const st = stage(), e = env();
   assert.equal(install(st, e).status, 0);
   const files = L.RETIRED_FILES.map(rel => planted(e, rel));
-  const keep = path.join(e.prefix, 'desktop-daemon', 'src', 'cli.cjs');
+  const keep = path.join(e.prefix, 'koda');
   const keepBytes = fs.readFileSync(keep);
   for (const f of files) assert.ok(fs.statSync(f).isFile(), 'precondition: the retired file is on disk before the update');
   const r = install(st, e);
@@ -614,10 +605,10 @@ test('M-INST2: --uninstall refuses a symlinked directory inside the prefix: the 
 test('M-INST2: an unreadable retired list refuses the update and leaves prefix and applications byte-identical', () => {
   const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
   planted(e, L.RETIRED_FILES[0]);
-  // a copy of the installer whose lib.cjs does not export RETIRED_FILES (the list «cannot be read»)
+  // a copy of the installer whose lib.cjs does not export RETIRED_ALL_FILES (the list «cannot be read»)
   const pk = tmp();
   fs.copyFileSync(SCRIPT, path.join(pk, 'install.sh'));
-  fs.writeFileSync(path.join(pk, 'lib.cjs'), fs.readFileSync(path.join(path.dirname(SCRIPT), 'lib.cjs'), 'utf8').replace('checkInstalledLayout, RETIRED_FILES,', 'checkInstalledLayout,'));
+  fs.writeFileSync(path.join(pk, 'lib.cjs'), fs.readFileSync(path.join(path.dirname(SCRIPT), 'lib.cjs'), 'utf8').replace('RETIRED_ALL_FILES, sha256', 'sha256'));
   const before = [treeBytes(e.prefix), treeBytes(e.apps)];
   const r = cp.spawnSync('sh', [path.join(pk, 'install.sh'), st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: e.home } });
   assert.equal(r.status, 1, r.stderr + r.stdout);
@@ -684,6 +675,7 @@ test('M-INST3: --uninstall leaves a symlink and a non-empty directory sitting at
   const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
   const outside = path.join(tmp(), 'external.txt'); fs.writeFileSync(outside, 'precious');
   const linkAt = path.join(e.prefix, 'desktop-pi', 'ask-tool.cjs');           // a retired path that is a symlink to an external FILE
+  fs.mkdirSync(path.dirname(linkAt), { recursive: true });
   fs.symlinkSync(outside, linkAt);
   const dirAt = path.join(e.prefix, 'desktop-daemon', 'src', 'agents-direct.cjs'); // a retired path that is a directory WITH content
   fs.mkdirSync(dirAt, { recursive: true }); fs.writeFileSync(path.join(dirAt, 'keep.txt'), 'user data');

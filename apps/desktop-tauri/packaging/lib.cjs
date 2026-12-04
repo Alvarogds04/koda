@@ -177,7 +177,7 @@ StartupWMClass=Koda
 }
 
 // ---- receipt verification (no launch) -------------------------------------
-const DAEMON_FILES = ['package.json', 'identity.md', 'THIRD-PARTY-NOTICES.md',
+const DAEMON_FILES = Object.freeze(['package.json', 'identity.md', 'THIRD-PARTY-NOTICES.md',
   'src/agent-hooks.cjs', 'src/agents.cjs', 'src/auth.cjs', 'src/cli.cjs', 'src/config.cjs',
   'src/connectors.cjs', 'src/connector-host.cjs', 'src/connector-host-client.cjs', 'src/conversations.cjs', 'src/custom-provider.cjs', 'src/custom-provider-extension.cjs',
   'src/daemon.cjs', 'src/interrupt.cjs', 'src/isolation.cjs', 'src/mcp-import.cjs', 'src/profiles.cjs',
@@ -187,22 +187,35 @@ const DAEMON_FILES = ['package.json', 'identity.md', 'THIRD-PARTY-NOTICES.md',
   'src/minikodas/credentials.cjs', 'src/minikodas/hoy.cjs', 'src/minikodas/index.cjs', 'src/minikodas/kit-extension.js', 'src/minikodas/model.cjs',
   'src/minikodas/recipe.cjs', 'src/minikodas/runner.cjs', 'src/minikodas/scheduler.cjs', 'src/minikodas/service.cjs',
   'src/minikodas/summary.cjs',
-  // K2-13 T1b (S10/S20): the Telegram session. The library it loads (`@mtcute/node`) does NOT ship from this package: it
-  // rides inside the bundled runtime folder (L41), so this file's parse is reviewed in host-stage-check.
+  // K2-13 T1b (S10/S20): the Telegram session. The library it loads (`@mtcute/node`) rode inside the bundled runtime folder
+  // (L41), never in this package; M6c-1 retires the file with the rest of the daemon tree.
   'src/minikodas/telegram.cjs', 'src/minikodas/telegram-source.cjs',
   // K2-13 T2c-2: video/audio transcription (bundled ffmpeg + koda-transcribe) and its global setting.
   'src/minikodas/transcribe.cjs', 'src/minikodas/transcribe-setting.cjs',
   // K2-13 T2c-8 (S19): YouTube video links, read with the bundled yt-dlp inside the runtime folder.
-  'src/minikodas/youtube.cjs'];
-// L42 F1: the hook installer (apps/desktop-harness) ships NEXT TO the daemon: the daemon derives
-// <package>/desktop-harness/bin/koda-hook.cjs from its own location (src/cli.cjs packagedInstallerBin), so Ajustes can
-// install the Claude/Codex/status-line hooks (and take out the removed Recap's 0.1 hooks, K2-03). Closed under require(): packaging-check pins that.
-const HARNESS_FILES = ['bin/koda-hook.cjs', 'bin/koda-statusline.cjs', 'package.json',
+  'src/minikodas/youtube.cjs']);
+// L42 F1 (retired by K3-09 M6c-1): the hook installer (apps/desktop-harness) used to ship NEXT TO the daemon so Ajustes
+// could install the Claude/Codex/status-line hooks. Neither the daemon nor the harness ships any more; the list stays as
+// frozen data because an update retires exactly those paths.
+const HARNESS_FILES = Object.freeze(['bin/koda-hook.cjs', 'bin/koda-statusline.cjs', 'package.json',
   'src/claude-ask.cjs', 'src/claude-suggestions.cjs', 'src/claude.cjs', 'src/client.cjs', 'src/codex-reviewer.cjs', 'src/codex.cjs', 'src/config.cjs', 'src/copilot.cjs', 'src/deadline.cjs', 'src/file-permission.cjs', 'src/hook-common.cjs', 'src/identity.cjs',
   'src/install-claude.cjs', 'src/install-codex.cjs', 'src/install-copilot.cjs', 'src/install-opencode.cjs', 'src/install-pi.cjs', 'src/install-pi-win.cjs', 'src/win-fs.cjs', 'src/install-recap.cjs', 'src/install-statusline.cjs', 'src/install-ui.cjs', 'src/installer-platform.cjs',
-  'src/opencode.cjs', 'src/projection.cjs', 'src/redact.cjs', 'src/security.cjs', 'src/statusline.cjs', 'src/title-cache.cjs', 'src/windows-transport.cjs'];
-// Host modules come from Pi; no npm payload or dependency installation.
-const PI_FILES = ['pi-extension.ts', 'adapter.cjs', 'config.cjs', 'native-ask.cjs', 'questions.cjs', 'security.cjs', 'windows-transport.cjs'];
+  'src/opencode.cjs', 'src/projection.cjs', 'src/redact.cjs', 'src/security.cjs', 'src/statusline.cjs', 'src/title-cache.cjs', 'src/windows-transport.cjs']);
+// Host modules came from Pi; no npm payload or dependency installation (M6c-1: the payload is retired, see below).
+const PI_FILES = Object.freeze(['pi-extension.ts', 'adapter.cjs', 'config.cjs', 'native-ask.cjs', 'questions.cjs', 'security.cjs', 'windows-transport.cjs']);
+// The three trees above, as the stage-relative paths an installed 0.2.x prefix holds. FROZEN, and derived from the
+// frozen literals — never from STAGED, which no longer contains them: this is the list an update tolerates and retires
+// file by file (regular file at exactly that path only) and the list --uninstall takes away.
+const RETIRED_LEGACY_FILES = Object.freeze([
+  ...DAEMON_FILES.map(f => `desktop-daemon/${f}`),
+  ...HARNESS_FILES.map(f => `desktop-harness/${f}`),
+  ...PI_FILES.map(f => `desktop-pi/${f}`),
+]);
+// The directories the 0.2.x stage created, DEEPEST FIRST. An update only tolerates them (a real directory at exactly
+// that path, never a link); --uninstall rmdir's them in this order, and only when they are real and empty: it never
+// uses rm -r, so a file somebody else put there (or a symlink) keeps the directory and prints a warning.
+const RETIRED_LEGACY_DIRS = Object.freeze(['desktop-daemon/src/minikodas', 'desktop-daemon/src', 'desktop-daemon',
+  'desktop-harness/bin', 'desktop-harness/src', 'desktop-harness', 'desktop-pi']);
 // K2-02 T2 (decision A): the bundled runtime ships as ONE tar.gz, staged and hashed like every
 // other file; the Linux installer verifies its sha256 and its members before extracting it to
 // PREFIX/runtime. Windows stages the same archive; macOS ships the extracted folder instead.
@@ -211,9 +224,10 @@ const RUNTIME_ARCHIVE = 'koda-runtime-linux-x64.tar.gz';
 // transcriptions) ships beside the island binary; the daemon finds it at <prefix>/koda-transcribe, never on PATH. The pinned
 // LGPL ffmpeg travels inside the runtime archive (PREFIX/runtime/ffmpeg).
 const TRANSCRIBE_BIN = 'koda-transcribe';
-const STAGED = ['koda', 'koda-launcher', TRANSCRIBE_BIN, 'koda.png', `${IDENTIFIER}.desktop`, RUNTIME_ARCHIVE,
-  ...DAEMON_FILES.map(f => `desktop-daemon/${f}`), ...HARNESS_FILES.map(f => `desktop-harness/${f}`), ...PI_FILES.map(f => `desktop-pi/${f}`)];
-const STAGED_DIRS = ['desktop-pi', 'desktop-daemon', 'desktop-daemon/src', 'desktop-daemon/src/minikodas', 'desktop-harness', 'desktop-harness/bin', 'desktop-harness/src'];
+// K3-09 M6c-1: the stage is six flat files plus the runtime archive, and creates NO directory: the daemon, harness and
+// Pi trees above no longer ship (M6a/M6b removed every spawn).
+const STAGED = ['koda', 'koda-launcher', TRANSCRIBE_BIN, 'koda.png', `${IDENTIFIER}.desktop`, RUNTIME_ARCHIVE];
+const STAGED_DIRS = Object.freeze([]);
 // Enumerate the complete tree without following links, including empty directories.
 // `prune` names ONE top-level directory whose contents are not enumerated: only PREFIX/runtime
 // uses it (K2-02 T2). Its integrity comes from the hash-verified runtime archive, not from the
@@ -250,6 +264,10 @@ function stageEntries(dir, problems, prefix = '', prune = '') {
 //   desktop-daemon/src/agents-direct.cjs  K3-09 M1  (Ajustes → Agentes runs the engine's agents-direct)
 //   desktop-pi/ask-tool.cjs               AC-08/K-F (Koda stopped shipping the Pi ask tool)
 const RETIRED_FILES = Object.freeze(['desktop-daemon/src/agents-direct.cjs', 'desktop-pi/ask-tool.cjs']);
+// What an update retires per file and --uninstall takes away: the two named retirements plus the 0.2.x package trees
+// (K3-09 M6c-1). One closed list, so install.sh reads it once from the runtime's node (or, for --uninstall, the
+// installed runtime's node) and never carries a copy of its own.
+const RETIRED_ALL_FILES = Object.freeze([...RETIRED_FILES, ...RETIRED_LEGACY_FILES]);
 function checkInstalledLayout(dir) {
   const problems = [];
   // Do not write through a symlink anywhere in the destination's ancestor chain.
@@ -266,9 +284,13 @@ function checkInstalledLayout(dir) {
   let keepAudit = false;
   try { keepAudit = isUserAuditDir(audit); } catch { keepAudit = false; }
   const entries = stageEntries(dir, problems, '', 'runtime'); // PREFIX/runtime is the one unenumerated dir
-  const ours = file => keepAudit && (file === USER_AUDIT_DIR || file.startsWith(USER_AUDIT_DIR + '/'));
-  for (const file of entries.files) if (![...STAGED, 'receipt.json', ...RETIRED_FILES].includes(file) && !ours(file)) problems.push(`unexpected installed file: ${file}`);
-  for (const sub of entries.dirs) if (!STAGED_DIRS.includes(sub) && sub !== 'runtime' && !ours(sub)) problems.push(`unexpected installed directory: ${sub}`);
+  const ours = file => keepAudit && (file === USER_AUDIT_DIR || file.startsWith(`${USER_AUDIT_DIR}/`));
+  // K3-09 M6c-1: an install laid down by 0.2.0-0.2.2 also holds the retired package trees. They are tolerated — the files
+  // only as regular files at those exact paths, the directories only as REAL directories at those exact paths (stageEntries
+  // already refused a symlink or a special file above) — so an update can run and retire them. Anything else under them
+  // is still an unexpected entry and refuses the install.
+  for (const file of entries.files) if (![...STAGED, 'receipt.json', ...RETIRED_ALL_FILES].includes(file) && !ours(file)) problems.push(`unexpected installed file: ${file}`);
+  for (const sub of entries.dirs) if (![...STAGED_DIRS, ...RETIRED_LEGACY_DIRS].includes(sub) && sub !== 'runtime' && !ours(sub)) problems.push(`unexpected installed directory: ${sub}`);
   return problems;
 }
 // Abito 0.1.2 wrote its hook-install audit log into the install prefix (`<prefix>/audit/*.jsonl`). An upgrade keeps those
@@ -396,5 +418,5 @@ function requireClean(crate) {
   return p;
 }
 
-module.exports = { provenance, requireClean, FORBIDDEN_ENV_PATTERN, ALLOWED_ABITO, R6_PREFIX, IDENTIFIER, FRONTEND_FILES, EXPECTED_PERMISSIONS, DAEMON_FILES, HARNESS_FILES, PI_FILES, RUNTIME_ARCHIVE, TRANSCRIBE_BIN, STAGED, STAGED_DIRS, checkInstalledLayout, RETIRED_FILES, sha256, sha256File, verifyTtsFree, ttsSymbolsIn,
+module.exports = { provenance, requireClean, FORBIDDEN_ENV_PATTERN, ALLOWED_ABITO, R6_PREFIX, IDENTIFIER, FRONTEND_FILES, EXPECTED_PERMISSIONS, DAEMON_FILES, HARNESS_FILES, PI_FILES, RUNTIME_ARCHIVE, TRANSCRIBE_BIN, STAGED, STAGED_DIRS, checkInstalledLayout, RETIRED_FILES, RETIRED_LEGACY_FILES, RETIRED_LEGACY_DIRS, RETIRED_ALL_FILES, sha256, sha256File, verifyTtsFree, ttsSymbolsIn,
   checkR6, checkFrontend, checkConfig, launcherText, desktopText, verifyStage };

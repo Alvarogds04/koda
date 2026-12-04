@@ -232,3 +232,17 @@ mod install_script {
         check("test-node/install-check.cjs", "passed");
     }
 }
+
+/// K3-09 M6c-1: upgrading an install laid down by Koda 0.2.2 over the SHRUNK stage (`test-node/upgrade-check.cjs`): the
+/// real `install.sh` over a frozen full 0.2.2 prefix in a temp HOME, the retired package files and their directories.
+///
+/// Unix only, for the same reason as `install_script` above: `install.sh` is the Linux installer.
+#[cfg(unix)]
+mod upgrade_script {
+    use super::check;
+
+    #[test]
+    fn upgrade_checks_pass() {
+        check("test-node/upgrade-check.cjs", "passed");
+    }
+}
