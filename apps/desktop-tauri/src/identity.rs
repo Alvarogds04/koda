@@ -126,3 +126,43 @@ pub fn project_id_of_this_process() -> Option<String> {
     let root = project_root_with_home(dev_manifest_dir(), env_root.as_deref(), home.as_deref())?;
     Some(crate::protocol::project_id(root.to_str()?))
 }
+
+// ---- process start time: the pid as an IDENTITY, not just a number -------------------------------
+//
+// Moved here from the retired `handoff` module (K3-09 M6b-1): Koda no longer publishes
+// `<runtime>/endpoint.json`, but the same value still makes a recorded pid trustworthy in
+// `agentconn` (a stale `session.json`) and in `daemonhost` (a recycled pid is not the owner).
+
+/// Field 22 of `/proc/<pid>/stat` (the process start time in clock ticks since boot) as a decimal string, or
+/// `None` when the process does not exist or `/proc` cannot be read. `comm` may contain spaces and parentheses, so
+/// the fields are parsed after the LAST `)`. Mirrors the engine daemon's `procStartTicks`.
+#[cfg(target_os = "linux")]
+pub fn proc_start(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.get(stat.rfind(')')? + 2..)?;
+    let ticks = rest.split(' ').nth(22 - 3)?;
+    (!ticks.is_empty() && ticks.bytes().all(|b| b.is_ascii_digit())).then(|| ticks.to_string())
+}
+
+/// macOS (HU-068): the process start in whole seconds since the epoch from `proc_pidinfo(PROC_PIDTBSDINFO)`, the
+/// SAME value the engine's darwin reader derives from `ps -o lstart=` (1-second resolution, documented residual
+/// in HU-054). No `/proc`, no shell.
+#[cfg(target_os = "macos")]
+pub fn proc_start(pid: u32) -> Option<String> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return None;
+    }
+    // SAFETY: zeroed POD out-buffer of the exact size the call is told; the return value is checked.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let got = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
+    (got == size && info.pbi_start_tvsec > 0).then(|| info.pbi_start_tvsec.to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn proc_start(_pid: u32) -> Option<String> {
+    None
+}

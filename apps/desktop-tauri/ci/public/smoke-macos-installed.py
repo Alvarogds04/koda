@@ -7,7 +7,7 @@ Usage: python3 ci/public/smoke-macos-installed.py <path/to/Koda.dmg> <work-dir>
 Prints one line per criterion part and exits non-zero if any part fails:
   (a) install: mount the .dmg read-only, copy the .app with ditto into <work-dir>/Applications, detach;
   (b) start:   the INSTALLED binary, Finder-minimal environment, reaches «koda-daemon: running»
-               and publishes its endpoint handoff;
+               and does NOT publish the retired legacy `endpoint.json` handoff (K3-09 M6b-1);
   (c-island)   the installed app owns an on-screen window with a real size, read from the window server
                (CGWindowListCopyWindowInfo through JXA: owner pid, bounds and on-screen state need no
                Accessibility or Screen Recording permission);
@@ -136,13 +136,14 @@ def main():
         process = subprocess.Popen([str(binary)], cwd="/", env=env, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         try:
-            # (b) the installed app starts its daemon and publishes the handoff hooks and Pi read.
+            # (b) the installed app starts its daemon. K3-09 M6b-1: it no longer publishes the legacy
+            #     `<runtime>/endpoint.json` handoff (the engine is the only publisher of agent-notice endpoints).
             ready = wait_for(lambda: "koda-daemon: running (pid " in log_path.read_text(), 90)
             handoff = runtime / "endpoint.json"
-            published = wait_for(handoff.is_file, 30)
+            leaked = wait_for(handoff.exists, 5)
             alive = process.poll() is None
-            report("b", ready and published and alive,
-                   f"daemon ready={ready}, endpoint.json published={published}, app alive={alive}")
+            report("b", ready and not leaked and alive,
+                   f"daemon ready={ready}, endpoint.json not published={not leaked}, app alive={alive}")
 
             # (c-island) the window server shows an on-screen window of the installed app.
             found = []

@@ -578,31 +578,43 @@ unmodified. (The adapter's own opt-in loader would only accept the legacy
 `.runtime` or the Preview's root; the harness passes the runtime explicitly,
 which is what a Pi session wiring would do through `KODA_DESKTOP_SOCKET`.)
 
-### AC-08 — the legacy agent-request path is OFF by default (one reversible switch)
+### AC-08 — the legacy QP/1 question lane is OFF by default (one reversible switch)
 
 AC-08 (S2, S6; human decision, 21 Nov): Koda answers agent requests through
-**jesscore**, so the OLD engine path is **disabled, not deleted**. One switch
-decides both halves of it — the QP/1 question lane inside the receiver
-(`TransportOptions::legacy_questions`, default `false`) and the
-`<runtime>/endpoint.json` handoff that installed hooks and producers read
-(`handoff::should_publish_handoff`):
+**jesscore**, so the OLD engine path is **disabled, not deleted**. The switch
+`KODA_LEGACY_AGENT_REQUESTS` decides the QP/1 question lane inside the receiver
+(`TransportOptions::legacy_questions`, default `false`):
 
 - **Off (default).** A `questions_hello` is never decoded and is refused
 exactly like an unsubscribed question — no `questions_ready`, connection
-closed — and `endpoint.json` is not published, so a hook that is still
-installed finds no endpoint and stays on its own terminal prompt. The v1
-notice lane (`hello` → `ready` → `settled`/`attention`) on the same socket is
-untouched, so notices keep working. The frontend needs no switch of its own:
-with no question ever admitted there is no pending card, no toast and no tray
-indicator to change.
-- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The whole old path comes back exactly as
-it was (QP/1 handshake, question admission, published handoff). Only the exact
-value `1` turns it on; unset, empty, `0` or `true` are off. At startup the
-binary prints one line saying the legacy path is off and how to re-enable it.
-- **Nothing is removed.** No code, hook, producer or install is deleted, and
-`handoff::clear` stays harmless when nothing was published (it removes only the
-file that names our own socket). Deletion is a later step, after the migration
-to jesscore is complete.
+closed. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on the
+same socket is untouched, so notices keep working. The frontend needs no switch
+of its own: with no question ever admitted there is no pending card, no toast
+and no tray indicator to change.
+- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The QP/1 handshake and question admission
+come back exactly as they were. Only the exact value `1` turns them on; unset,
+empty, `0` or `true` are off. At startup the binary prints one line saying the
+legacy path is off and how to re-enable it.
+
+**K3-09 M6b-1 — Koda no longer publishes `<runtime>/endpoint.json`.** The
+legacy handoff that installed hooks and producers read to discover the island's
+socket is **gone** (`handoff.rs`, the non-Unix stub `handoff_unavailable.rs` and
+its 28 tests were deleted, and nothing in the startup path writes or clears
+that file):
+
+- **The engine is the only publisher** of agent-notice endpoints now, so Koda
+never competes for `endpoint.json` and there is no standby watcher any more
+(the publication that produced a `Standby` outcome no longer exists).
+- **Hooks that are already installed keep behaving exactly as they do today:**
+with the legacy switch off — the shipped state — they find no endpoint and exit
+`0` silently, leaving the agent on its own terminal prompt. Nothing is
+uninstalled and nothing on disk is touched.
+- **Honest next step:** reinstalling those hooks through the engine is a later
+unit (M6b-2), and the QP/1 question lane itself is removed in M7. Until then
+the lane above keeps working behind its switch.
+- The Windows only `%LOCALAPPDATA%\Koda\notices\endpoint.json` is a **different**
+file (pipe discovery for the Windows notices transport) and is untouched by
+this change.
 
 ### AC-08b (K-F) — Koda no longer installs the Pi extension (same reversible shape)
 

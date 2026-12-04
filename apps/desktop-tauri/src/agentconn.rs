@@ -147,7 +147,7 @@ fn read_session(path: &Path) -> Result<Session, Reason> {
     // a platform that cannot read it (or a value the platform refuses to report), keeps the previous alive-is-owner
     // rule — and never claims a match it did not check.
     if let Some(recorded) = session.proc_start.as_deref() {
-        if let Some(live) = crate::handoff::proc_start(session.pid) {
+        if let Some(live) = crate::identity::proc_start(session.pid) {
             if live != recorded {
                 return Err(Reason::NoDaemon);
             }
