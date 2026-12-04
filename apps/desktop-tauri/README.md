@@ -2446,6 +2446,49 @@ that is not 64 lowercase hex or a summary that is not one plain bounded line lea
 (no hash, no summary, no diff, no button). Every other row
 (`claude-code`, `codex`, `statusline`, unknown ids) is unchanged and the engine's unknown fields are still dropped.
 
+**Settings UI (M6b-2b(ii)).** Each of the five hook rows now shows the plan the engine sent: the summary in Koda's own
+words, the `plan_hash` shortened to 12 hex with the full hash in the `title`/aria attribute, the backup as «Con respaldo»
+/ «Sin respaldo», whether the whole change is on screen (`reviewable`), a «revisá la confianza» note when
+`trust_review` asks for it, and — for an `artifact` client only, and only with a valid plan — the engine's `diff` as ONE
+block of plain text (`textContent`, blank lines preserved). The two `harness` clients (`copilot-cli`, `opencode`) say
+«resumen + copia» and NEVER show a diff, and each of them also carries its own static note naming the old 0.2 file
+(`~/.copilot/hooks/koda-island.json`, `~/.config/opencode/plugins/koda-island.js`) the human removes by hand: Koda
+deletes nothing, and neither note ever appears on another row. A row whose plan did not pass the fold keeps its state and
+says «Sin vista previa del cambio: el motor no la envió», with NO button.
+
+**One explicit click, and only ITS answer.** The row's ONE button («Instalar» when the row is `not_connected` or
+`outdated`, «Quitar» when it is `connected`) asks `{action:'hooks_install'|'hooks_remove', clientId, plan_hash}` through
+`agent_action` — which is the exact three-field island frame — with the FULL hash the row shows. Nothing else sends it:
+the page holds exactly ONE ask site, inside the click handler, and no render, focus, connect, refresh, timer or retry
+reaches it. While the ask is in flight that client's `pending` keeps the verdict counter `n` seen at the click and its
+button is disabled, so a double click is ONE frame. A verdict is shown only while a pending ask exists for that client,
+only when its `clientId` and `action` match and only when its `n` is greater than the one kept: a verdict with no pending
+ask (a broadcast caused by somebody else in the same uid, R1-002) shows nothing at all. Every closed code has its own
+Spanish sentence and any unknown code reads as `failed`; `plan_changed` says nothing was written and re-shows the NEW plan
+from `plan`, which never inherits the previous plan's `diff` (a replacement that brings none is cleared). Only a plan with
+NO diff at all loses the button: a non-harness row whose CURRENT plan — the preview's or the `plan_changed` replacement —
+carries no diff line (an empty array counts as none, a diff of blank lines does not) says «Este plan no trae diff: el
+cambio no se puede revisar aquí» and offers NEITHER an install NOR a remove button, while a `harness` row keeps its
+button and «resumen + copia» (it never had a diff to show). A large change is not that
+case: with a valid hash, `reviewable:false` and its diff on screen the row says «Es un cambio grande: revisalo en el
+archivo» and STILL offers «Instalar», exactly as it did before (CV-001).
+
+**No retry after a silence.** After 20 s without an answer that client is left UNCONFIRMED: the row says «Sin confirmar:
+mira el estado actual de la fila.» and its button is DISABLED, so there is no retry click — and the click handler refuses
+one as well. The mark is module memory, and only two things clear it: the ARRIVAL of ANY `hooks_action` verdict for that
+client, whatever it says (its content is NEVER rendered as an outcome: with no request id on the wire it cannot be told
+from somebody else's ask), or a page/app reload. Closing the panel does NOT clear it either: a click still in flight when
+the panel closes ends its pending ask and leaves that client «Sin confirmar» too, because a later click could be answered
+by the first one's late verdict (same client, action and counter). A verdict for another client clears nothing, and a
+`hooks` preview clears nothing
+either: the real state comes from the next preview, which still supersedes a remembered replacement plan — so a retry
+after a FAILED verdict sends the NEW hash and a silence never falls back to the OLD one (R3-002). The hook rows are
+reached from the `hooks` frame; a client the engine's `agents` frame names keeps that frame's row (and its
+`agent_connect`) untouched.
+
+Exact request/verdict correlation waits for the engine's request id (Jesscore R32, engine 0.2.4); until then, after a
+silence Koda refuses to guess.
+
 **Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.
 Retiring a file is nobody's job here: there is no helper, no module and no code path in the host that opens, renames or
 unlinks a hook artifact, and a source pin fails the moment one comes back.
@@ -2470,7 +2513,17 @@ three-field frame, the fold of `ok`, of EVERY closed code, of an unknown code an
 plan, and a no-token/no-path canary. One source pin (`the_host_never_deletes_a_hook_file`) walks the top-level sources
 of `apps/desktop-tauri/src` (never the `*_tests.rs` modules) with their comments stripped and fails if one names
 `koda-island.json`, `koda-island.js` or a `.koda-retire*` name, or if a retirement module is declared again: the host
-cannot start deleting hook files without failing that pin.
+cannot start deleting hook files without failing that pin. For the UI, `test-node/settings-view-check.cjs` holds the pure
+row and verdict model (the plan shown, the harness rule, the old-file notes, the exact ask, every closed code, the stale
+counter and the NEW plan of `plan_changed`, and that a large change with its diff is still one click) and
+`test-node/settings-hooks-check.cjs` drives the SHIPPED renderer over a fake DOM (what a row shows, one frame per click,
+zero commands on render, a verdict ignored while nothing is pending, the 20 s silence that disables the button and the
+mark that only a verdict for that client or a reload clears, and a `<script>`/token canary in the diff rendered as text).
+
+**Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
+answered these asks in this unit, and no real engine was run at all. UNVERIFIED in a real window: the hook rows, their
+in-flight rule and the 20 s silence are exercised over a fake DOM with fake state JSON, not against the running app on a
+screen. Windows and macOS are `cargo check` only.
 
 **Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
 answered these asks in this unit, and no real engine was run at all. Windows and macOS are `cargo check` only. The

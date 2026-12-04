@@ -333,6 +333,9 @@
   }
   function close(byKeyboard) {
     lastRenderKey = null;
+    // K3-09 M6b-2b(ii): a pending hook ask ends with the panel; a 20 s timer nobody waits for is not left behind, and
+    // the UNCONFIRMED mark deliberately survives, so reopening never re-arms a button a late verdict could misattribute.
+    hookPanelClosed();
     // Stop every mounted character, including in the dedicated Settings window.
     if (blobsMounted && window.AbitoPillSettings) {
       window.AbitoPillSettings.dispose(blobsHost);
@@ -427,7 +430,7 @@
       if (Object.hasOwn(next, 'ownedAccounts')) ownedAccounts = next.ownedAccounts === null ? null : { accounts: V.ownedAccounts(next.ownedAccounts) };
       // Partial local snapshots cannot erase the independent OAuth/connector state.
       agentState = Object.assign({}, agentState || {}, next);
-      settle(agentState); render();
+      settle(agentState); applyHookVerdict(); render();
     }
   }
   if (listen) {
@@ -514,9 +517,9 @@
       accountForm ? 'form' : null, accountSaving, accountError, accountNote,
       agentState && { connection: agentState.connection, providers: agentState.providers,
         accounts: agentState.accounts, profiles: agentState.profiles, connectors: agentState.connectors,
-        agents: agentState.agents, hooks: agentState.hooks, last_error: agentState.last_error,
+        agents: agentState.agents, hooks: agentState.hooks, hooks_action: agentState.hooks_action, last_error: agentState.last_error,
         auth: agentState.auth, unavailable: agentState.unavailable },
-      agentsAsk ? [agentsAsk.at, agentsAsk.timedOut] : null,
+      agentsAsk ? [agentsAsk.at, agentsAsk.timedOut] : null, hookPending, hookNotes, hookPlans,
       keyPresence, keyLoad, keyBusy, keyNotes,
       loginTarget, pendingLogin, retryBusy, agentState && agentState.retry_in, agentState && agentState.engine,
       nameSaving, nameError, gainSaving, gainError, autoSaving, autoError, capturing,
@@ -852,11 +855,72 @@
     agent({ action: 'auth_reply', flowId: prompt.flowId, promptId: prompt.promptId, value }).then(applyAgent, () => say('No se pudo enviar la respuesta.'));
   }
 
+  // ---- K3-09 M6b-2b(ii): the hook rows' ONE explicit install/remove ----------------------------------------------
+  // Nothing here sends anything on render, on connect, on focus or on refresh: the ONLY caller is a trusted click on a
+  // hook row's own button (the accepted limit R1-002 — the bridge cannot tell a click, this page does). Per client we
+  // remember what was asked and the verdict counter seen at that moment, and only the matching verdict is shown. After
+  // 20 s of silence that client is UNCONFIRMED and its button is disabled: the wire carries no request id (Jesscore R32,
+  // engine 0.2.4), so a retry's answer could not be told apart from the abandoned click's — there is NO retry.
+  let hookPending = Object.create(null); // clientId -> {clientId, action, n, hash, timer}
+  let hookNotes = Object.create(null);   // clientId -> {tone, say}: the ONE outcome of an ask, kept until the next one
+  let hookPlans = Object.create(null);   // clientId -> the NEW plan a `plan_changed` verdict carried (until a fresher preview)
+  let hookUnconfirmed = Object.create(null); // clientId -> true: a silent ask; only a verdict for it, or a reload, clears it
+  let hookSeenN = null; // the verdict counter already looked at: an ARRIVAL is a new `n`, not the same frame again
+  const HOOK_UNCONFIRMED = 'Sin confirmar: mira el estado actual de la fila.';
+  function hookAction(row) {
+    if (hookPending[row.id] || hookUnconfirmed[row.id]) return; // no double click, and no click while unconfirmed
+    const ask = V.hookAsk(row);
+    const seen = V.hookPending(row, agentState);
+    if (!ask || !seen) return; // no plan, no click that could apply one the human did not see
+    const timer = setTimeout(() => {
+      if (!hookPending[row.id]) return;
+      delete hookPending[row.id];
+      hookUnconfirmed[row.id] = true; // the mark IS the message: «Sin confirmar», and the button is off
+      render();
+    }, V.HOOK_WAIT_MS);
+    hookPending[row.id] = Object.assign({}, seen, { timer });
+    delete hookNotes[row.id];
+    render();
+    agent(ask).then(next => applyAgent(next), () => {
+      const p = hookPending[row.id];
+      if (!p) return; // the verdict already answered it
+      clearTimeout(p.timer); delete hookPending[row.id];
+      hookNotes[row.id] = { tone: 'red', say: 'No se pudo pedir el cambio; no se tocó nada.' };
+      render();
+    });
+  }
+  // The panel ends with a pending ask (a 20 s timer nobody waits for is not left behind) — and that dropped ask leaves its
+  // client UNCONFIRMED, exactly like a silence: a later click could be answered by this one's late verdict (same client,
+  // action and counter), so the mark outlives the panel and only a verdict for that client, or a reload, clears it.
+  function hookPanelClosed() { for (const id of Object.keys(hookPending)) { clearTimeout(hookPending[id].timer); delete hookPending[id]; hookUnconfirmed[id] = true; } }
+  // The verdict of OUR ask, and only that one (V.hookVerdict decides). `plan_changed` wrote NOTHING: the row then shows
+  // the NEW plan the engine sent back and its button is enabled with that NEW full hash.
+  function applyHookVerdict() {
+    const verdict = agentState && agentState.hooks_action;
+    const n = verdict && Number.isInteger(verdict.n) ? verdict.n : null;
+    const arrived = n !== null && n !== hookSeenN;
+    if (n !== null) hookSeenN = n;
+    for (const id of Object.keys(hookPlans)) if (V.hookPreview(agentState, id) !== hookPlans[id].seen) delete hookPlans[id];
+    // R1-002: ANY verdict for an unconfirmed client only clears the mark, whatever it says: its content can never be the
+    // outcome of the click that timed out, and the state the human acts on comes from the next preview.
+    if (arrived && Object.prototype.hasOwnProperty.call(hookUnconfirmed, verdict.clientId)) delete hookUnconfirmed[verdict.clientId];
+    for (const id of Object.keys(hookPending)) {
+      const p = hookPending[id], out = V.hookVerdict(p, verdict);
+      if (!out.show) continue;
+      clearTimeout(p.timer);
+      delete hookPending[id];
+      // R3-002: a replacement plan outlives the click, so the next click carries the NEW hash
+      const sig = V.hookPreview(agentState, id);
+      if (out.plan && !sig.endsWith('|' + out.plan.plan_hash)) hookPlans[id] = Object.assign({}, out.plan, { seen: sig });
+      hookNotes[id] = { tone: out.ok ? 'go' : 'red', say: out.say };
+      say(out.say);
+    }
+  }
   // ---- Conectores (gentle-dot ConnectorsPanel): your code agents with ONE click, then the services ----------------------
   function renderConnectors() {
     // 1) agents: Conectar / Actualizar / Desconectar. The click IS the confirmation; the engine installs with a
     //    backup. Nothing here asks the human to open a terminal.
-    const av = V.agentsView(agentState, agentsAsk ? { askedAtError: agentsAsk.at, timedOut: agentsAsk.timedOut } : {});
+    const av = V.agentsView(agentState, Object.assign({ hookPlans }, agentsAsk ? { askedAtError: agentsAsk.at, timedOut: agentsAsk.timedOut } : {}));
     const sec = el('section', 'ssec'); sec.append(sectionTitle('Agentes')); sec.id = 'connections-agents';
     if (av.kind === 'unsupported') { sec.append(chipNode(av), el('p', 'snote', av.note)); }
     else if (av.kind !== 'ready') sec.append(chipNode(av.kind === 'loading' ? { tone: 'live', icon: 'ring', word: '', aria: 'Leyendo agentes' } : av));
@@ -868,10 +932,40 @@
         li.append(head);
         // the plan the human is about to approve, in OUR words, right above the button that approves it
         if (r.summary) li.append(el('p', 'splan', r.summary));
+        // K3-09 M6b-2b(ii): the hash shortened to 12 hex (complete in title/aria), the backup and whether the whole
+        // change is on screen; a `harness` row says «resumen + copia» and never shows a diff.
+        if (r.planHash) {
+          const meta = el('p', 'snote');
+          const code = el('span', 'scode', r.planHashShort);
+          code.setAttribute('title', r.planHash);
+          code.setAttribute('aria-label', `Hash completo del plan: ${r.planHash}`);
+          meta.append(code, el('span', '', ` ${r.backupWord}. ${r.reviewWord}.`));
+          li.append(meta);
+        }
+        if (r.trustNote) li.append(el('p', 'snote strust', r.trustNote));
+        if (r.diffWord) li.append(el('p', 'snote', r.diffWord));
+        if (r.diff) {
+          // The engine's bounded diff: plain text in one block, so `<script>` and tokens are never markup and the
+          // blank lines of a real hook file survive. No settings stylesheet is loaded by this page, hence the font.
+          const pre = el('pre', 'sdiff');
+          pre.textContent = r.diff.join('\n');
+          pre.style.font = '12px/1.45 ui-monospace, monospace';
+          pre.style.whiteSpace = 'pre';
+          pre.style.overflowX = 'auto';
+          li.append(pre);
+        }
+        if (r.oldFiles) li.append(el('p', 'snote', r.oldFiles));
         if (r.note) li.append(el('p', r.trust ? 'snote strust' : 'snote', r.note));
+        const hookNote = r.hook === true ? hookNotes[r.id] : null;
+        if (hookNote) { const n1 = el('p', hookNote.tone === 'red' ? 'snote sproblem' : 'snote', hookNote.say); n1.setAttribute('role', hookNote.tone === 'red' ? 'alert' : 'status'); li.append(n1); }
+        if (r.hook === true && hookUnconfirmed[r.id]) li.append(el('p', 'snote strust', HOOK_UNCONFIRMED));
         const actions = el('span', 'srow-actions');
-        if (r.primary) actions.append(wordBtn(r.primary.label, () => send(r.primary.command, `${r.name}: ${r.primary.label === 'Actualizar' ? 'actualizado' : 'conectado'}.`), { primary: true, aria: `${r.primary.label} ${r.name}. ${r.summary || ''}` }));
-        if (r.secondary) actions.append(wordBtn(r.secondary.label, () => send(r.secondary.command, `${r.name}: desconectado.`), { aria: `${r.secondary.label} ${r.name}` }));
+        // a hook row's ONE action is its `hooks_*` ask: both slots (install/primary, remove/secondary) go through the
+        // same click lane, and while its ask is in flight or the client is unconfirmed the button is disabled
+        const hook = r.hook === true, blocked = hook && Boolean(hookPending[r.id] || hookUnconfirmed[r.id]);
+        const press = (b, primary) => () => (hook ? hookAction(r) : send(b.command, `${r.name}: ${primary ? (b.label === 'Actualizar' ? 'actualizado' : 'conectado') : 'desconectado'}.`));
+        if (r.primary) actions.append(wordBtn(r.primary.label, press(r.primary, true), { primary: true, disabled: blocked, aria: `${r.primary.label} ${r.name}. ${r.summary || ''}` }));
+        if (r.secondary) actions.append(wordBtn(r.secondary.label, press(r.secondary, false), { primary: hook, disabled: blocked, aria: `${r.secondary.label} ${r.name}` }));
         li.append(actions); list.append(li);
       }
       if (!av.rows.length) list.append(el('li', 'sempty', 'Sin agentes'));

@@ -486,6 +486,27 @@
   });
   const UNKNOWN_HOOK = ['No disponible', 'plug-off', 'faint'];
   const BACKUP_NOTE = 'Con respaldo.';
+  // K3-09 M6b-2b(ii): the FIVE clients Koda may ask the engine to install/remove hooks for (`hooks_install` /
+  // `hooks_remove`); `pi` is not one of them and `claude-code`/`codex`/`statusline` keep `agent_connect`. The engine's
+  // `harness` clients (`copilot-cli`, `opencode`) own their hook surface: their row says «resumen + copia» and NEVER
+  // shows a diff. Ids only; every word below is ours.
+  const HOOK_ACTION_IDS = Object.freeze(['gemini-cli', 'amp', 'cursor', 'copilot-cli', 'opencode']);
+  const HOOK_HARNESS_IDS = Object.freeze(['copilot-cli', 'opencode']);
+  // The row's OWN state vocabulary picks the one ask: connected ⇒ remove, otherwise install. Never on its own.
+  const HOOK_ASKS = Object.freeze({ not_connected: ['hooks_install', 'Instalar'], outdated: ['hooks_install', 'Instalar'], connected: ['hooks_remove', 'Quitar'] });
+  const HOOK_NO_PREVIEW = 'Sin vista previa del cambio: el motor no la envió.';
+  const HOOK_REVIEW_WORDS = Object.freeze({ full: 'Cambio completo a la vista', large: 'Es un cambio grande: revisalo en el archivo' });
+  const HOOK_TRUST_NOTE = 'Revisá la confianza de los hooks en la herramienta después de instalarlos: hasta entonces no se activan.';
+  const HOOK_DIFF_WORD = 'diff mostrado';
+  const HOOK_HARNESS_WORD = 'resumen + copia';
+  const HOOK_DIFF_MAX_LINES = 40;
+  const HOOK_NO_DIFF = 'Este plan no trae diff: el cambio no se puede revisar aquí.';
+  // Koda deletes NOTHING: the two files a 0.2 Koda wrote itself are removed by hand, by the human, and each note only
+  // ever appears on its own row (the engine neither adopts nor retires them yet).
+  const HOOK_OLD_FILES = Object.freeze({
+    'copilot-cli': 'Si usaste una versión anterior de Koda, quita a mano ~/.copilot/hooks/koda-island.json para no recibir avisos duplicados.',
+    opencode: 'Si usaste una versión anterior de Koda, quita a mano ~/.config/opencode/plugins/koda-island.js para no recibir avisos duplicados.',
+  });
   // The `hooks` frame folded once: first entry wins per known id, a row off the closed state
   // vocabulary is dropped (never sanitized into a lie) — the same rules as the Rust fold.
   const hookRows = state => {
@@ -504,17 +525,62 @@
     primary: null, secondary: null, note: note || '', summary: '', reviewable: false, trust: false, busy: st === 'working',
     aria: `${agentName(id)}: ${word}${note ? '. ' + note : ''}`,
   });
-  const hookRowOf = c => {
+  // The five hook-action rows: the plan the engine sent (summary in OUR words, hash shortened for the eye and complete
+  // in `title`/`aria`), whether a backup is made, whether the change is reviewable, a clear note when the engine asks
+  // the human to trust the hooks again, and the engine's bounded diff — plain lines, never for a `harness` client and
+  // never without a valid plan. The ONE button carries the FULL hash the row shows. Every other row (claude-code,
+  // codex, statusline, unknown) keeps the display-only shape it had: no hash, no button, no invented state.
+  const hookRowOf = (c, o) => {
     const [word, icon, tone] = HOOK_STATES[c.state];
-    return displayRow(c.id, c.state, word, icon, tone, c.backup === true ? BACKUP_NOTE : '');
+    if (!HOOK_ACTION_IDS.includes(c.id)) return displayRow(c.id, c.state, word, icon, tone, c.backup === true ? BACKUP_NOTE : '');
+    const plans = (o && o.hookPlans) || {};
+    // a `plan_changed` verdict is the NEWEST plan the engine told us for this client; its text is already OURS
+    const override = Object.prototype.hasOwnProperty.call(plans, c.id) ? plans[c.id] : null;
+    const src = override ? Object.assign({}, c, override) : c;
+    const hash = typeof src.plan_hash === 'string' && PLAN_HASH.test(src.plan_hash) ? src.plan_hash : null;
+    const harness = src.mechanism === 'harness' || HOOK_HARNESS_IDS.includes(c.id);
+    // R1-001/CV-001: an override replaces the WHOLE plan, its diff included — the previous plan's diff is never inherited.
+    // And a plan with NO diff at all cannot be reviewed here: that one is said and offers NO button. A large change WITH
+    // its diff stays installable — the row just tells the human to review it in the file.
+    const lines = override ? override.diff : src.diff;
+    // R3-002: an EMPTY array is truthy but is not a diff; a diff of only blank lines is ('[]' means the engine sent none).
+    const diff = hash && !harness && Array.isArray(lines) && lines.length > 0 && lines.every(l => typeof l === 'string') ? lines.slice(0, HOOK_DIFF_MAX_LINES) : null;
+    const ask = hash && Object.prototype.hasOwnProperty.call(HOOK_ASKS, c.state) ? HOOK_ASKS[c.state] : null;
+    const summaryText = !hash ? '' : (override ? String(src.summary || '') : planSummary(src.summary));
+    // R1-001: a non-harness plan with no diff cannot be reviewed here, and that is the ONE thing that removes BOTH buttons:
+    // no install, and no remove either (a change nobody could review is not one click in any direction).
+    const noDiff = Boolean(hash) && !harness && !diff;
+    const reviewable = !noDiff && src.reviewable !== false;
+    const backupWord = !hash ? '' : (src.backup === true ? 'Con respaldo' : 'Sin respaldo');
+    const reviewWord = !hash || noDiff ? '' : (src.reviewable === false ? HOOK_REVIEW_WORDS.large : HOOK_REVIEW_WORDS.full);
+    const diffWord = !hash ? '' : (harness ? HOOK_HARNESS_WORD : (diff ? HOOK_DIFF_WORD : ''));
+    // ONE action per row, in the shape every other agent row already uses: the install ask is `primary`, the removal is
+    // `secondary` (the vendored Settings window reads exactly those two slots, and both keep the full hash).
+    const btn = ask ? { label: ask[1], command: { action: ask[0], clientId: c.id, plan_hash: hash } } : null;
+    const installAsk = ask && ask[0] !== 'hooks_remove';
+    return {
+      id: c.id, name: agentName(c.id), state: c.state, word, icon, tone, hook: true,
+      primary: installAsk && !noDiff ? btn : null,
+      secondary: btn && !installAsk && !noDiff ? btn : null,
+      summary: summaryText,
+      planHash: hash, planHashShort: hash ? hash.slice(0, 12) : '',
+      backup: hash ? src.backup === true : false, backupWord,
+      reviewable, reviewWord,
+      trust: src.trust_review === true, trustNote: hash && src.trust_review === true ? HOOK_TRUST_NOTE : '',
+      diff, diffWord,
+      oldFiles: HOOK_OLD_FILES[c.id] || '',
+      note: hash ? (noDiff ? HOOK_NO_DIFF : '') : HOOK_NO_PREVIEW,
+      busy: c.state === 'working',
+      aria: `${agentName(c.id)}: ${word}${hash ? '. ' + summaryText : '. ' + HOOK_NO_PREVIEW}`,
+    };
   };
   const unknownRow = id => displayRow(id, 'unknown', UNKNOWN_HOOK[0], UNKNOWN_HOOK[1], UNKNOWN_HOOK[2], '');
   // The six rows in OUR closed order: an engine row wins for its id (the buttons live there),
   // the hooks frame fills the rest with honest state, and what nobody knows stays unknown.
-  const mergeSix = (rows, hooks) => {
+  const mergeSix = (rows, hooks, o) => {
     const byId = new Map(rows.map(r => [r.id, r]));
     const extra = rows.filter(r => r.id === 'statusline' || r.id === 'pi'); // L32e: engine-only integrations, after the six
-    return [...HOOK_IDS, ...extra.map(r => r.id)].map(id => byId.get(id) || (hooks && hooks.get(id) ? hookRowOf(hooks.get(id)) : unknownRow(id)));
+    return [...HOOK_IDS, ...extra.map(r => r.id)].map(id => byId.get(id) || (hooks && hooks.get(id) ? hookRowOf(hooks.get(id), o) : unknownRow(id)));
   };
   const AGENT_STATES = Object.freeze({
     not_connected: ['Sin conectar', 'plug-off', 'faint'], connected: ['Conectado', 'check', 'go'], outdated: ['Desactualizado', 'info', 'sun'],
@@ -571,6 +637,68 @@
     const withNames = m[3] && m[1] === 'Adds' ? ` ${m[3]}` : '';
     return `${verb}${withNames} ${joiner} ${m[4]}. Antes se hace un respaldo.${m[5] ? ' Koda responde los permisos de Codex desde la isla; Codex espera hasta 120 s tu respuesta. Después de cada instalación o actualización, volvé a confiar en los hooks de Koda desde /hooks en Codex.' : ''}${m[6] ? ' Es un cambio grande: revisalo en el archivo.' : ''}`;
   }
+  // ---- K3-09 M6b-2b(ii): ONE explicit click, and only ITS answer is shown -------------------------------------
+  // The engine's broadcast `hooks{result}` may be caused by anybody in the same uid (accepted limit R1-002), so a
+  // verdict is shown only while OUR ask is pending for that client, only when its `clientId` AND `action` match, and
+  // only when its counter `n` is greater than the one seen at click time. Everything else is ignored, silently: a
+  // broadcast caused by somebody else shows nothing.
+  const HOOK_WAIT_MS = 20000;
+  const HOOK_OK_WORDS = Object.freeze({ install: 'Hooks instalados.', remove: 'Hooks quitados.' });
+  // The closed `hooks.result.code` set, in OUR words: the code picks the sentence, never the engine's text.
+  const HOOK_ERRORS = Object.freeze({
+    plan_changed: 'El plan cambió y no se escribió nada: revisá el nuevo cambio y volvé a intentar.',
+    foreign_file: 'El archivo de hooks ya existía y no lo creó Koda: no se tocó nada.',
+    unsafe_target: 'El archivo o la carpeta no es privado de tu usuario o pasa por un enlace: no se tocó nada.',
+    unexpected_content: 'El archivo de configuración tiene algo que Koda no sabe conservar: no se tocó nada.',
+    unsupported_platform: 'Los hooks todavía no se pueden instalar en esta plataforma; no se tocó nada.',
+    write_failed: 'No se pudo escribir el archivo de hooks; no se tocó nada.',
+    busy: 'El motor está ocupado con otro cambio de hooks; probá de nuevo.',
+    unavailable: 'El motor no está disponible para cambiar los hooks ahora.',
+    failed: 'No se pudo completar; no se tocó nada.',
+    bad_request: 'El pedido no era válido, así que no se tocó nada.',
+  });
+  // Our closed command names are `hooks_install` / `hooks_remove`; the engine's verdict names the same two actions
+  // WITHOUT that prefix. The pending record keeps the bare action, derived — never spelled out a second time here.
+  const HOOKS_CMD_PREFIX = 'hooks_';
+  const hookAskAction = ask => (ask && typeof ask.action === 'string' && ask.action.startsWith(HOOKS_CMD_PREFIX) ? ask.action.slice(HOOKS_CMD_PREFIX.length) : '');
+  // The ONE ask of a row: exactly the three fields the bridge accepts, with the FULL hash the row shows.
+  function hookAsk(row) {
+    if (!row || !HOOK_ACTION_IDS.includes(row.id) || !Object.prototype.hasOwnProperty.call(HOOK_ASKS, row.state)) return null;
+    const hash = typeof row.planHash === 'string' && PLAN_HASH.test(row.planHash) ? row.planHash : null;
+    return hash ? { action: HOOK_ASKS[row.state][0], clientId: row.id, plan_hash: hash } : null;
+  }
+  // What the page remembers at click time: WHO the ask was for, WHICH action it was, and the verdict counter it saw.
+  function hookPending(row, state) {
+    const ask = hookAsk(row);
+    if (!ask) return null;
+    const seen = state && state.hooks_action && Number.isInteger(state.hooks_action.n) ? state.hooks_action.n : 0;
+    return { clientId: ask.clientId, action: hookAskAction(ask), n: seen, hash: ask.plan_hash };
+  }
+  // The NEW plan a `plan_changed` verdict carries, sanitised exactly like a preview (a 64-hex hash and our own one-line
+  // sentence, or nothing at all), and it carries NO diff: the verdict's plan never does.
+  function hookPlanView(plan) {
+    const hash = plan && typeof plan.plan_hash === 'string' && PLAN_HASH.test(plan.plan_hash) ? plan.plan_hash : null;
+    if (!hash) return null;
+    return { plan_hash: hash, summary: planSummary(plan.summary), reviewable: plan.reviewable !== false, trust_review: plan.trust_review === true, backup: plan.backup === true };
+  }
+  // The current `hooks` preview of one client as `<state>|<plan_hash>`. With no preview counter on the wire, a DIFFERENT
+  // signature IS a fresh frame: it supersedes a remembered replacement plan.
+  function hookPreview(state, id) {
+    const row = (state && Array.isArray(state.hooks) ? state.hooks : []).find(c => c && c.id === id) || null;
+    if (!row) return '';
+    const hash = typeof row.plan_hash === 'string' && PLAN_HASH.test(row.plan_hash) ? row.plan_hash : '';
+    return `${row.state}|${hash}`;
+  }
+  function hookVerdict(pending, verdict) {
+    if (!pending || !verdict || typeof verdict !== 'object') return { show: false };
+    if (verdict.clientId !== pending.clientId || verdict.action !== pending.action) return { show: false };
+    if (!Number.isInteger(verdict.n) || verdict.n <= pending.n) return { show: false };
+    if (verdict.ok === true) return { show: true, ok: true, say: HOOK_OK_WORDS[pending.action] || HOOK_OK_WORDS.install };
+    const code = typeof verdict.code === 'string' && Object.prototype.hasOwnProperty.call(HOOK_ERRORS, verdict.code) ? verdict.code : 'failed';
+    const out = { show: true, ok: false, code, say: HOOK_ERRORS[code] };
+    if (code === 'plan_changed') out.plan = hookPlanView(verdict.plan);
+    return out;
+  }
   const AGENTS_WAIT_MS = 4000; // how long the page waits for the engine's `agents` frame before saying so
   const LOGOUT_WORD = 'Cerrar sesión'; // gentle-dot's «Sign out»
   const errorSeqOf = st => (st && st.last_error && Number.isInteger(st.last_error.n) ? st.last_error.n : 0);
@@ -605,7 +733,7 @@
     const list = state && state.agents;
     if (!Array.isArray(list)) {
       const hooks = hookRows(state);
-      if (hooks) return { kind: 'ready', rows: mergeSix([], hooks) }; // hooks-only knowledge is enough
+      if (hooks) return { kind: 'ready', rows: mergeSix([], hooks, o) }; // hooks-only knowledge is enough
       // The engine of today may not know `agents_list`: it answers error{bad_request|unavailable}, or nothing.
       // Either way the wait ENDS, in words, with no ring (the same class as the services spinner).
       const code = state && state.last_error && state.last_error.code;
@@ -656,7 +784,7 @@
         ...(platformUnavailable ? { helpUrl: 'https://github.com/Alvarogds04/abito#windows-limitations' } : {}),
         aria: `${AGENT_NAMES[a.id]}: ${word}${summary ? '. ' + summary : ''}${note ? '. ' + note : ''}` });
     }
-    return { kind: 'ready', rows: mergeSix(rows, hookRows(state)) };
+    return { kind: 'ready', rows: mergeSix(rows, hookRows(state), o) };
   }
 
   // HU-015: what to say after a connect/disconnect that went through the daemon-free route. Only the host's own answer
@@ -832,5 +960,6 @@
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     motorRowView, retryPayload,
+    HOOK_ACTION_IDS, HOOK_NO_PREVIEW, HOOK_WAIT_MS, hookAsk, hookAskAction, hookPending, hookPlanView, hookPreview, hookVerdict,
     THEME_MODES, THEME_LABELS, themeView };
 });
