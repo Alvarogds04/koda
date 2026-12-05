@@ -57,16 +57,15 @@ try {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, '');
   const config = JSON.parse(result.stdout);
-  const expected = Object.fromEntries([
-    ...L.DAEMON_FILES.map(f => [`../desktop-daemon/${f}`, `desktop-daemon/${f}`]),
-    ...L.HARNESS_FILES.map(f => [`../desktop-harness/${f}`, `desktop-harness/${f}`]),
-    ...L.PI_FILES.map(f => [`../desktop-pi/${f}`, `desktop-pi/${f}`]),
-  ]);
   const shipped = { ...config.bundle.resources };
   // Tauri map notation: a source ending in a separator copies the whole folder recursively into the target.
   assert.equal(shipped[`${fs.realpathSync(runtime)}${path.sep}`], 'runtime/', 'the runtime folder ships as Resources/runtime/');
   delete shipped[`${fs.realpathSync(runtime)}${path.sep}`];
-  assert.deepEqual(shipped, expected, 'every other resource is unchanged');
+  // K3-09 M6c-2: the .app carries the bundled runtime folder and NOTHING else. The three package trees used to be mapped
+  // here; they are frozen retired data now, so not one of their 86 paths may be copied into the bundle again.
+  assert.deepEqual(shipped, {}, 'the .app resources are the runtime folder and nothing else');
+  const sources = new Set(Object.keys(config.bundle.resources).map(s => path.posix.normalize(s.replaceAll('\\', '/'))));
+  for (const rel of L.RETIRED_LEGACY_FILES) assert.ok(!sources.has(`../${rel}`), `${rel} is not a bundle resource`);
   // No runtime, or one built for another OS: refused, nothing printed on stdout (a bundle is never built without Koda's Node + Pi).
   let bad = generate([]);
   assert.equal(bad.status, 2);
@@ -124,7 +123,8 @@ try {
   assert.equal(icns.readUInt32BE(4), icns.length);
   const types = []; for (let i = 8; i < icns.length; i += icns.readUInt32BE(i + 4)) types.push(icns.subarray(i, i + 4).toString('latin1'));
   for (const t of ['ic07', 'ic08', 'ic09', 'ic10', 'ic11', 'ic12', 'ic13', 'ic14']) assert.ok(types.includes(t), `icns has ${t}`);
-  for (const file of Object.keys(expected)) assert.ok(fs.statSync(path.resolve(crate, file)).isFile(), file);
+  // The frozen retirement list still covers the three trees, so an update from a 0.2.x bundle knows every path to retire.
+  for (const rel of ['desktop-daemon/src/cli.cjs', 'desktop-harness/bin/koda-hook.cjs', 'desktop-pi/adapter.cjs']) assert.ok(L.RETIRED_LEGACY_FILES.includes(rel), `${rel} stays retired`);
   assert.deepEqual(fs.readdirSync(dir), [], 'generator writes no files in its caller cwd');
 } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(runtimes, { recursive: true, force: true }); }
 // The crate ships several binaries (island + Windows helpers): tauri-bundler needs the
@@ -134,4 +134,4 @@ assert.match(fs.readFileSync(path.join(crate, 'Cargo.toml'), 'utf8'), /^\[packag
 const plist = fs.readFileSync(path.join(crate, 'Info.plist'), 'utf8');
 assert.match(plist, /<key>LSUIElement<\/key>\s*<true\/>/);
 assert.match(plist, /<key>NSMicrophoneUsageDescription<\/key>/);
-console.log('macos-runtime: 8 rules passed (missing runtime UI, existing states, exact bundle resources, bundled runtime folder with engine+memory refusals, ad-hoc seal, icns icon, main binary, no Dock icon)');
+console.log('macos-runtime: 8 rules passed (missing runtime UI, existing states, bundle resources = the runtime folder only, bundled runtime folder with engine+memory refusals, ad-hoc seal, icns icon, main binary, no Dock icon)');

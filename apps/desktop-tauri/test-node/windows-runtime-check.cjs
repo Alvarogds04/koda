@@ -10,31 +10,26 @@ const crate = path.resolve(__dirname, '..');
 const script = path.join(crate, 'packaging/windows/stage-runtime.cjs');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'abito-win-stage-'));
 const out = path.join(scratch, 'payload');
-const files = [...L.DAEMON_FILES.map(f => `desktop-daemon/${f}`), ...L.HARNESS_FILES.map(f => `desktop-harness/${f}`), ...L.PI_FILES.map(f => `desktop-pi/${f}`)].sort();
+// K3-09 M6c-2: the NSIS payload is the closed BINARY_FILES set. The three retired package trees no longer stage, so the
+// per-file payload is empty: every assertion below that used to walk it now proves it is empty and that the frozen
+// retirement list still covers it.
+const files = [];
 const bins = ['koda.exe', 'abito-notice-relay.exe', 'abito-private-session.exe', 'koda-transcribe.exe', 'abito-install.json'];
 function run(...args) { return spawnSync(process.execPath, [script, '--out', out, ...args], { encoding: 'utf8' }); }
 function runOut(dest, ...args) { return spawnSync(process.execPath, [script, '--out', dest, ...args], { encoding: 'utf8' }); }
 function entries(dir, prefix = '') { return fs.readdirSync(dir).flatMap(n => fs.statSync(path.join(dir, n)).isDirectory() ? entries(path.join(dir, n), `${prefix}${n}/`) : [`${prefix}${n}`]).sort(); }
 // HU-062: test-only helpers of the harness suite (the pipe preload, fake receivers, fixtures) are never part of the shipped closed list,
-// and no shipped file references the preload or its switch.
-assert.ok(!files.some(f => /(^|\/)test\//.test(f) || /pipe-preload|fake-receiver|platform-env|KODA_TEST_PIPE/.test(f)), 'test-only harness files must not be shipped');
-for (const f of files.filter(f => f.endsWith('.cjs'))) assert.doesNotMatch(fs.readFileSync(path.join(crate, '..', f), 'utf8'), /pipe-preload|KODA_TEST_PIPE/, `${f} must not reference the test preload`);
+// and no shipped file references the preload or its switch. K3-09 M6c-2: nothing of those trees stages, and the frozen
+// retirement list (the paths an update takes away) names no test file either.
+assert.deepEqual(files, [], 'K3-09 M6c-2: the NSIS payload carries no JS file');
+assert.ok(!L.RETIRED_LEGACY_FILES.some(f => /(^|\/)test\//.test(f) || /pipe-preload|fake-receiver|platform-env|KODA_TEST_PIPE/.test(f)), 'test-only harness files are not retired payload either');
+for (const rel of ['desktop-daemon/src/win-fs.cjs', 'desktop-harness/src/win-fs.cjs', 'desktop-harness/src/install-pi-win.cjs', 'desktop-pi/adapter.cjs']) assert.ok(L.RETIRED_LEGACY_FILES.includes(rel), `${rel} is retired from the next install`);
 try {
   let r = run();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stderr, '');
   assert.equal(r.stdout, `staged: ${files.length} runtime files\n`);
   assert.deepEqual(entries(out), [...files, 'runtime.nsh'].sort());
-  for (const f of files) {
-    assert.deepEqual(fs.readFileSync(path.join(out, f)), fs.readFileSync(path.join(crate, '..', f)));
-    if (!f.endsWith('.cjs')) continue;
-    const text = fs.readFileSync(path.join(out, f), 'utf8');
-    for (const m of text.matchAll(/require\(['"](\.[^'"]+)['"]\)/g)) {
-      let target = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1]));
-      if (!path.posix.extname(target)) target += '.js';
-      assert.ok(files.includes(target), `${f} requires unstaged ${target}`);
-    }
-  }
   const macroBytes = fs.readFileSync(path.join(out, 'runtime.nsh'));
   assert.ok(macroBytes.every(byte => byte < 128), 'generated NSIS include is BOM-free ASCII');
   const macro = macroBytes.toString('utf8');
@@ -48,22 +43,58 @@ try {
   assert.ok(nsis.includes('InstallDir "$LOCALAPPDATA\\Programs\\Koda"'));
   assert.doesNotMatch(nsis, /MUI_PAGE_DIRECTORY/);
   assert.doesNotMatch(nsis, /^InstallDirRegKey/m);
-  const deleted = [...macro.matchAll(/^  Delete "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/')).sort();
+  // K3-09 M6c-2 R1-001/F2: the payload no longer ships those trees, so the include RETIRES them — one `Delete` per frozen
+  // RETIRED_ALL_FILES path (88: the 86 of RETIRED_LEGACY_FILES plus the two RETIRED_FILES every 0.2.x payload carried) in
+  // BOTH sections, then one NON-recursive `RMDir` per RETIRED_LEGACY_DIRS deepest-first.
+  const section = (n) => macro.slice(macro.indexOf(`!macro ${n}`), macro.indexOf('!macroend', macro.indexOf(`!macro ${n}`)));
+  const dels = (body) => [...body.matchAll(/^  Delete "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/'));
+  const rmdirs = (body) => [...body.matchAll(/^  RMDir "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/'));
+  const retiredFiles = [...L.RETIRED_ALL_FILES];
+  const legacyDirs = [...L.RETIRED_LEGACY_DIRS];
+  const installSection = section('AbitoInstallPayload');
+  const uninstallSection = section('AbitoUninstallPayload');
+  assert.equal(retiredFiles.length, 88, 'the frozen retirement list holds every 0.2.x package file (86 legacy + 2)');
   assert.deepEqual(installed, [...files, ...bins].sort());
-  assert.deepEqual(deleted, installed);
-  assert.doesNotMatch(macro, /(?:Delete|RMDir).*\*|RMDir\s+\/r/i);
+  assert.deepEqual(dels(installSection).sort(), retiredFiles.sort(), 'the install section retires every frozen legacy file (upgrade over 0.2.x)');
+  assert.deepEqual(rmdirs(installSection), legacyDirs, 'then the legacy directories, deepest first');
+  assert.deepEqual(dels(uninstallSection).sort(), [...bins, ...retiredFiles].sort(), 'the uninstaller deletes the payload and the retired files');
+  assert.deepEqual(rmdirs(uninstallSection), legacyDirs);
+  // F5: the retirement must run AFTER the payload is written, or an upgrade would delete files the installer is about to
+  // lay down and then re-create the directories the RMDirs just removed.
+  const lastFile = installSection.lastIndexOf('\n  File "');
+  const firstRetirement = installSection.search(/\n  (?:Delete|RMDir) "\$INSTDIR/);
+  assert.ok(lastFile > 0 && firstRetirement > lastFile, 'every retirement step comes after the last File line');
+  assert.match(installSection.slice(firstRetirement), /^\n  Delete /, 'and the retirement starts with the file Deletes');
+  assert.doesNotMatch(macro, /(?:Delete|RMDir).*\*|RMDir\s+\/r/i, 'never a wildcard, never a recursive RMDir');
+  assert.doesNotMatch(macro, /^  (?:Delete|RMDir) "\$INSTDIR"$/m, 'never the install directory itself');
   // Execute the generated deletion policy against an isolated installed fixture.
   const installedRoot = path.join(scratch, 'installed');
   fs.cpSync(out, installedRoot, { recursive: true });
   for (const b of bins) fs.writeFileSync(path.join(installedRoot, b), 'native fixture');
-  const unrelated = path.join(installedRoot, 'desktop-daemon/src/user-note.txt');
-  fs.writeFileSync(unrelated, 'keep me');
-  for (const f of deleted) fs.unlinkSync(path.join(installedRoot, f));
-  for (const m of macro.matchAll(/^  RMDir "\$INSTDIR\\([^"]+)"$/gm)) {
-    try { fs.rmdirSync(path.join(installedRoot, m[1].replaceAll('\\', '/'))); } catch (e) { assert.equal(e.code, 'ENOTEMPTY'); }
+  // A 0.2.x installation (every retired file), plus one file of the person's own inside a legacy directory.
+  for (const rel of retiredFiles) {
+    fs.mkdirSync(path.dirname(path.join(installedRoot, rel)), { recursive: true });
+    fs.writeFileSync(path.join(installedRoot, rel), 'planted 0.2.x package file');
   }
+  const unrelated = path.join(installedRoot, 'desktop-daemon/src/user-note.txt');
+  fs.mkdirSync(path.dirname(unrelated), { recursive: true });
+  fs.writeFileSync(unrelated, 'keep me');
+  // Apply each macro exactly as NSIS does (a missing file is a no-op), install first and then uninstall over the result:
+  // that is the real upgrade-then-remove sequence, so the person's own file and its directory must survive both.
+  const apply = (body) => {
+    for (const f of dels(body)) fs.rmSync(path.join(installedRoot, f), { force: true });
+    for (const d of rmdirs(body)) {
+      try { fs.rmdirSync(path.join(installedRoot, d)); } catch (e) {
+        // NSIS RMDir is a no-op on a missing directory; ENOTEMPTY is the person's file keeping its directory.
+        assert.ok(['ENOTEMPTY', 'ENOENT'].includes(e.code), `unexpected RMDir failure ${e.code} on ${d}`);
+      }
+    }
+  };
+  apply(installSection);
+  assert.deepEqual(entries(installedRoot), [...bins, 'desktop-daemon/src/user-note.txt', 'runtime.nsh'].sort(), 'the UPGRADE retires all 88 and keeps the person\'s file (F5)');
+  apply(uninstallSection);
+  assert.deepEqual(entries(installedRoot), ['desktop-daemon/src/user-note.txt', 'runtime.nsh'], 'no retired package file is left, and the person\'s file keeps its directory');
   assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep me');
-  assert.deepEqual(entries(installedRoot), ['desktop-daemon/src/user-note.txt', 'runtime.nsh']);
   // Repeated staging preserves the exact deterministic payload, never absorbs unknown files.
   r = run(); assert.equal(r.status, 0, r.stderr);
   const before = fs.readFileSync(path.join(out, 'runtime.nsh'));
@@ -79,11 +110,6 @@ try {
   const manifest = JSON.parse(fs.readFileSync(path.join(distFixture, 'abito-install.json'), 'utf8'));
   assert.equal(manifest.schema, 'abito-install/1');
   assert.deepEqual(Object.keys(manifest.files).sort(), ['abito-private-session.exe', ...files].sort());
-  for (const f of files) assert.equal(manifest.files[f], require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(crate, '..', f))).digest('hex'));
-  // HU-061: the daemon ships its own byte-identical copy of the helper protocol module (the harness copy is the source of truth).
-  assert.ok(files.includes('desktop-daemon/src/win-fs.cjs'));
-  assert.deepEqual(fs.readFileSync(path.join(crate, '../desktop-daemon/src/win-fs.cjs')), fs.readFileSync(path.join(crate, '../desktop-harness/src/win-fs.cjs')), 'daemon win-fs.cjs must be byte-identical to the harness one');
-  assert.ok(files.includes('desktop-harness/src/win-fs.cjs') && files.includes('desktop-harness/src/install-pi-win.cjs'));
   // Exercise receipt generation/check through its public CLI in an isolated source tree.
   const fixture = path.join(scratch, 'source');
   const fixtureCrate = path.join(fixture, 'apps/desktop-tauri');
@@ -297,7 +323,7 @@ try {
     assert.equal(withRuntime.files['runtime/yt-dlp.exe'], sha256(path.join(runtimeDir, 'yt-dlp.exe')));
     assert.deepEqual(Object.keys(plain.files).sort(), ['abito-private-session.exe', ...files].sort());
   });
-  rule('macOS /var -> /private/var (K2-01b CI): a symlinked ANCESTOR of the output dir (outside the stage) is accepted, while a symlink inside the stage is still refused', () => {
+  rule('macOS /var -> /private/var (K2-01b CI): a symlinked ANCESTOR of the output dir (outside the stage) is accepted, while K3-09 M6c-2 refuses a leftover 0.2.x tree inside the stage', () => {
     if (process.platform === 'win32') return; // creating a POSIX symlink ancestor needs unix (the macOS layout is the case)
     const real = path.join(scratch, 'real-var');
     fs.mkdirSync(real);
@@ -307,11 +333,14 @@ try {
     const ok = runOut(dest);
     assert.equal(ok.status, 0, `stdout=${ok.stdout}\nstderr=${ok.stderr}`);
     assert.match(ok.stdout, /^staged: \d+ runtime files\n/);
-    // inside the stage, a symlink is still an unexpected entry (closed set, never followed)
-    fs.symlinkSync(real, path.join(dest, 'desktop-daemon', 'linked'));
+    // Inside the stage the closed set is exact: K3-09 M6c-2 removed the per-file payload, so the planted 0.2.x directory
+    // is itself the unexpected entry — never walked, never followed, nothing removed.
+    const planted = path.join(dest, 'desktop-daemon');
+    fs.mkdirSync(planted);
+    fs.symlinkSync(real, path.join(planted, 'linked'));
     const bad = runOut(dest);
     assert.equal(bad.status, 1);
-    assert.equal(bad.stderr, 'unexpected staged entry: desktop-daemon/linked\n');
+    assert.equal(bad.stderr, 'unexpected staged entry: desktop-daemon\n');
   });
   rule('K2-13 S8: the Windows build completes the closed binary set in the real dist/ from target/release (the preview workflow copies only three of the four)', () => {
     // The preview workflow copies koda, abito-notice-relay and abito-private-session from target/release

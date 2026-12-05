@@ -200,8 +200,8 @@ function fakeStage({ crateDir: _crateDir = crate } = {}) {
   return dir;
 }
 test('L42 F1 (retired in M6c-1): the hook installer and the Pi payload no longer ship at all', () => {
-  assert(Array.isArray(L.HARNESS_FILES) && L.HARNESS_FILES.includes('bin/koda-hook.cjs'), 'the frozen retired list still names it');
-  assert(L.PI_FILES.includes('pi-extension.ts') && !L.STAGED.includes('desktop-pi/pi-extension.ts'), 'and it does not ship');
+  assert(L.RETIRED_LEGACY_FILES.includes('desktop-harness/bin/koda-hook.cjs'), 'the frozen retired list still names it');
+  assert(L.RETIRED_LEGACY_FILES.includes('desktop-pi/pi-extension.ts') && !L.STAGED.includes('desktop-pi/pi-extension.ts'), 'and it does not ship');
   assert(!L.STAGED.includes('desktop-harness/bin/koda-hook.cjs'), 'M6c-1: the hook installer no longer ships');
   assert.deepEqual([...L.STAGED_DIRS], [], 'M6c-1: the stage creates no directory');
 });
@@ -231,8 +231,9 @@ test('M6c-1: the three package trees no longer ship, and their 86 files are froz
     for (const child of L.RETIRED_LEGACY_DIRS) if (child.startsWith(`${dir}/`)) assert.ok(L.RETIRED_LEGACY_DIRS.indexOf(child) < i, `${child} goes before ${dir}`);
     for (const file of L.RETIRED_LEGACY_FILES) if (file.startsWith(`${dir}/`) && path.posix.dirname(file) !== dir) assert.ok(L.RETIRED_LEGACY_DIRS.includes(path.posix.dirname(file)), `the directory of ${file} is retired too`);
   });
-  // ONE source of truth: the three names an old packager imports are views of the frozen list, not a second copy
-  assert.deepEqual([...L.DAEMON_FILES.map(f => `desktop-daemon/${f}`), ...L.HARNESS_FILES.map(f => `desktop-harness/${f}`), ...L.PI_FILES.map(f => `desktop-pi/${f}`)], [...L.RETIRED_LEGACY_FILES]);
+  // ONE source of truth: the 86 paths exist exactly once, in the frozen list, and no packaging/test module imports a
+  // per-tree name any more (K3-09 M6c-2 moved every consumer to RETIRED_LEGACY_FILES / L.STAGED).
+  assert.equal(L.RETIRED_LEGACY_FILES.length, 86);
   // and what an update or --uninstall retires is the two named retirements plus those 86, never a pattern
   assert.deepEqual([...L.RETIRED_ALL_FILES], [...L.RETIRED_FILES, ...L.RETIRED_LEGACY_FILES]);
   assert.equal(L.RETIRED_ALL_FILES.length, 88);
@@ -242,11 +243,38 @@ test('M6c-1: build.cjs stages exactly lib.cjs STAGED: no second list and no copy
   assert.doesNotMatch(src, /DAEMON_FILES|HARNESS_FILES|PI_FILES/, 'the build copies L.STAGED, never a package tree of its own');
   assert.doesNotMatch(src, /desktop-(daemon|harness|pi)'/, 'and it no longer reaches into those directories');
 });
+// K3-09 M6c-2: the three trees are FROZEN DATA (RETIRED_LEGACY_FILES), never payload. The macOS .app resources, the NSIS
+// payload and the validator/preview private directories were the last packagers staging them; this guard reads CODE, so a
+// future edit cannot re-add a tree to a packager (a comment may still name it and explain why it is gone).
+const codeOnly = (rel) => fs.readFileSync(path.join(crate, rel), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+test('M6c-2: no platform packager stages or imports the three retired trees; lib.cjs is their only owner', () => {
+  for (const rel of ['packaging/build.cjs', 'packaging/macos-config.cjs', 'packaging/windows/stage-runtime.cjs', 'packaging/validate.cjs', 'packaging/preview.cjs']) {
+    for (const dir of ['desktop-daemon', 'desktop-harness', 'desktop-pi']) assert.ok(!codeOnly(rel).includes(dir), `${rel} stages no ${dir}/ (retired by K3-09 M6c-1)`);
+    assert.doesNotMatch(codeOnly(rel), /DAEMON_FILES|HARNESS_FILES|PI_FILES/, `${rel} uses L.STAGED / L.RETIRED_LEGACY_FILES, never a tree list`);
+  }
+  // grep-style over every packaging/test-node module: nobody but packaging/lib.cjs names the three frozen literals. The
+  // guard file itself is skipped: it carries the search regexes, it is not a consumer of them.
+  const walk = (dir) => fs.readdirSync(path.join(crate, dir), { withFileTypes: true })
+    .flatMap(e => {
+      if (e.isDirectory()) return walk(`${dir}/${e.name}`);
+      return e.name.endsWith('.cjs') ? [`${dir}/${e.name}`] : [];
+    });
+  const owners = ['packaging/lib.cjs', 'test-node/packaging-check.cjs'];
+  const named = [...walk('packaging'), ...walk('test-node')].filter(rel => !owners.includes(rel) && /DAEMON_FILES|HARNESS_FILES|PI_FILES/.test(codeOnly(rel)));
+  assert.deepEqual(named, [], 'only packaging/lib.cjs owns the three frozen lists');
+  // ...and owning them means keeping them MODULE-PRIVATE: exporting a per-tree list again is exactly the shape that let a
+  // platform packager stage a whole tree, so it is a red test even though lib.cjs is allowed to name them.
+  const exported = fs.readFileSync(path.join(crate, 'packaging/lib.cjs'), 'utf8').match(/^module\.exports = \{[\s\S]*?\};$/m);
+  assert.ok(exported, 'lib.cjs still has one module.exports');
+  assert.doesNotMatch(exported[0], /DAEMON_FILES|HARNESS_FILES|PI_FILES/, 'the three per-tree names are not exported');
+  assert.ok(!fs.existsSync(path.join(crate, 'packaging/host-smoke.cjs')), 'the pre-install host smoke is gone: it ran the repo daemon CLI, which no longer ships');
+});
 test('K3-09 M1: Ajustes → Agentes runs the ENGINE entry, so no duplicate of it ships in the daemon stage', () => {
   // K3-09 M1 (S1): the route runs `<lib>/engine/src/agents-direct.cjs`, located by ABITO_ENGINE_DIR or the documented
   // prefix (engine/docs/PROTOCOL.md, «Engine locator and island directory»). A Koda copy staged here would be a SECOND
   // owner of the same install path, so it must neither exist nor ship (M6c-1: nothing of the daemon ships any more).
-  assert(!L.DAEMON_FILES.includes('src/agents-direct.cjs'), 'K3-09 M1: the daemon-free agent entry lives in the engine, it is not a Koda file');
+  assert(!L.RETIRED_LEGACY_FILES.includes('desktop-daemon/src/agents-direct.cjs'), 'K3-09 M1: the daemon-free agent entry lives in the engine, it is not a Koda file');
   assert(!L.STAGED.includes('desktop-daemon/src/agents-direct.cjs'));
   assert(!fs.existsSync(path.join(crate, '..', 'desktop-daemon', 'src', 'agents-direct.cjs')), 'the duplicate is DELETED, not only unstaged');
   // K2-13 T2c-2: the transcription helper still ships beside the island; the daemon modules that spawn it are retired.

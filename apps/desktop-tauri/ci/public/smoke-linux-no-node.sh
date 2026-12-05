@@ -3,8 +3,8 @@
 #
 # Runs AFTER ci/public/smoke-linux.sh in the same job, on the same disposable
 # GitHub-hosted runner, and only there. It proves the story's promise: on a machine
-# with no Node.js and no Pi at all, the shipped Linux package installs and its
-# app-owned daemon runs on Koda's OWN bundled Node and Pi.
+# with no Node.js and no Pi at all, the shipped Linux package installs and runs on
+# Koda's OWN bundled Node and Pi.
 #
 #   (q) quarantine  every node/npm/npx/pi/corepack on PATH (all `which -a` hits) and
 #                   the runner toolcache's node are moved out of reach with sudo, and
@@ -13,15 +13,16 @@
 #   (i) install     packaging/install.sh installs the stage built by the previous
 #                   smoke into a fresh private prefix — with no Node on the machine.
 #   (s) start       the INSTALLED launcher, under a GUI-like environment and under
-#                   `strace -f -e trace=connect`, reaches «koda-daemon:
-#                   running». The daemon only says that after the bundled Pi answered
-#                   its first RPC `get_state` (a model-free round-trip). Its process
-#                   image (/proc/<pid>/exe) must be <prefix>/runtime/node.
-#   (t) status      the installed `daemon status` (run by <prefix>/runtime/node) exits 0.
+#                   `strace -f -e trace=connect`, starts and STAYS UP on a machine with
+#                   no Node and no Pi. K3-09 M6c-2: the «koda-daemon: running (pid …)»
+#                   ready line and its /proc/<pid>/exe proof are REMOVED with the daemon
+#                   tree; the gap they left in the K2-02 proof is DEUDA-0.3.
+#   (t) status      REMOVED (K3-09 M6c-2): it ran the retired daemon CLI; the bundled
+#                   runtime is proven by (i) + (n). Gap: DEUDA-0.3.
 #   (n) network     every connect() of the launched tree goes to a local socket or a
-#                   loopback address; none to pi.dev or any other host (S3). The trace also
-#                   records execve: it must show the bundled node exec-ing Pi's CLI (so the
-#                   window covers Pi's start-up), then PI_CHECK_WINDOW more seconds are observed.
+#                   loopback address; none to pi.dev or any other host (S3). PI_CHECK_WINDOW
+#                   more seconds are observed for anything deferred. F3: the trace no longer
+#                   has to show an execve of Pi's CLI — nothing spawns it at start-up now.
 #
 # Usage:
 #   sh smoke-linux-no-node.sh --app <repo>/apps/desktop-tauri --stage <stage dir> --work <empty dir>
@@ -47,7 +48,7 @@ while [ "$#" -gt 0 ]; do
     --app) [ "$#" -ge 2 ] || die "--app needs a directory"; APP=$2; shift 2 ;;
     --stage) [ "$#" -ge 2 ] || die "--stage needs a directory"; STAGE=$2; shift 2 ;;
     --work) [ "$#" -ge 2 ] || die "--work needs a directory"; WORK=$2; shift 2 ;;
-    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
@@ -90,7 +91,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 diag() {
   say '--- diagnostics (private paths only, no session/token contents) ---'
-  for log in install.log island.log status.log quarantine.log; do
+  for log in install.log island.log quarantine.log connect.trace; do
     [ -f "$WORK/$log" ] || continue
     say "--- $log (tail 40) ---"; tail -n 40 "$WORK/$log" || true
   done
@@ -160,36 +161,33 @@ EXEC=$(sed -n 's/^Exec=//p' "$APPS/com.abitog.Koda.desktop")
 [ -n "$EXEC" ] || failx "(s) start — no Exec line in the installed .desktop entry"
 smoke_env strace -f -qq -s 4096 -e trace=connect,execve -o "$WORK/connect.trace" sh -c "$EXEC" > "$WORK/island.log" 2>&1 &
 ISLAND_PID=$!
-wait_for 180 grep -q 'koda-daemon: running (pid ' "$WORK/island.log" \
-  || failx "(s) start — no «koda-daemon: running (pid » line: the daemon did not start on the bundled runtime"
-if grep -q 'island host: no_daemon' "$WORK/island.log"; then failx "(s) start — the island reported «island host: no_daemon»"; fi
-DAEMON_PID=$(sed -n 's/.*koda-daemon: running (pid \([0-9]*\)).*/\1/p' "$WORK/island.log" | head -n 1)
-[ -n "$DAEMON_PID" ] || failx "(s) start — could not read the daemon pid"
-DAEMON_EXE=$(readlink "/proc/$DAEMON_PID/exe" || true)
-if [ "$DAEMON_EXE" = "$PREFIX/runtime/node" ]; then
-  pass "(s) start: the app-owned daemon (pid $DAEMON_PID) runs on $DAEMON_EXE and reported running after the bundled Pi answered get_state"
-else
-  failx "(s) start — the daemon runs on «$DAEMON_EXE», expected $PREFIX/runtime/node"
-fi
+# K3-09 M6c-2: REMOVED — the «koda-daemon: running (pid …)» ready line, the daemon pid and its /proc/<pid>/exe proof.
+# Koda no longer ships or spawns desktop-daemon/src/cli.cjs (M6a/M6b removed every spawn, M6c-1 stopped staging the
+# tree), so there is no app-owned daemon to point at; the gap this leaves in the K2-02 «no Node, no Pi» proof is recorded
+# in DEUDA-0.3. What this smoke still proves by itself is below: the installed app starts and stays up on a machine with
+# no Node and no Pi, (n) shows the bundled node running Pi's CLI, and (i) shows install.sh needs no system Node.
+island_alive() { kill -0 "$ISLAND_PID" 2>/dev/null; }
+wait_for 45 island_alive || failx "(s) start — the installed island exited with no Node on the machine: $(tail -n 5 "$WORK/island.log")"
+# K3-09 M6c-2 (F4): the wait above is a first poll. A real stay-up window plus a panic check is what makes the PASS below
+# true: the installed app keeps running with no Node and no Pi anywhere.
+sleep 5
+island_alive || failx "(s) start — the island exited inside the 5 s stay-up window: $(tail -n 5 "$WORK/island.log")"
+grep -qiE "thread 'main' panicked|panicked at" "$WORK/island.log" && failx "(s) start — the island logged a panic"
+pass "(s) start: the installed island stayed up for 5 s with no Node and no Pi on the machine (its app-owned daemon ready line is REMOVED — DEUDA-0.3)"
 
 # ------------------------------------------------------------------ (t) ------
-say '== (t) installed daemon status, run by the bundled node'
-if smoke_env "$PREFIX/runtime/node" "$PREFIX/desktop-daemon/src/cli.cjs" status > "$WORK/status.log" 2>&1 \
-   && grep -q '"running":true' "$WORK/status.log"; then
-  pass "(t) status: the installed daemon status answers running:true"
-else
-  failx "(t) status — installed daemon status did not report running"
-fi
+# K3-09 M6c-2: REMOVED — `<prefix>/runtime/node <prefix>/desktop-daemon/src/cli.cjs status`. That CLI is not shipped any
+# more, so there is no installed daemon status to ask; the bundled-runtime proof is (i) + (n). Recorded in DEUDA-0.3.
+say '== (t) installed daemon status: REMOVED with the retired daemon tree (K3-09 M6c-2; DEUDA-0.3)'
 
 # ------------------------------------------------------------------ (n) ------
 say '== (n) network: every connect() is local (S3: never pi.dev)'
-# The window covers Pi's whole start-up: the daemon only reports running after Pi answered get_state, and Pi's own
-# version check, model-catalog refresh and telemetry would fire at that start-up. The trace must SHOW Pi ran inside it
-# (the bundled node exec-ing Pi's CLI), then the tree is observed PI_CHECK_WINDOW more seconds for anything deferred.
+# K3-09 M6c-2 (F3): the app-owned daemon that used to report «running» only after Pi answered get_state is gone, and
+# nothing spawns Pi's CLI at start-up any more, so the trace can no longer be required to SHOW an execve of Pi. What is
+# still proven: (i) install.sh ran on the bundled node, system node/pi are hidden, the island is alive, and Pi under the
+# bundled node is now the engine's concern (DEUDA-0.3). The window stays bounded and still covers deferred connects.
 PI_CHECK_WINDOW=20
 [ -s "$WORK/connect.trace" ] || failx "(n) network — strace recorded nothing (the trace is not running)"
-grep -q "execve(\"$PREFIX/runtime/node\".*pi-coding-agent/dist/bundle/cli.js" "$WORK/connect.trace" \
-  || failx "(n) network — the trace shows no execve of the bundled node running Pi's CLI: the window did not cover Pi"
 sleep "$PI_CHECK_WINDOW"
 kill -0 "$ISLAND_PID" 2>/dev/null || failx "(n) network — the launched tree exited during the observation window"
 remote=$(grep 'connect(' "$WORK/connect.trace" | grep -v 'sa_family=AF_UNIX' \

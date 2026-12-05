@@ -1776,9 +1776,10 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
   `koda-launcher`, `koda-transcribe`, `koda.png`, `com.abitog.Koda.desktop`, `receipt.json` — plus
   `koda-runtime-linux-x64.tar.gz`, and it creates no directory at all. `packaging/build.cjs` copies `lib.cjs` `STAGED`
   and nothing else; the old lists stay in `lib.cjs` as frozen data (`RETIRED_LEGACY_FILES` / `RETIRED_LEGACY_DIRS`).
-- **Upgrading an installed 0.2.x:** `checkInstalledLayout` tolerates those 86 paths (a regular file at exactly that
-  relative path) and their seven directories (a real directory at exactly that path, never a link), so an update over a
-  0.2.0-0.2.2 prefix installs instead of refusing. The update then retires the 86 files one by one
+- **Upgrading an installed 0.2.x:** `checkInstalledLayout` tolerates those 88 paths (the 86 tree files plus the two
+  `RETIRED_FILES` of a real 0.2.x payload: a regular file at exactly that relative path) and their seven directories (a
+  real directory at exactly that path, never a link), so an update over a
+  0.2.0-0.2.2 prefix installs instead of refusing. The update then retires the 88 files one by one
   (`RETIRED_ALL_FILES`, regular files only: a symlink or a directory at such a path is left alone with a warning) and
   KEEPS the seven now-empty directories. `--uninstall` is the only place they are taken away: `rmdir`, deepest first,
   real and empty only, never `rm -r`, and silently — only a KEPT directory prints a note, and a file somebody else put in
