@@ -961,8 +961,7 @@ fn a_foreign_connected_broadcast_never_answers_a_labelled_restore() {
 }
 
 /// The 30/min secrets limit DOES answer the ask that earned it (labelled): that refusal is retryable, recorded nowhere,
-/// and it never deletes or marks anything.
-#[test]
+/// and it never deletes or marks anything.#[test]
 fn a_labelled_rate_limited_is_read_as_that_asks_own_refusal() {
     use crate::telegrammigration_wire::ConnEngine;
     use std::time::Duration;
@@ -979,5 +978,50 @@ fn a_labelled_rate_limited_is_read_as_that_asks_own_refusal() {
     assert_eq!(outcome, Outcome::RetryLater { retries_left: 2, code: Some(Code::RateLimited) }, "our own refusal, retryable");
     assert_eq!(keychain.snapshot(), untouched, "no credential was touched");
     assert_eq!(journal.load().expect("a readable state").and_then(|state| state.refused), None, "a retryable refusal is never recorded");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// R29 follow-up (verifier claim 7, R3-001/R4-001): an UNLABELLED `error` arriving before the probe's labelled reply must
+/// not resolve the probe as «old engine». Reading it as Absent re-opens the shape heuristic, the foreign
+/// `telegram_status{connected}` then answers the restore and the start ends `session_lost`. Here the error is an
+/// observation, the labelled reply confirms the connection, the restore carries OUR id and the broadcast never answers it.
+#[test]
+fn an_unlabelled_error_before_the_probe_reply_never_loses_the_correlation() {
+    use crate::telegrammigration_wire::ConnEngine;
+    use std::time::Duration;
+    let dir = fresh_dir("r29-foreign-error-before-probe");
+    let mut journal = FileState::new(&dir);
+    let keychain = FakeKeychain::complete();
+    let untouched = keychain.snapshot();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let lines = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let reply = tx.clone();
+    let sink = lines.clone();
+    let send = Box::new(move |line: &str| {
+        sink.borrow_mut().push(line.to_owned());
+        let id = serde_json::from_str::<Value>(line).ok().and_then(|request| request.get("reqId").cloned());
+        if line.contains("secret_status") {
+            // another request's refusal in a read of its own, BEFORE our labelled presence reply
+            if !reply.send(vec![error("bad_request")]).is_ok() {
+                return false;
+            }
+            let mut frame = status(false);
+            if let Some(id) = id {
+                frame["reqId"] = id;
+            }
+            return reply.send(vec![frame]).is_ok();
+        }
+        // the restore: another client's broadcast, unlabelled, where our answer would be
+        reply.send(vec![connected()]).is_ok()
+    });
+    let mut engine = ConnEngine::new(send, rx, Duration::from_millis(2));
+    let mut ports = Ports { keychain: &keychain, engine: &mut engine, journal: &mut journal, once: &Once::new() };
+    let outcome = run_once(&mut ports, RunInput { engine: EngineState::Reachable, telegram: TelegramState::Disconnected });
+    assert_eq!(outcome, Outcome::RetryLater { retries_left: 2, code: Some(Code::Unavailable) }, "never session_lost");
+    assert_eq!(keychain.snapshot(), untouched, "no credential was touched");
+    assert_eq!(journal.load().expect("a readable state").and_then(|state| state.refused), None, "nothing was recorded");
+    let asks = lines.borrow();
+    assert_eq!(asks.len(), 2, "presence + the restore nothing answered: {asks:?}");
+    assert!(asks.iter().all(|line| line.contains("\"reqId\":\"koda-")), "both asks carried OUR label: {asks:?}");
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -2261,6 +2261,8 @@ error.
   `Confirmed`; the same reply UNLABELLED ⇒ `Absent` (an engine older than 0.2.3, where every ask then goes out with no id
   and the shape heuristics decide exactly as before — every pre-R29 test passes unchanged). While `Unknown`, an ask that
   carries an id is matched strictly, so a restore is never accepted by the heuristics while the probe is in flight.
+  **Only a POSITIVE presence reply resolves the probe as `Absent`**: `secret_status`, that scope and name, with a
+  `present` field, unlabelled. An unlabelled `error` of ANY code does not — see «R29 limits, honestly».
 - **Strict means strict.** With `Confirmed`, a frame answers only if its top-level `reqId` is exactly the ask's: another
   client's `telegram_status{connected}` never answers (the R3-001/R4-001 case, pinned by
   `telegrammigration_host::tests::a_foreign_connected_broadcast_never_answers_a_labelled_restore`), a labelled frame with
@@ -2286,6 +2288,24 @@ error.
 - The probe makes the FIRST presence ask of each connection also the version detector. A connection that never asks
   presence never learns the answer, and every ask it sends is matched strictly — which fails safe (a lost answer, never a
   wrong one).
+- **Only a positive presence reply proves an old engine** (R29 follow-up, verifier claim 7 / R3-001/R4-001). An unlabelled
+  `error` was accepted as the probe's answer (`bad_request` matches the presence shape), which resolved the connection
+  `Absent` on an engine that DOES echo ids and re-opened the shape heuristic for the rest of the process — a foreign
+  `telegram_status{connected}` could then answer the restore. Now an unlabelled error is an OBSERVATION: it neither answers
+  the presence ask nor resolves the probe, and the probe keeps waiting for its labelled reply. Pinned by
+  `telegrammigration_wire::tests::an_unlabelled_error_never_resolves_the_probe_on_an_engine_that_echoes` and
+  `telegrammigration_host::tests::an_unlabelled_error_before_the_probe_reply_never_loses_the_correlation`.
+- **What an old engine that refuses the presence ask sees.** A peer whose presence ask is refused with an unlabelled
+  `bad_request` (no secret lane) or `unavailable` is now read as «not served»: the ask waits its timeout and reports the
+  retryable `unavailable` — it no longer reaches `NotNegotiated` from that `bad_request`. The connection stays `Unknown`
+  (strict), nothing is recorded and no credential is touched; the next START builds a new connection, so the probe is simply
+  repeated, and the retry budget bounds it (at most 3 starts, then `retry_budget_spent` and silence). There is no
+  strictness trap: with an `Unknown` presence the machine never reaches a restore, so no ask is ever left waiting on a
+  correlation that can never come.
+- **Residual known limit, not fixed here:** an unlabelled POSITIVE `secret_status` for `telegram`/`session` produced by
+  ANOTHER request of the same connection, arriving before our labelled reply, is indistinguishable from an old engine's
+  answer and does resolve the probe `Absent`. Nothing in production builds such a frame today — `status_line` is called
+  only by the migration, which always sends one id-carrying ask at a time.
 - **UNVERIFIED against a real engine**: everything here is JSON fixtures on a channel. The contract is the engine team's
   and was not exercised against `abito-core` 0.2.3 from this tree; no real session, keychain, credentials or Telegram
   account was touched. Windows and macOS are `cargo check` only.

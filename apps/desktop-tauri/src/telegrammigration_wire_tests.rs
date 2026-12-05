@@ -633,3 +633,41 @@ fn every_generated_request_id_fits_the_engines_own_rule_and_carries_no_secret() 
     }
     assert!(!format!("{seen:?}").contains("AQAAAAA"), "no session material can be in an id");
 }
+
+/// R29 follow-up: while the probe is unresolved an UNLABELLED `error` is an observation, whatever its code — it is not
+/// the probe's answer and it must not resolve the probe as «old engine». Only the POSITIVE presence reply of the asked
+/// secret does (the next test), so an engine that DOES echo ids and has a foreign `bad_request` in flight first is still
+/// discovered: the labelled reply answers and the connection ends `Confirmed`.
+#[test]
+fn an_unlabelled_error_never_resolves_the_probe_on_an_engine_that_echoes() {
+    let (send, rx, _) = scripted(vec![
+        // another request's refusal (or a peer without the secret lane), in a read of its own, BEFORE our labelled reply
+        vec![json!({ "type": "error", "code": "bad_request" })],
+        probe_echo("k-2"),
+        vec![json!({ "type": "telegram_status", "state": "connected" })],
+    ]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")), None, "an unlabelled error is never the probe's answer");
+    assert!(engine.req_id().is_some(), "the probe resolved nothing: the connection is still UNKNOWN, not Absent");
+    assert_eq!(engine.ask(&presence_with("k-2")).map(|burst| burst.len()), Some(1), "the labelled reply answers");
+    assert!(engine.req_id().is_some(), "and it ends CONFIRMED: the connection still mints ids");
+    assert_eq!(engine.ask(&restore_with("k-3")), None, "so a foreign broadcast never answers the restore");
+}
+
+/// Only unlabelled errors and then the deadline: the ask is NOT served (the retryable timeout path of before R29), the
+/// probe resolves NOTHING (Unknown, so the next ask carries an id and is matched strictly) and every error is kept as an
+/// observation. That is what an old engine answering `bad_request` to the presence ask sees — bounded and retryable, and
+/// the probe is simply repeated on the next connection.
+#[test]
+fn only_unlabelled_errors_then_a_timeout_leave_the_probe_unresolved_and_the_ask_not_served() {
+    let (tx, rx) = mpsc::channel();
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| {
+        reply.send(vec![json!({ "type": "error", "code": "bad_request" })]).is_ok()
+            && reply.send(vec![json!({ "type": "error", "code": "unavailable" })]).is_ok()
+    });
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")), None, "not served, retryable — never a proof and never Absent");
+    assert!(engine.req_id().is_some(), "the connection stays Unknown: the next ask is strict and carries an id");
+    assert_eq!(engine.broadcasts().len(), 2, "both refusals are observations");
+}

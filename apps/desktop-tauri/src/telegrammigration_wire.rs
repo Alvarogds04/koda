@@ -53,6 +53,12 @@
 //!   `Confirmed` (from there an answer is an exact id and nothing else); the same reply UNLABELLED means an engine older
 //!   than 0.2.3 (`Absent`: shape correlation, today's behaviour, byte for byte). While `Unknown`, an ask that carries an id
 //!   is matched STRICTLY — a restore is never accepted by the heuristics while the probe is in flight.
+//! - Only a POSITIVE presence reply resolves the probe as `Absent` ([`ConnEngine::old_engine_probe_reply`]): a
+//!   `secret_status` of the asked scope and name, with a `present` field, unlabelled. An unlabelled `error` of ANY code is
+//!   an observation — it neither answers the presence ask nor resolves the probe (R29 follow-up: a foreign `bad_request`
+//!   used to resolve it `Absent` on an engine that echoes ids, re-opening the shape heuristic for the whole process). So a
+//!   peer whose presence ask is refused with an unlabelled error is «not served»: the ask times out into the retryable
+//!   `unavailable`, the connection stays `Unknown` (strict) and the next START repeats the probe on a new connection.
 //! - A probe reply labelled with SOMEBODY ELSE'S id is never an answer, and it makes the connection `Confirmed` (strict):
 //!   an engine that labels its frames has the contract, so falling back to shape there would reintroduce R3-001 exactly
 //!   where ids are known to exist. That is the fail-safe reading of «Absent-with-suspicion».
@@ -70,6 +76,9 @@
 //! are unchanged and add no id. Nothing here was verified against a real engine: the fixtures are JSON. And the probe makes
 //! the FIRST presence ask of each connection also the version detector — a connection that never asks presence never
 //! learns the answer, and then every ask it sends is matched strictly, which fails safe (a lost answer, never a wrong one).
+//! RESIDUAL KNOWN LIMIT (documented, not fixed): an unlabelled POSITIVE `secret_status` for `telegram`/`session` built by
+//! ANOTHER request and arriving before our labelled reply is indistinguishable from an old engine's answer, and it does
+//! resolve the probe `Absent`; nothing in production builds one today (`status_line` is only called by the migration).
 //!
 //! U2 (not this unit) is what calls these: it maps the view, runs the executor once and publishes the notice.
 
@@ -368,8 +377,10 @@ impl<'a> ConnEngine<'a> {
     ///   frame labelled with ANOTHER id is a late reply of an earlier ask and never answers either.
     ///
     /// The ONE relaxation is the probe: while [`Echo`] is `Unknown`, the first presence ask is also the version detector,
-    /// and an engine older than 0.2.3 drops the field and answers exactly as it did before R29 — so that reply, and only
-    /// that one, is accepted unlabelled (and turns the connection `Absent`).
+    /// and an engine older than 0.2.3 drops the field and answers exactly as it did before R29 — so its POSITIVE presence
+    /// reply, and only that one, is accepted unlabelled (and turns the connection `Absent`). An unlabelled `error` is never
+    /// accepted there (R29 follow-up: it is not a presence reply, and taking it resolved the probe `Absent` on an engine that
+    /// echoes ids).
     fn answers(&self, expected: &Expected, req_id: Option<&str>, frame: &Value) -> bool {
         let Some(req_id) = req_id else {
             return expected.accepts(frame);
@@ -377,10 +388,26 @@ impl<'a> ConnEngine<'a> {
         if frame.get("reqId").and_then(Value::as_str) == Some(req_id) {
             return true;
         }
-        self.echo == Echo::Unknown
-            && matches!(expected, Expected::Presence { .. })
-            && frame.as_object().is_some_and(|object| !object.contains_key("reqId"))
-            && expected.accepts(frame)
+        self.echo == Echo::Unknown && Self::old_engine_probe_reply(expected, frame)
+    }
+
+    /// The ONE frame an UNRESOLVED probe may take as the answer of an engine older than 0.2.3 (R29 follow-up): the
+    /// POSITIVE presence reply of the secret that was asked — `secret_status`, that scope and name, with a `present` field
+    /// — and UNLABELLED.
+    ///
+    /// An `error` of ANY code is never it. A foreign `bad_request` of another request (or the peer without the secret lane)
+    /// would otherwise answer the probe in an earlier read than our labelled reply and resolve the connection `Absent` on an
+    /// engine that DOES echo ids, re-opening the shape heuristic (a foreign `telegram_status{connected}` could then answer a
+    /// restore). An unlabelled error is an observation: it neither answers the ask nor resolves the probe.
+    fn old_engine_probe_reply(expected: &Expected, frame: &Value) -> bool {
+        let Expected::Presence { scope, name } = expected else { return false };
+        if frame.as_object().is_some_and(|object| object.contains_key("reqId")) {
+            return false;
+        }
+        matches!(frame.get("type").and_then(Value::as_str), Some("secret_status"))
+            && frame.get("scope").and_then(Value::as_str) == Some(scope.as_str())
+            && frame.get("name").and_then(Value::as_str) == Some(name.as_str())
+            && frame.get("present").and_then(Value::as_bool).is_some()
     }
 
     /// The index of the frame of this burst that answers the ask, in arrival order — resolving the probe on the way.
@@ -391,13 +418,13 @@ impl<'a> ConnEngine<'a> {
             self.echo = Echo::Confirmed;
         }
         let index = burst.iter().position(|frame| self.answers(expected, req_id, frame))?;
-        // R29's probe: the first presence ask of a connection is also the version detector. Its reply arriving
-        // UNLABELLED is an engine older than 0.2.3 (`Absent`); a reply that echoed our id already turned it `Confirmed`
-        // above. No other ask and no other state resolves it.
+        // R29's probe: the first presence ask of a connection is also the version detector. Its POSITIVE presence reply
+        // arriving UNLABELLED is an engine older than 0.2.3 (`Absent`); a reply that echoed our id already turned it
+        // `Confirmed` above, and an unlabelled error never gets here (it is not accepted). No other ask and no other state
+        // resolves the probe.
         if self.echo == Echo::Unknown
             && req_id.is_some()
-            && matches!(expected, Expected::Presence { .. })
-            && burst[index].as_object().is_some_and(|object| !object.contains_key("reqId"))
+            && Self::old_engine_probe_reply(expected, &burst[index])
         {
             self.echo = Echo::Absent;
         }
