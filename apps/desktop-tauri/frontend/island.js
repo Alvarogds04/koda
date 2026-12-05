@@ -683,14 +683,16 @@
   // when it starts and writes NOTHING unless it is still the current one, so callback order can never decide.
   let foldEpoch = 0;
   const ANSWER_CONTROLS = 'button, input, textarea, select, form, [contenteditable="true"]';
-  // Only the answer GESTURE is exempt: a click/submit on one of the card's controls, or the Enter/digit key it handles. A wheel,
-  // a scroll or any other event over the very same button is the human touching the window, not answering it.
+  // Only the answer GESTURE is exempt, and a real one is a sequence on the card's own controls: a button is pointerdown → click,
+  // the free-text answer is typing (input) → Enter/submit. A wheel, or any event over anything else, is the human touching the
+  // window, not answering it.
+  const ANSWER_EVENTS = new Set(['pointerdown', 'click', 'submit', 'input']);
   const answerGesture = event => {
     const target = event && event.target;
     if (!target || typeof target.closest !== 'function' || target.closest('#question') === null) return false;
     if (!target.closest(ANSWER_CONTROLS)) return false;
-    if (event.type === 'click' || event.type === 'submit') return true;
-    return event.type === 'keydown' && (event.key === 'Enter' || /^[1-9]$/.test(String(event.key)));
+    if (event.type === 'keydown') return event.key === 'Enter' || /^[1-9]$/.test(String(event.key));
+    return ANSWER_EVENTS.has(event.type);
   };
   function clearAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } askFoldMs = 0; }
   function armAskFold() {

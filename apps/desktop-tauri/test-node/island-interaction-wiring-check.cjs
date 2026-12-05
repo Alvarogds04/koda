@@ -274,8 +274,18 @@ function engagementFixture(openOnHover, options) {
     compactView(detail) { fire(documentListeners, 'abito:compact-view', { type: 'abito:compact-view', detail }); },
     release() { fire(windowListeners, 'pointerup', pointer({ type: 'pointerup' })); },
     click() { fire(documentListeners, 'click', pointer({ type: 'click' })); },
-    // K3-11: the answer gesture is a control INSIDE the card (a button/field), so both selectors must match
-    answer() { fire(documentListeners, 'click', pointer({ type: 'click', target: { closest: sel => (sel === '#question' || String(sel).startsWith('button') ? {} : null) } })); },
+    // K3-11/R1-001: the REAL answer sequence on the card's own controls — a button is pointerdown → click, the free-text answer is
+    // typing (input) → Enter. Both selectors match: it is a control inside #question.
+    answer(kind = 'click') {
+      const control = { closest: () => ({}) };
+      const types = kind === 'text' ? ['input', 'keydown'] : ['pointerdown', 'click'];
+      for (const type of types) fire(documentListeners, type, pointer({ type, target: control, key: type === 'keydown' ? 'Enter' : undefined }));
+    },
+    // …and the same gesture with a wheel over the very same control in the middle: a wheel is never an answer
+    answerWithWheel() {
+      const control = { closest: () => ({}) };
+      for (const type of ['pointerdown', 'wheel', 'click']) fire(documentListeners, type, pointer({ type, target: control }));
+    },
     // K3-11/R1-002: a trusted gesture inside the card that is NOT one of its answer controls (a wheel, a click on the text)
     gestureInCard(type, onControl = false) { fire(documentListeners, type, { type, isTrusted: true, target: { closest: sel => (sel === '#question' || (onControl && String(sel).startsWith('button')) ? {} : null) } }); },
     defer(kind) { defer(kind); },
@@ -675,6 +685,18 @@ test('K3-11 (REG-002): a late success never clears the marker of a newer reveal'
   f.settle('autoClose', true); // the old close's success lands late
   f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000); // the new confirmed answer
   assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 2, 'the newer reveal still folds');
+});
+test('K3-11 (R1-001/R3-001/R4-001): a REAL answer sequence arms the fold; a wheel inside it is engagement', () => {
+  const armed = kind => {
+    const f = engagementFixture(false); f.mutate(); f.seed('compact');
+    revealOnFolded(f); f.seed('expanded');
+    if (kind === 'text') f.answer('text'); else if (kind === 'wheel') f.answerWithWheel(); else f.answer();
+    f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+    return f.desktopCalls.filter(c => c === 'autoClose').length;
+  };
+  assert.equal(armed('click'), 1, 'pointerdown → click on the button, then the confirmed answer: it folds');
+  assert.equal(armed('text'), 1, 'typing in the answer field → Enter, then the confirmed answer: it folds');
+  assert.equal(armed('wheel'), 0, 'a wheel over the same button in the middle of the gesture is not an answer');
 });
 test('K3-11 (R3-003/R4-002): an engagement during the reveal keeps the island the human\'s', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('compact');
