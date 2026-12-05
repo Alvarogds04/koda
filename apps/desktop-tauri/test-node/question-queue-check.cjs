@@ -489,15 +489,15 @@ test('K3-11 (6): a permission (approval) behaves exactly like a question', async
   assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: 3000 }]);
 });
 
-test('K3-11 (7): a request that expires with nothing left also settles, but a problem outcome is never folded over', async () => {
+test('K3-11 (7): only a CONFIRMED answer asks for the fold — an expiry, a cancel or a problem outcome never does', async () => {
   const gone = boot(state(pA()));
   await gone.settle();
   await gone.push(state(null, [], { notice: 'expired' }));
-  assert.deepEqual(foldEvents(gone), [{ pending: false, foldAfterMs: 3000 }], 'expired counts as answered when nothing is left');
-  const lost = boot(state(pA()));
-  await lost.settle();
-  await lost.push(state(null, [], { notice: 'ack_lost' })); // a persistent (4 s) problem outcome: the human must read it
-  assert.deepEqual(foldEvents(lost), [{ pending: false, foldAfterMs: null }], 'never fold over a problem the human has to see');
+  assert.deepEqual(foldEvents(gone), [{ pending: false, foldAfterMs: null }], 'an expiry is not an answer: the inactivity fold covers it');
+  for (const notice of ['cancelled', 'ack_lost']) {
+    const h = boot(state(pA())); await h.settle(); await h.push(state(null, [], { notice }));
+    assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: null }], `${notice} never asks for the fold`);
+  }
 });
 
 test('K3-11 (c): a pending island-agent ask keeps the merged fact pending after the question lane empties', async () => {

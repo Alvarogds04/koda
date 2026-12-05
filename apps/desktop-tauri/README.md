@@ -2642,13 +2642,13 @@ the UI sends these asks.
 
 ## K3-11 — an island the ask notice opened folds itself back
 
-- **When:** after the LAST question or permission of the whole app (any agent, any conversation) is answered, an island the ask
-  NOTICE opened folds back to the pill 3000 ms after the «Recibida» confirmation. Never an island the human had open when the first
-  ask arrived, never one they touched in any other way (click, key, typing in the chat, wheel), never with «Nunca»
-  (`auto_close_seconds = 0`).
+- **When:** only a **confirmed** answer to the LAST question or permission of the whole app folds an island the ask NOTICE opened,
+  3000 ms after «Recibida»: an expiry, a cancel or an agent-closed question never does (the inactivity fold covers those). Never an
+  island the human had open, nor one touched other than with the card's answer controls, nor with «Nunca» (`auto_close_seconds = 0`).
 - **One merged fact:** `frontend/notify.js` publishes `abito:asks-pending` from BOTH lanes it draws (QP/1 question and
   `island-agent/1` asks); `frontend/island.js` owns the «the ask opened it» marker and the timer and folds through the same
-  atomically guarded `autoClose` verb as every other fold. **Host safety net:** `auto_close_verdict` protects the island-agent lane
+  atomically guarded `autoClose` verb as every other fold — a refusal keeps the marker and the fold is owed, then re-armed when the
+  host's approval card or standing request clears (no data is folded away). **Host safety net:** `auto_close_verdict` protects the island-agent lane
   too (`chathost::ask_pending`, fed from the `chat:state` projection the card reads) and the tray's «Espera tu sí» covers both.
 - **Honest limits:** Linux only, over a fake DOM (`test-node/question-queue-check.cjs`,
   `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`); the fold was never

@@ -85,11 +85,12 @@
     const boot = mergedPending === null;
     mergedPending = pending;
     if (boot) return; // nothing happened yet: a boot replay never asks for a fold
-    // foldAfterMs: the «Recibida» confirmation's own 3 s. A PROBLEM outcome (the 4 s persistent ones) is never folded over: the
-    // human has to be able to read «Sin confirmar»/«Rechazada».
+    // R1-001 (review-21f2add37040174f): only a CONFIRMED answer — the «Recibida» outcome after the human's own answer — asks for the
+    // fold, with the confirmation's own 3 s. An expiry, a cancel, an agent closing its question or a problem outcome leaves an idle
+    // notice-opened island to the inactivity fold it already has.
     const outcome = !pending && view && view.outcome ? view.outcome : null;
     document.dispatchEvent(new CustomEvent('abito:asks-pending', {
-      detail: { pending, foldAfterMs: pending || (outcome && outcome.persistent) ? null : OUTCOME_MS },
+      detail: { pending, foldAfterMs: outcome && outcome.outcome === 'answered' ? OUTCOME_MS : null },
     }));
   }
   // an ask answered from this card sends ONCE: the id is marked before the write and a second gesture sends nothing

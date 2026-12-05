@@ -148,12 +148,16 @@ function engagementFixture(openOnHover, options) {
   let snapshotState = { state: 'compact', notices: [], card: null, request: null,
     revision: 1, motionOverride: false, unavailable: false };
   const desktopHandlers = [];
+  // R3-001/R4-002: a deferred host verb lets a test decide WHEN (and whether) expand/autoClose settles
+  const deferred = { expand: null, autoClose: null }, lastDeferred = { expand: null, autoClose: null };
+  const defer = kind => { const d = { ok: null, fail: null, then(ok, fail) { d.ok = ok; d.fail = fail; return d; }, catch() { return d; } }; deferred[kind] = d; return d; };
+  const takeDeferred = kind => { const d = deferred[kind]; if (!d) return null; deferred[kind] = null; lastDeferred[kind] = d; return d; };
   const desktop = {
     onState(fn) { desktopHandlers.push(fn); return () => {}; },
     snapshot() { return resolved(snapshotState); },
-    expand() { desktopCalls.push('expand'); return resolved(snapshotState); },
+    expand() { desktopCalls.push('expand'); return takeDeferred('expand') || resolved(snapshotState); },
     close() { desktopCalls.push('close'); return resolved(snapshotState); },
-    autoClose() { desktopCalls.push('autoClose'); return resolved(snapshotState); },
+    autoClose() { desktopCalls.push('autoClose'); return takeDeferred('autoClose') || resolved(snapshotState); },
     dismiss(id) { desktopCalls.push('dismiss'); dismissed.push(id); return resolved(snapshotState); },
     click() { return resolved(snapshotState); },
     allow() { return resolved(snapshotState); },
@@ -270,8 +274,12 @@ function engagementFixture(openOnHover, options) {
     compactView(detail) { fire(documentListeners, 'abito:compact-view', { type: 'abito:compact-view', detail }); },
     release() { fire(windowListeners, 'pointerup', pointer({ type: 'pointerup' })); },
     click() { fire(documentListeners, 'click', pointer({ type: 'click' })); },
-    // K3-11: a click INSIDE the question card is the answer gesture; the shipped handlers see it through closest('#question')
-    answer() { fire(documentListeners, 'click', pointer({ type: 'click', target: { closest: sel => (sel === '#question' ? {} : null) } })); },
+    // K3-11: the answer gesture is a control INSIDE the card (a button/field), so both selectors must match
+    answer() { fire(documentListeners, 'click', pointer({ type: 'click', target: { closest: sel => (sel === '#question' || String(sel).startsWith('button') ? {} : null) } })); },
+    // K3-11/R1-002: a trusted gesture inside the card that is NOT one of its answer controls (a wheel, a click on the text)
+    gestureInCard(type) { fire(documentListeners, type, { type, isTrusted: true, target: { closest: sel => (sel === '#question' ? {} : null) } }); },
+    defer(kind) { defer(kind); },
+    settle(kind, ok = true) { const d = lastDeferred[kind]; assert.ok(d, `a deferred ${kind} was really requested`); d[ok ? 'ok' : 'fail'](); },
     // K3-11: the merged pending fact notify.js publishes for both lanes, and a typed character in the chat field
     asks(detail) { fire(documentListeners, 'abito:asks-pending', { type: 'abito:asks-pending', detail }); },
     question(detail) { fire(documentListeners, 'abito:question', { type: 'abito:question', detail }); },
@@ -618,6 +626,45 @@ test('K3-11 (5): «Nunca» (auto_close_seconds 0) means do not fold after answer
   assert.equal(f.desktopCalls.includes('autoClose'), false, 'and the inactivity fold is off too, as before');
 });
 
+test('K3-11 (R1-002): a wheel or a key inside the card that is not an answer clears «the ask opened it»', () => {
+  for (const gesture of ['wheel', 'keydown']) {
+    const f = engagementFixture(false); f.mutate(); f.seed('compact');
+    revealOnFolded(f); f.seed('expanded');
+    f.gestureInCard(gesture); // scrolling or a key on the card's text: reading, not answering
+    f.asks({ pending: false, foldAfterMs: 3000 });
+    f.advance(3000);
+    assert.equal(f.desktopCalls.includes('autoClose'), false, `${gesture}: the human touched the window`);
+  }
+});
+test('K3-11 (R3-001/R4-001): a fold the host refuses is owed, not lost, and happens when the host card clears', () => {
+  const hostCard = () => ({ operation: 'Escribir en notas', state: 'pending', reason: null, expires_at: new Date(Date.now() + 60000).toISOString() });
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.defer('autoClose');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000);
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'the fold is attempted');
+  f.settle('autoClose', false); // the host refuses: an approval card still waits for the human
+  f.update({ card: hostCard() });
+  f.advance(3000);
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'no blind retry while the card waits');
+  f.update({ card: null }); // the human resolved the approval
+  f.advance(2999);
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'the same 3000 ms rule after it clears');
+  f.advance(1);
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 2, 'the owed fold happens now');
+});
+test('K3-11 (R3-003/R4-002): an engagement during the reveal keeps the island the human\'s', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  f.defer('expand');
+  f.question({ show: true, reveal: true }); // the ask is opening it...
+  f.click();                                // ...and the human clicks something else meanwhile
+  f.settle('expand');                       // the expand completes AFTER that engagement
+  f.seed('expanded');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, '«the ask opened it» is never resurrected');
+});
 // ---- live diagnosis: the controller's «why» is published on the capsule so the preview can be READ (human: «no se cumple») -------
 test('C1 syncInteraction publishes capsule.dataset.autoClose = the controller\'s why, and the hover re-read, on every sync', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('expanded');

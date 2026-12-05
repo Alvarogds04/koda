@@ -673,38 +673,46 @@
   // ---- K3-11 «Koda se minimiza sola si no queda nada pendiente» -------------------------------
   // notify.js publishes the merged pending fact of BOTH question lanes (`abito:asks-pending`); the fold is decided HERE, where the
   // saved preference, the reveal and the human's own engagement live. Only an island the ask NOTICE opened is folded: one the human
-  // had open, or touched in any way that is not answering the card (a click, a key, typing in the chat, the wheel), is the human's
+  // had open, or touched in any way other than the card's OWN answer controls (a wheel or a key on its text is engagement), is theirs
   // and stays open. The fold is the same atomically guarded `autoClose` verb every other fold uses: the host still refuses while
   // any protected lane waits, and it never hides or closes.
   let openedByAsk = false; // the ask notice revealed this island for the batch waiting now
-  let askFoldTimer = null;
-  const questionRoot = $('question');
-  const inQuestionCard = event => {
+  let askFoldTimer = null, askFoldOwed = false, askFoldDelay = 0, engagementEpoch = 0;
+  const ANSWER_CONTROLS = 'button, input, textarea, select, form, [contenteditable="true"]';
+  const answerGesture = event => {
     const target = event && event.target;
-    if (!target) return false;
-    if (typeof target.closest === 'function') return target.closest('#question') !== null;
-    return !!questionRoot && typeof questionRoot.contains === 'function' && questionRoot.contains(target);
+    if (!target || typeof target.closest !== 'function') return false;
+    return target.closest('#question') !== null && target.closest(ANSWER_CONTROLS) !== null;
   };
-  function cancelAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } }
-  function foldAfterAsk(delayMs) {
-    cancelAskFold();
+  function clearAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } askFoldOwed = false; }
+  function armAskFold() {
+    clearAskFold();
     // No controller means no known preference: fail closed, never fold on a guess.
-    if (!openedByAsk || !interaction || !Number.isFinite(delayMs)) return;
+    if (!openedByAsk || !interaction) return;
     if (interaction.snapshot().preferences.autoCloseSeconds === 0) return; // «Nunca»: also after answering
+    // The host facts the page already draws (an approval card, a standing request): while either waits the fold is OWED, and
+    // resolving it is the release — no new host signal is needed.
+    if (current && (pendingCard(current.card) || !!current.request)) { askFoldOwed = true; return; }
     askFoldTimer = setTimeout(() => {
-      askFoldTimer = null; openedByAsk = false;
-      if (window.desktop && typeof window.desktop.autoClose === 'function') window.desktop.autoClose().catch(() => {});
-    }, delayMs);
+      askFoldTimer = null;
+      const close = window.desktop && window.desktop.autoClose;
+      if (typeof close !== 'function') return;
+      // A refusal means something still waits: keep the marker and the debt, and the host's transition re-arms it.
+      close.call(window.desktop).then(() => { openedByAsk = false; }, () => { askFoldOwed = true; });
+    }, askFoldDelay);
   }
-  // ONE rule, ONE number: notify.js sends `foldAfterMs` only when NOTHING waits in any lane (and never over a problem outcome), so
-  // anything else — a new question, another agent's ask, a permission card — arrives as `null` and cancels what was scheduled.
-  document.addEventListener('abito:asks-pending', event => {
-    const detail = (event && event.detail) || {};
-    foldAfterAsk(detail.foldAfterMs);
-  });
+  // ONE number: notify.js sends `foldAfterMs` only for a CONFIRMED answer, so anything else (a new question, another agent's ask,
+  // an expiry, a cancel, a problem outcome) arrives as `null` and cancels whatever was scheduled.
+  function foldAfterAsk(delayMs) {
+    clearAskFold();
+    if (!Number.isFinite(delayMs)) return;
+    askFoldDelay = delayMs;
+    armAskFold();
+  }
+  document.addEventListener('abito:asks-pending', event => foldAfterAsk((event && event.detail || {}).foldAfterMs));
   for (const type of ['click', 'keydown', 'input', 'pointerdown', 'wheel']) document.addEventListener(type, event => {
-    if (!event || event.isTrusted !== true || inQuestionCard(event)) return;
-    openedByAsk = false; cancelAskFold();
+    if (!event || event.isTrusted !== true || answerGesture(event)) return;
+    openedByAsk = false; engagementEpoch += 1; clearAskFold();
   }, true);
   const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
   const NON_TEXT_INPUT = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
@@ -986,10 +994,11 @@
     if (action !== 'expand') return;
     if (!window.desktop || typeof window.desktop.expand !== 'function') return;
     revealFlight = true; // one host call at a time; the spring itself is interruptible
+    const epoch = engagementEpoch; // K3-11/R4-002: an engagement DURING the expand keeps the island the human's
     window.desktop.expand().then(snap => {
       revealFlight = false;
       // K3-11: only a question that REVEALED the island opened it: that batch folds back once nothing waits.
-      if (question) openedByAsk = true;
+      if (question && epoch === engagementEpoch) openedByAsk = true;
       if (snap) { current = snap; syncToggle(snap.state); }
     }, () => { revealFlight = false; });
   }
@@ -1252,8 +1261,8 @@
     $('card-conn-word').textContent = shown.word;
   }
   if (window.desktop) {
-    try { window.desktop.onState(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); syncInteraction(); }); } catch { /* facade optional */ }
-    try { window.desktop.snapshot().then(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); soundCue('firstSnapshotRendered'); syncInteraction(); }, () => {}); } catch { /* facade optional */ }
+    try { window.desktop.onState(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); syncInteraction(); if (askFoldOwed) armAskFold(); }); } catch { /* facade optional */ }
+    try { window.desktop.snapshot().then(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); soundCue('firstSnapshotRendered'); syncInteraction(); if (askFoldOwed) armAskFold(); }, () => {}); } catch { /* facade optional */ }
   }
   // #305: the global shortcut status (READ only: changing it is the settings panel's job, #308).
   function paintHotkey(view) {
@@ -1634,7 +1643,8 @@
       if (capsule.dataset.phase === 'expanded' && current?.state !== 'hidden') return;
       if (!window.desktop || typeof window.desktop.expand !== 'function') return;
       // K3-11: the ask (its toast, its reveal) opened a folded island: answering folds it back once nothing waits.
-      return window.desktop.expand().then(snap => { openedByAsk = true; if (snap) { current = snap; syncToggle(snap.state); } }, () => {});
+      const epoch = engagementEpoch; // …unless the human engaged while this expand was in flight (R4-002)
+      return window.desktop.expand().then(snap => { if (epoch === engagementEpoch) openedByAsk = true; if (snap) { current = snap; syncToggle(snap.state); } }, () => {});
     });
   }
   // S2/S3 (02 compacta A, 03 alerta A): the compact pill's width follows what it shows; the layout module computes it from real data.
