@@ -1097,3 +1097,63 @@ fn labels_are_measured_in_utf16_units_like_the_daemon() {
     assert!(parse_ui_command(&frame("a".repeat(80))).is_ok());
     assert!(parse_ui_command(&frame("a".repeat(81))).is_err());
 }
+
+// ---- R29: the request id the engine echoes (README «R29 reqId contract») -------------------------------------------
+
+const SESSION_CANARY: &str = "AQAAAAAabcdef0123456789+/base64sessionstring==";
+
+/// The engine's own rule, spelled as the engine spells it: 1–64 UTF-16 code units, each `0x20`–`0x7E`, decided by a
+/// char-code loop — never trimmed, never a regex, spaces allowed, LF/CR/NUL/TAB refused.
+#[test]
+fn the_req_id_rule_is_exactly_the_engines_own() {
+    for ok in ["a", "s-1", "koda-0123abcd-7", "with spaces are fine", &"x".repeat(64), " ", "~", "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}"] {
+        assert!(req_id_ok(ok), "{ok:?}");
+    }
+    for bad in ["", &"x".repeat(65), "line\nfeed", "carriage\rreturn", "nul\0byte", "tab\there", "ñ", "é", "\u{7f}", "\u{1f}", "zero\u{200b}width"] {
+        assert!(!req_id_ok(bad), "{bad:?}");
+    }
+    // nothing is ever trimmed: the spaces ARE characters of the id
+    assert!(req_id_ok("  padded  "));
+}
+
+/// The id travels ONLY on the verbs the engine accepts it on, and an off-contract id is never sent: the frame stays
+/// byte-identical to what the engine got before R29, so an engine without the field answers exactly as it did.
+#[test]
+fn a_req_id_travels_only_on_the_verbs_that_accept_it() {
+    let id = SecretId::telegram_session();
+    assert_eq!(id.status_line(), "{\"type\":\"secret_status\",\"scope\":\"telegram\",\"name\":\"session\"}\n");
+    assert_eq!(
+        id.status_line_with(Some("s-1")),
+        "{\"type\":\"secret_status\",\"scope\":\"telegram\",\"name\":\"session\",\"reqId\":\"s-1\"}\n"
+    );
+    let session = SecretValue::new(SESSION_CANARY).expect("a carriable value");
+    let restore = |req_id: Option<&str>| restore_line_with(20405128, "8f3c1d9ae2b74c05d61fa8b3c0e7d294", &session, req_id);
+    assert_eq!(
+        restore(Some("r-1")).expect("a carriable triple"),
+        format!("{{\"type\":\"telegram_session_restore\",\"apiId\":20405128,\"apiHash\":\"8f3c1d9ae2b74c05d61fa8b3c0e7d294\",\"session\":\"{SESSION_CANARY}\",\"reqId\":\"r-1\"}}\n")
+    );
+    // MISSING reqId: byte-identical to before R29
+    assert_eq!(
+        restore(None).expect("a carriable triple"),
+        format!("{{\"type\":\"telegram_session_restore\",\"apiId\":20405128,\"apiHash\":\"8f3c1d9ae2b74c05d61fa8b3c0e7d294\",\"session\":\"{SESSION_CANARY}\"}}\n")
+    );
+    // MISSING reqId: byte-identical to before R29 — including through the no-argument builders every older caller uses
+    assert_eq!(id.status_line(), id.status_line_with(None));
+    assert_eq!(
+        restore(None).expect("a carriable triple"),
+        restore_line(20405128, "8f3c1d9ae2b74c05d61fa8b3c0e7d294", &session).expect("a carriable triple")
+    );
+    // an off-contract id never reaches the wire (the engine would refuse the WHOLE frame)
+    for bad in [String::new(), "x".repeat(65), "ñ".to_owned(), "a\nb".to_owned()] {
+        assert_eq!(id.status_line_with(Some(&bad)), id.status_line(), "{bad:?}");
+        assert_eq!(restore(Some(&bad)), restore(None), "{bad:?}");
+    }
+    // the closed verb list is the contract's, and a verb OUTSIDE it never gets the field
+    assert_eq!(REQ_ID_VERBS.len(), 9);
+    for verb in REQ_ID_VERBS {
+        assert_eq!(req_id_field(verb, Some("koda-1-1")), ",\"reqId\":\"koda-1-1\"", "{verb}");
+    }
+    for verb in ["status", "send", "steer", "upload", "agents_list", "hooks_result", "settings_get"] {
+        assert_eq!(req_id_field(verb, Some("koda-1-1")), "", "{verb}");
+    }
+}

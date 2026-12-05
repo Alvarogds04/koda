@@ -905,3 +905,79 @@ fn a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_rec
     assert_eq!(keychain.snapshot(), untouched);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---- R29: the echoed request id closes R3-001/R4-001 ---------------------------------------------------------------
+
+/// An ECHO engine (R29): the presence ask is answered absent, LABELLED with the very id its line carried, and the restore
+/// ask is answered with `restore_frames` — labelled too when `label_restore` (another client's broadcast leaves it false).
+/// Every line written is recorded so a test can read what left.
+fn echo_send(
+    reply: std::sync::mpsc::Sender<Vec<Value>>,
+    lines: std::rc::Rc<RefCell<Vec<String>>>,
+    restore_frames: Vec<Value>,
+    label_restore: bool,
+) -> Box<dyn FnMut(&str) -> bool> {
+    Box::new(move |line: &str| {
+        lines.borrow_mut().push(line.to_owned());
+        let id = serde_json::from_str::<Value>(line).ok().and_then(|request| request.get("reqId").cloned());
+        let (mut frames, labelled) = if line.contains("secret_status") {
+            (vec![status(false)], true)
+        } else {
+            (restore_frames.clone(), label_restore)
+        };
+        if let (Some(id), true) = (id, labelled) {
+            for frame in frames.iter_mut().filter_map(Value::as_object_mut) {
+                frame.insert("reqId".to_owned(), id.clone());
+            }
+        }
+        reply.send(frames).is_ok()
+    })
+}
+
+/// THE case R29 exists for (R3-001/R4-001): the engine echoes ids, and another client's `telegram_status{connected}`
+/// arrives where the answer to our restore would. It is a BROADCAST — it never answers, nothing is recorded, the keychain
+/// is untouched and the start ends as the retryable `unavailable` it is, never as «restore done».
+#[test]
+fn a_foreign_connected_broadcast_never_answers_a_labelled_restore() {
+    use crate::telegrammigration_wire::ConnEngine;
+    use std::time::Duration;
+    let dir = fresh_dir("r29-foreign-broadcast");
+    let mut journal = FileState::new(&dir);
+    let keychain = FakeKeychain::complete();
+    let untouched = keychain.snapshot();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let lines = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let send = echo_send(tx, lines.clone(), vec![connected()], false);
+    let mut engine = ConnEngine::new(send, rx, Duration::from_millis(2));
+    let mut ports = Ports { keychain: &keychain, engine: &mut engine, journal: &mut journal, once: &Once::new() };
+    let outcome = run_once(&mut ports, RunInput { engine: EngineState::Reachable, telegram: TelegramState::Disconnected });
+    assert_eq!(outcome, Outcome::RetryLater { retries_left: 2, code: Some(Code::Unavailable) }, "a broadcast is never an answer");
+    assert_eq!(keychain.snapshot(), untouched, "no credential was touched");
+    assert_eq!(journal.load().expect("a readable state").and_then(|state| state.refused), None, "nothing was recorded");
+    let asks = lines.borrow();
+    assert_eq!(asks.len(), 2, "the presence ask and the restore nothing answered: {asks:?}");
+    assert!(asks.iter().all(|line| line.contains("\"reqId\":\"koda-")), "both asks carried OUR label: {asks:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The 30/min secrets limit DOES answer the ask that earned it (labelled): that refusal is retryable, recorded nowhere,
+/// and it never deletes or marks anything.
+#[test]
+fn a_labelled_rate_limited_is_read_as_that_asks_own_refusal() {
+    use crate::telegrammigration_wire::ConnEngine;
+    use std::time::Duration;
+    let dir = fresh_dir("r29-labelled-rate-limited");
+    let mut journal = FileState::new(&dir);
+    let keychain = FakeKeychain::complete();
+    let untouched = keychain.snapshot();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let lines = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let send = echo_send(tx, lines.clone(), vec![error("rate_limited")], true);
+    let mut engine = ConnEngine::new(send, rx, Duration::from_millis(2));
+    let mut ports = Ports { keychain: &keychain, engine: &mut engine, journal: &mut journal, once: &Once::new() };
+    let outcome = run_once(&mut ports, RunInput { engine: EngineState::Reachable, telegram: TelegramState::Disconnected });
+    assert_eq!(outcome, Outcome::RetryLater { retries_left: 2, code: Some(Code::RateLimited) }, "our own refusal, retryable");
+    assert_eq!(keychain.snapshot(), untouched, "no credential was touched");
+    assert_eq!(journal.load().expect("a readable state").and_then(|state| state.refused), None, "a retryable refusal is never recorded");
+    let _ = std::fs::remove_dir_all(dir);
+}
