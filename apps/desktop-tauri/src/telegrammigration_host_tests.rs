@@ -961,7 +961,8 @@ fn a_foreign_connected_broadcast_never_answers_a_labelled_restore() {
 }
 
 /// The 30/min secrets limit DOES answer the ask that earned it (labelled): that refusal is retryable, recorded nowhere,
-/// and it never deletes or marks anything.#[test]
+/// and it never deletes or marks anything.
+#[test]
 fn a_labelled_rate_limited_is_read_as_that_asks_own_refusal() {
     use crate::telegrammigration_wire::ConnEngine;
     use std::time::Duration;
