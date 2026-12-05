@@ -117,121 +117,41 @@ try {
         $source = if ($file.EndsWith('.exe') -or $file -eq 'abito-install.json') { Join-Path $PWD "dist/$file" } else { Join-Path $PWD "dist/windows-runtime/$file" }
         if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath (Join-Path $install $file)).Hash) { throw "Installed hash mismatch: $file" }
     }
+    # K3-09 M6c-2: a clean install carries NONE of the 86 retired legacy paths (daemon, harness and Pi trees, which no
+    # longer ship). The closed-set comparison above already implies it; this names the list, read from packaging/lib.cjs
+    # (one source of truth, never a second copy here) and reuses it for the upgrade case below.
+    $retiredFiles = @(& $node -e 'const L=require("./packaging/lib.cjs"); L.RETIRED_LEGACY_FILES.forEach(f => console.log(f))')
+    if ($LASTEXITCODE -ne 0 -or $retiredFiles.Count -eq 0) { throw 'Cannot read RETIRED_LEGACY_FILES from packaging/lib.cjs' }
+    $retiredInstalled = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
+    if ($retiredInstalled.Count -ne 0) { throw "Clean install carries retired legacy paths: $($retiredInstalled[0])" }
+    Write-Host "PASS clean install carries none of the $($retiredFiles.Count) retired legacy paths"
     Start-Island 'ready'
     Wait-For { (Get-Content -Raw -LiteralPath (Join-Path $root 'ready.stderr.log')) -match 'koda-daemon: running' } 'installed daemon startup'
     # K2-01a: the installed island shows a top-level window and builds its tray (a person must still SEE them).
     Wait-For { (Get-Process -Id $script:process.Id).MainWindowHandle -ne [IntPtr]::Zero } 'installed island window'
     if ((Get-Content -Raw -LiteralPath (Join-Path $root 'ready.stderr.log')) -match 'tray unavailable:') { throw 'Installed island could not build its tray' }
     Write-Host 'PASS installed island owns a top-level window and built its tray (no «tray unavailable:»)'
-    # Public installed daemon status performs the native authenticated session checks.
-    & $node (Join-Path $install 'desktop-daemon/src/cli.cjs') status
-    if ($LASTEXITCODE -ne 0) { throw 'Installed daemon status refused' }
-    $payload = @{ hook_event_name = 'Stop'; cwd = $workspace; session_id = 'ci4-installed-stop'; stop_hook_active = $false } | ConvertTo-Json -Compress
-    $hookOutput = $payload | & $node (Join-Path $install 'desktop-harness/bin/koda-hook.cjs') claude stop 2> (Join-Path $root 'hook.stderr.log')
-    if ($LASTEXITCODE -ne 0 -or $hookOutput -or (Get-Item -LiteralPath (Join-Path $root 'hook.stderr.log')).Length -ne 0) { throw 'Installed hook contract failed' }
-    # K2-03: only the island's accepted settled callback writes this content-free line (src/protocol.rs
-    # SETTLED_NOTICE_LOG_LINE). CLI exit alone is NOT proof; exactly one line for exactly one Stop is.
-    $settledLine = 'island: settled notice accepted'
-    $settledCount = { @(Get-Content -LiteralPath (Join-Path $root 'ready.stderr.log') | Where-Object { $_ -ceq $settledLine }).Count }
-    Wait-For { (& $settledCount) -ge 1 } 'island accepted installed hook notice'
-    Start-Sleep -Seconds 2
-    if ((& $settledCount) -ne 1) { throw "Island logged $(& $settledCount) accepted settled notices instead of exactly 1" }
-    Write-Host 'PASS installed hook -> installed authenticated relay -> receiver -> island accepted exactly one settled notice'
+    # K3-09 M6c-2: REMOVED — the installed daemon status (`desktop-daemon/src/cli.cjs status`, native authenticated
+    # session checks) and the installed hook Stop stage (`desktop-harness/bin/koda-hook.cjs` -> exactly one «island:
+    # settled notice accepted» line). Neither tree ships any more (M6a/M6b removed every spawn, M6c-1 stopped staging
+    # them), so there is nothing installed to run: notices belong to the engine, and the gap this leaves in the K2-02
+    # «no Node, no Pi» proof is DEUDA-0.3. What replaces those two proofs here is the packaging contract, asserted on the
+    # installed tree: the closed set above is exactly BINARY_FILES, the 86 retired paths are absent, and the next section
+    # pins what an upgrade over a planted 0.2.x layout does.
+    Write-Host 'PASS installed daemon and hook stages REMOVED with the retired trees (DEUDA-0.3)'
     Stop-Island
 
-    # HU-047: install hooks and the Pi extension from the INSTALLED runtime with Windows ACL checks.
-    # The profile below mirrors a real one (protected DACL: current user, SYSTEM, Administrators).
-    $hookCli = Join-Path $install 'desktop-harness/bin/koda-hook.cjs'
-    $agentHome = Join-Path $root 'agent-home'
-    function New-PrivateDir($path) {
-        New-Item -ItemType Directory -Path $path -Force | Out-Null
-        & icacls.exe $path /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "icacls failed for $path" }
-    }
-    function Invoke-Install([string[]]$InstallArgs) {
-        $env:HOME = $agentHome; $env:USERPROFILE = $agentHome
-        $env:KODA_ISLAND_EXE = (Get-Process -Id $PID).Path
-        $out = & $node $hookCli install @InstallArgs 2> (Join-Path $root 'install.stderr.log')
-        $code = $LASTEXITCODE
-        if ((Get-Item -LiteralPath (Join-Path $root 'install.stderr.log')).Length -ne 0) { throw 'install wrote to stderr' }
-        $json = $out | ConvertFrom-Json
-        if ($json.PSObject.Properties['code'] -and $json.code -eq 'not_island') {
-            Write-Host "DIAG not_island: KODA_ISLAND_EXE=$($env:KODA_ISLAND_EXE) pid=$PID"
-            $helper = Join-Path $install 'abito-private-session.exe'
-            Write-Host "DIAG parent-check: $(& $helper --parent-check $PID 2>&1) exit=$LASTEXITCODE"
-        }
-        return [pscustomobject]@{ Code = $code; Json = $json }
-    }
-    New-PrivateDir $agentHome
-    foreach ($d in @('.claude', '.codex', '.pi', '.pi\agent')) { New-PrivateDir (Join-Path $agentHome $d) }
-    $auditDir = Join-Path $agentHome 'audit'
-    $settings = Join-Path $agentHome '.claude\settings.json'
-    [IO.File]::WriteAllText($settings, "{`n  `"keep`": 1`n}`n")
-    & icacls.exe $settings /inheritance:r /grant:r "${env:USERNAME}:F" 'SYSTEM:F' 'Administrators:F' | Out-Null
-    $pv = Invoke-Install @('claude', '--user', '--json')
-    if ($pv.Code -ne 0 -or -not $pv.Json.ok -or -not $pv.Json.changed) { throw 'Windows claude preview failed' }
-    $ap = Invoke-Install @('claude', '--user', '--json', '--apply-plan', $pv.Json.plan_hash, '--audit-dir', $auditDir)
-    if ($ap.Code -ne 0 -or -not $ap.Json.ok -or $ap.Json.mode -ne 'applied') { throw "Windows claude apply failed: $($ap.Json | ConvertTo-Json -Compress)" }
-    $written = Get-Content -Raw -LiteralPath $settings | ConvertFrom-Json
-    if ($written.keep -ne 1 -or -not (Get-Content -Raw -LiteralPath $settings).Contains('koda-hook.cjs')) { throw 'Windows claude settings not patched as planned' }
-    $auditFile = Join-Path $auditDir 'hook-installs.jsonl'
-    if (@(Get-Content -LiteralPath $auditFile).Count -ne 2) { throw 'Windows audit record missing' }
-    if (@(Get-ChildItem -LiteralPath (Join-Path $agentHome '.claude') -Force | Where-Object { $_.Name -like '*.abito-lock' -or $_.Name -like '*abito-tmp*' }).Count -ne 0) { throw 'Windows install left lock or temp files' }
-    $acl = Get-Acl -LiteralPath $settings
-    if ($acl.AreAccessRulesProtected -ne $true) { throw 'Windows settings file DACL is not protected' }
-    $stranger = @($acl.Access | Where-Object { $_.IdentityReference.Value -match 'Users|Everyone|Authenticated' })
-    if ($stranger.Count -ne 0) { throw 'Windows settings file grants access to other principals' }
-    Write-Host 'PASS Windows install: Claude hooks patched under verified ACLs, private audit record, no leftovers'
-    # L6 (HU-062): the status-line command is written for the shell Claude Code uses: Git Bash gets forward-slash quoted paths,
-    # PowerShell gets the call operator with backslash paths; the cmd form is no longer written.
-    $pv = Invoke-Install @('statusline', '--user', '--json')
-    if ($pv.Code -ne 0 -or -not $pv.Json.ok) { throw "Windows statusline preview failed: $($pv.Json | ConvertTo-Json -Compress)" }
-    $ap = Invoke-Install @('statusline', '--user', '--json', '--apply-plan', $pv.Json.plan_hash, '--audit-dir', $auditDir)
-    if ($ap.Code -ne 0 -or -not $ap.Json.ok) { throw "Windows statusline apply failed: $($ap.Json | ConvertTo-Json -Compress)" }
-    $sl = (Get-Content -Raw -LiteralPath $settings | ConvertFrom-Json).statusLine.command
-    $bash = '^"[A-Za-z]:/[^"\\]+" "[A-Za-z]:/[^"\\]+/koda-statusline\.cjs"$'
-    $pwsh = '^& "[A-Za-z]:\\[^"]+" "[A-Za-z]:\\[^"]+\\koda-statusline\.cjs"$'
-    if ($sl -notmatch $bash -and $sl -notmatch $pwsh) { throw "Windows statusline command is neither the Git Bash nor the PowerShell form: $sl" }
-    Write-Host 'PASS Windows status-line relay installed with the command form of the shell Claude Code uses'
-    # Refusals write nothing and say why. HU-047 messages: a refused parent folder reports unsafe_folder (folder + reason);
-    # a refused target file itself still reports unsafe_target. Either way nothing is written.
-    $codexTarget = Join-Path $root 'codex-real'; New-PrivateDir $codexTarget
-    Remove-Item -LiteralPath (Join-Path $agentHome '.codex') -Recurse -Force
-    New-Item -ItemType Junction -Path (Join-Path $agentHome '.codex') -Target $codexTarget | Out-Null
-    $r = Invoke-Install @('codex', '--user', '--json')
-    if ($r.Code -eq 0 -or $r.Json.ok -or $r.Json.code -notin @('unsafe_folder','unsafe_target')) { throw "Junction target was not refused: $($r.Json | ConvertTo-Json -Compress)" }
-    if (@(Get-ChildItem -LiteralPath $codexTarget -Force).Count -ne 0) { throw 'Junction refusal wrote into the target' }
-    $openDir = Join-Path $agentHome '.copilot'; New-PrivateDir $openDir; New-PrivateDir (Join-Path $openDir 'hooks')
-    & icacls.exe (Join-Path $openDir 'hooks') /grant 'Users:(OI)(CI)M' | Out-Null
-    $r = Invoke-Install @('copilot', '--user', '--json')
-    if ($r.Code -eq 0 -or $r.Json.ok -or $r.Json.code -notin @('unsafe_folder','unsafe_target')) { throw "Users-writable folder was not refused: $($r.Json | ConvertTo-Json -Compress)" }
-    if (@(Get-ChildItem -LiteralPath (Join-Path $openDir 'hooks') -Force).Count -ne 0) { throw 'Users-writable refusal wrote a file' }
-    Write-Host 'PASS Windows refusals: junction and Users-writable targets write nothing, report unsafe_folder or unsafe_target'
-    # Pi extension: install, verify the closed payload, then refuse after a bundled file is tampered.
-    # AC-08/K-F: Koda no longer installs that extension by default (one reversible switch, OFF). This step keeps
-    # exercising the legacy installer on purpose, so it opts in exactly as the product's own suites do; the default
-    # (nothing planned, nothing written, not even a --remove) is pinned on every OS by desktop-harness
-    # test/legacy-pi-extension.test.cjs.
-    $env:KODA_LEGACY_PI_EXTENSION = '1'
-    $pv = Invoke-Install @('pi', '--user', '--json')
-    if ($pv.Code -ne 0 -or -not $pv.Json.ok) { throw "Windows Pi preview failed: $($pv.Json | ConvertTo-Json -Compress)" }
-    $ap = Invoke-Install @('pi', '--user', '--json', '--apply-plan', $pv.Json.plan_hash, '--audit-dir', $auditDir)
-    if ($ap.Code -ne 0 -or -not $ap.Json.ok) { throw "Windows Pi apply failed: $($ap.Json | ConvertTo-Json -Compress)" }
-    $ext = Join-Path $agentHome '.pi\agent\extensions\koda-island'
-    foreach ($f in @('index.ts', 'adapter.cjs', '.abito-manifest.json')) { if (-not (Test-Path -LiteralPath (Join-Path $ext $f))) { throw "Pi extension file missing: $f" } }
-    $tampered = Join-Path $install 'desktop-pi/adapter.cjs'
-    $original = [IO.File]::ReadAllBytes($tampered)
-    [IO.File]::AppendAllText($tampered, "`n// tamper")
-    try {
-        $r = Invoke-Install @('pi', '--user', '--json')
-        if ($r.Code -eq 0 -or $r.Json.code -ne 'install_unverified') { throw "Tampered bundled file was not refused: $($r.Json | ConvertTo-Json -Compress)" }
-    } finally { [IO.File]::WriteAllBytes($tampered, $original) }
-    $rm = Invoke-Install @('pi', '--user', '--json', '--remove')
-    $rm = Invoke-Install @('pi', '--user', '--json', '--remove', '--apply-plan', $rm.Json.plan_hash, '--audit-dir', $auditDir)
-    if ($rm.Code -ne 0 -or (Test-Path -LiteralPath $ext)) { throw 'Windows Pi removal failed' }
-    Write-Host 'PASS Windows Pi extension: installed, tamper refused (install_unverified), removed'
-    # KODA_LEGACY_PI_EXTENSION was not set before this block: restoring it to its captured (null) value removes it.
-    foreach ($key in @('HOME', 'USERPROFILE', 'KODA_ISLAND_EXE', 'KODA_LEGACY_PI_EXTENSION')) { [Environment]::SetEnvironmentVariable($key, $originalEnv[$key], 'Process') }
+    # K3-09 M6c-2: REMOVED — the HU-047 installed-hook stage (claude/codex/copilot/status-line/Pi installs out of
+    # `desktop-harness/bin/koda-hook.cjs`, ACL refusals included). That CLI is no longer shipped, so an installed copy
+    # cannot install anything; the installers' behaviour stays covered at unit level by apps/desktop-harness/test/*.cjs
+    # (ci.yml node-suites), which is not an installed-copy proof and is named as such in the merge record.
+    Write-Host 'PASS installed-hook stage REMOVED with the retired harness tree (unit coverage: apps/desktop-harness/test)'
+
+    # HU-047 (REMOVED, K3-09 M6c-2): the installed-hook stage used to install claude/codex/copilot/status-line/Pi hooks
+    # out of `desktop-harness/bin/koda-hook.cjs` and check the Windows ACL refusals. That CLI no longer ships, so an
+    # installed copy cannot install anything. The installers' own suites (apps/desktop-harness/test/*.cjs, ci.yml
+    # node-suites) keep their unit coverage; they are not an installed-copy proof, and that gap is named in the merge
+    # record. Nothing of the retired payload is exercised here any more.
 
     Start-Island 'explicit-root'
     Wait-For { (Get-Content -Raw -LiteralPath (Join-Path $root 'explicit-root.stderr.log')) -match 'koda-daemon: running' } 'explicit Windows root daemon startup'
@@ -266,6 +186,15 @@ try {
             }
         }
     }
+    # K3-09 M6c-2: plant a complete 0.2.x payload in $INSTDIR before uninstalling — what an upgrade from a previous
+    # release leaves behind. NSIS removes only the files its own payload lists (stage-runtime.cjs AbitoUninstallPayload,
+    # driven by abito.nsi), so these stay: that is today's behaviour, written down in packaging/windows/README.md, and
+    # the canary after the uninstall turns red the day Windows gains a retirement mechanism.
+    foreach ($rel in $retiredFiles) {
+        $dest = Join-Path $install $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+        [IO.File]::WriteAllText($dest, 'planted 0.2.x package file')
+    }
     $unrelated = Join-Path $install 'desktop-daemon/src/user-note.txt'
     [IO.File]::WriteAllText($unrelated, 'must survive uninstall')
     # Island user data (whatever the installed island wrote, plus a planted fixture) must survive uninstall byte for byte.
@@ -280,7 +209,13 @@ try {
     if ($uninstaller.ExitCode -ne 0) { throw "Uninstaller failed: $($uninstaller.ExitCode)" }
     Wait-For { -not (Test-Path -LiteralPath (Join-Path $install 'uninstall.exe')) } 'uninstaller completion'
     foreach ($file in $expected) { if (Test-Path -LiteralPath (Join-Path $install $file)) { throw "Uninstall left shipped file: $file" } }
+    # K3-09 M6c-2: the planted 0.2.x payload is NOT removed by the uninstaller — nothing in the NSIS payload lists it
+    # (abito.nsi: AbitoUninstallPayload + RMDir "$INSTDIR" only when empty). Pinning today's behaviour: if it ever
+    # becomes absent, retirement was implemented and this smoke plus packaging/windows/README.md must be tightened.
+    $stillPlanted = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
+    if ($stillPlanted.Count -eq 0) { throw 'NSIS removed the planted 0.2.x payload: retirement is implemented — require absence here and update packaging/windows/README.md' }
     if ([IO.File]::ReadAllText($unrelated) -ne 'must survive uninstall') { throw 'Uninstall changed unrelated file' }
+    Write-Host "PASS preserving uninstall: shipped files removed, the planted 0.2.x payload left in place ($($stillPlanted.Count)/$($retiredFiles.Count) files: no Windows retirement mechanism yet — README, DEUDA-0.3), unrelated fixture and island user data unchanged"
     if ((& $islandDataHashes) -ne $userDataBefore) { throw 'Uninstall changed island user data' }
     Write-Host 'PASS preserving uninstall: shipped files removed, unrelated fixture and island user data unchanged'
     if ($runtimeFailures.Count -gt 0) { throw ($runtimeFailures -join '; ') }

@@ -48,12 +48,19 @@ test('Linux: quarantines every node/npm/npx/pi/corepack (all PATH hits) and the 
   assert.match(linux, /if command -v pi >\/dev\/null 2>&1; then .*still/);
   assert.ok(linux.indexOf('which -a "$tool"') < linux.indexOf('sh "$APP/packaging/install.sh"'), 'quarantine happens before installing');
 });
-test('Linux: installs the shipped stage with install.sh, launches it, and asserts the daemon runs on <prefix>/runtime/node', () => {
+test('Linux: installs the shipped stage with install.sh and runs on the bundled runtime with the system node hidden (K3-09 M6c-2: the daemon proof is REMOVED)', () => {
   assert.match(linux, /sh "\$APP\/packaging\/install\.sh" "\$STAGE"/);
-  assert.match(linux, /koda-daemon: running \(pid /);
-  assert.match(linux, /readlink "\/proc\/\$DAEMON_PID\/exe"/);
-  assert.match(linux, /= "\$PREFIX\/runtime\/node"/);
-  assert.match(linux, /"\$PREFIX\/runtime\/node" "\$PREFIX\/desktop-daemon\/src\/cli\.cjs" status/);
+  assert.match(linux, /\[ -x "\$PREFIX\/runtime\/node" \]/, 'the bundled runtime is what install.sh leaves in place');
+  // K3-09 M6c-2: «koda-daemon: running (pid …)» and its /proc/<pid>/exe proof are gone with the retired daemon tree; the
+  // smoke must say so (not drop it silently) and must prove the island stays up instead.
+  assert.match(linux, /island_alive\(\) \{ kill -0 "\$ISLAND_PID"/);
+  assert.match(linux, /wait_for 45 island_alive/);
+  assert.match(linux, /REMOVED — DEUDA-0\.3/);
+  assert.match(linux, /\(t\) installed daemon status: REMOVED with the retired daemon tree/);
+  // No installed legacy file may be executed any more: only comments may name the retired trees.
+  const installed = linux.split('\n').filter(l => !l.trimStart().startsWith('#')).join('\n');
+  assert.doesNotMatch(installed, /\$PREFIX\/(desktop-daemon|desktop-harness|desktop-pi)\//, 'the no-node smoke runs no installed legacy file');
+  assert.doesNotMatch(installed, /koda-daemon: running/, 'and waits on no retired daemon line');
 });
 test('Linux: records every connect() of the launched tree with strace and refuses any non-loopback address', () => {
   assert.match(linux, /strace -f -qq (-s \d+ )?-e trace=connect(,execve)? -o "\$WORK\/connect\.trace"/);
@@ -105,14 +112,18 @@ test('macOS: quarantines node/npm/npx/pi/corepack (which -a), the toolcache and 
   assert.match(mac, /command -v node; command -v pi/);
   assert.ok(mac.indexOf('"/usr/bin/which", "-a", tool') < mac.indexOf('"/usr/bin/hdiutil", "attach"'), 'quarantine before install');
 });
-test('macOS: installs from the dmg, starts the installed binary with a Finder-minimal env, daemon on Resources/runtime/node, status running', () => {
+test('macOS: installs from the dmg and runs the installed binary with a Finder-minimal env; K3-09 M6c-2 REMOVED the daemon-status proof', () => {
   assert.match(mac, /"PATH": "\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"/);
-  assert.match(mac, /koda-daemon: running \(pid /);
-  assert.match(mac, /app \/ "Contents\/Resources\/runtime\/node"/);
-  assert.match(mac, /"\/bin\/ps", "-o", "comm=", "-p", pid/);
-  assert.match(mac, /os\.path\.realpath\(comm\) == os\.path\.realpath\(str\(runtime_node\)\)/);
-  assert.match(mac, /"status"\]/);
+  assert.match(mac, /app \/ "Contents\/Resources\/runtime\/node"/, 'the bundled runtime inside the .app is what it starts from');
+  assert.match(mac, /"the installed app ran for 20 s with no Node and no Pi on the machine /, 'the surviving proof: it runs with everything quarantined');
+  assert.match(mac, /not \(app \/ "Contents\/Resources\/desktop-daemon\/src\/cli\.cjs"\)\.exists\(\)/, 'the retired daemon CLI is asserted ABSENT instead');
+  assert.match(mac, /REMOVED — DEUDA-0\.3/);
   assert.match(mac, /pi-offline\.test\.cjs/, 'the docstring names where S3 is proven for macOS');
+  // Code only (module docstring and # comments stripped): nothing may run the retired daemon CLI or wait on its line.
+  const code = mac.replace(/"""[\s\S]*?"""/, '').split('\n').filter(l => !l.trimStart().startsWith('#')).join('\n');
+  assert.doesNotMatch(code, /"\/bin\/ps"/, 'no daemon process inspection any more');
+  assert.doesNotMatch(code, /koda-daemon: running/, 'and no wait on the retired ready line');
+  assert.doesNotMatch(code, /"cli\.cjs", "status"\]/, 'and no installed daemon status call');
 });
 test('ci.yml installer-smoke-macos: runs the no-node smoke AFTER the existing installed smoke, on the same dmg', () => {
   const j = job('installer-smoke-macos');
@@ -159,14 +170,16 @@ test('Windows: the runtime smoke quarantines every node/npm/npx/pi/corepack (Get
   const guard = win.indexOf("$env:RUNNER_ENVIRONMENT -ne 'github-hosted'");
   assert.ok(guard > 0 && guard < win.indexOf('Rename-Item -LiteralPath $hit'), 'hosted-runner guard before any quarantine');
 });
-test('Windows: the installed island starts with no node anywhere; its daemon runs on <install>\\runtime\\node.exe; installed status ok; stopped before uninstall', () => {
-  assert.ok(win.includes(String.raw`'koda-daemon: running \(pid (\d+)\)'`), 'parses the daemon pid from the ready line');
-  assert.match(win, /\(Get-Process -Id \$daemonPid\)\.Path/);
-  assert.match(win, /-ne \$runtimeNode\) \{ throw /);
-  assert.match(win, /& \$runtimeNode \(Join-Path \$install 'desktop-daemon\\cli\.cjs'\) status|& \$runtimeNode \(Join-Path \$install 'desktop-daemon\/src\/cli\.cjs'\) status/);
-  assert.ok(win.indexOf('Get-Process -Id $daemonPid') < win.indexOf("Join-Path $install 'uninstall.exe'"), 'checked before uninstall');
+test('Windows: the installed island starts with no node anywhere and runs on its bundled runtime; the daemon-status proof is REMOVED (K3-09 M6c-2)', () => {
+  assert.match(win, /PASS the installed island ran with no Node and no Pi on the machine/);
+  assert.match(win, /desktop-daemon\/src\/cli\.cjs'\)\) \{ throw 'Installed app carries the retired daemon CLI'/, 'the retired daemon CLI is asserted ABSENT');
+  assert.match(win, /REMOVED — DEUDA-0\.3/);
+  assert.ok(win.indexOf("Join-Path $install 'desktop-daemon/src/cli.cjs'") < win.indexOf("Join-Path $install 'uninstall.exe'"), 'checked before uninstall');
   assert.match(win, /\$island\.Kill\(\$true\)/, 'the island tree is stopped before uninstalling');
   assert.match(win, /pi-offline\.test\.cjs/, 'names where S3 is proven for Windows');
+  const code = win.split('\n').filter(l => !l.trimStart().startsWith('#')).join('\n');
+  assert.doesNotMatch(code, /& \$runtimeNode \(Join-Path \$install 'desktop-daemon/, 'no installed daemon CLI is run any more');
+  assert.doesNotMatch(code, /koda-daemon: running/, 'and no retired daemon ready line is waited for');
 });
 
 /* ---------------- this check itself runs in CI (RDD advisory 7) ---------------- */

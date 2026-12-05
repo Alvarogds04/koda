@@ -58,12 +58,24 @@ assert.match(smoke, /\} catch \{\s+Show-SmokeDiagnostics\s+throw\s+\} finally/);
 assert.match(smoke, /Get-Content -LiteralPath \$log.FullName -Tail 80/);
 assert.doesNotMatch(smoke, /Get-Content[^\n]*session\.json/);
 // K2-02: the no-node discovery diagnostics went with the no-node case (an installed Koda never looks up a system Node);
-// «no node/pi reachable» is now proven by smoke-windows-runtime.ps1, which quarantines them and checks the daemon's exe.
+// «no node/pi reachable» is now proven by smoke-windows-runtime.ps1, which quarantines them and checks the bundled runtime.
+// K3-09 M6c-2: the daemon-exe check is REMOVED with the retired daemon tree; the runtime smoke now proves the installed
+// app RUNS with Node/Pi quarantined and that the retired daemon CLI is not installed, and it must say so.
 const runtimeSmoke = fs.readFileSync(path.join(ci, 'smoke-windows-runtime.ps1'), 'utf8');
 assert.match(runtimeSmoke, /Get-Command \$tool -All -ErrorAction SilentlyContinue/);
-assert.match(runtimeSmoke, /if \(\$daemonExe -ne \$runtimeNode\) \{ throw /);
+assert.match(runtimeSmoke, /PASS the installed island ran with no Node and no Pi on the machine/);
+assert.match(runtimeSmoke, /'Installed app carries the retired daemon CLI'/);
+assert.doesNotMatch(runtimeSmoke, /\$daemonExe|\$daemonPid/, 'no daemon pid/exe inspection any more');
+assert.doesNotMatch(runtimeSmoke, /'desktop-daemon\/src\/cli\.cjs'\) status/, 'and no installed daemon status call');
 assert.match(smoke, /\$runtimeFailures\.Add/);
 assert.ok(smoke.indexOf("PASS preserving uninstall") < smoke.indexOf('if ($runtimeFailures.Count -gt 0)'), 'uninstall must precede aggregated runtime failure');
+// K3-09 M6c-2: what replaced the retired daemon/hook stages — a clean install carries none of the 86 retired paths, an
+// upgrade over a planted 0.2.x payload is pinned to today's behaviour (NSIS retires nothing), and no installed legacy
+// file is executed. The full list comes from lib.cjs, never from a second copy in the smoke.
+assert.match(smoke, /\$retiredFiles = @\(& \$node -e 'const L=require\("\.\/packaging\/lib\.cjs"\); L\.RETIRED_LEGACY_FILES/, 'the retired list comes from lib.cjs');
+assert.match(smoke, /if \(\$retiredInstalled\.Count -ne 0\) \{ throw "Clean install carries retired legacy paths/, 'a clean install carries none of them');
+assert.match(smoke, /\$unrelated = Join-Path \$install 'desktop-daemon\/src\/user-note\.txt'/, 'the broken-runtime slice terminator and the preserving-uninstall fixture stay');
+assert.match(smoke, /if \(\$stillPlanted\.Count -eq 0\) \{ throw 'NSIS removed the planted 0\.2\.x payload/, 'the upgrade canary pins today: NSIS retires nothing');
 // K2-02 T2 (decision B): the installer stage builds the pinned runtime archive first and every
 // rule is checked as its own block so each shows its own RED/GREEN.
 const rootWorkflow = fs.readFileSync(path.join(__dirname, '../../../.github/workflows/preview-windows.yml'), 'utf8');

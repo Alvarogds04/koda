@@ -5,6 +5,7 @@ Usage: python3 ci/public/smoke-macos.py /path/to/Koda.app /path/to/isolated-home
 Install Pi under <isolated-home>/.npm-global first and link Node in its bin/.
 Only disposable GitHub runner homes are supported; never run on a user's app.
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -19,8 +20,21 @@ home = pathlib.Path(sys.argv[2]).resolve()
 binary = app / "Contents/MacOS/koda"
 pi = home / ".npm-global/bin/pi"
 assert binary.is_file() and pi.is_file()
-assert (app / "Contents/Resources/desktop-daemon/src/cli.cjs").is_file()
-assert (app / "Contents/Resources/desktop-harness/bin/koda-hook.cjs").is_file()
+# K3-09 M6c-2: the .app carries the island binary and the bundled runtime folder, and NONE of the 86 retired legacy
+# paths (the daemon, harness and Pi trees no longer ship). Those two files used to be asserted present here; the
+# assertion is now the opposite one, and the list comes from packaging/lib.cjs through the app's own bundled node
+# (one source of truth, never a second copy of the 86 paths in this script).
+_lib = pathlib.Path(__file__).resolve().parents[2] / "packaging" / "lib.cjs"
+_retired = subprocess.run(
+    [str(app / "Contents/Resources/runtime/node"), "-e",
+     f"require({json.dumps(str(_lib))}).RETIRED_LEGACY_FILES.forEach(f => console.log(f))"],
+    capture_output=True, text=True, timeout=60, check=True).stdout.split()
+_strays = [rel for rel in _retired if (app / "Contents/Resources" / rel).exists()]
+assert not _strays, f"the .app still ships retired legacy paths: {_strays[:5]}"
+_resources = app / "Contents/Resources"
+_extra = [p.name for p in sorted(_resources.iterdir()) if p.name != "runtime" and not p.name.endswith(".icns")]
+assert not _extra, f"Contents/Resources holds {_extra}: only the bundled runtime/ (and the bundle icon) may be there"
+print(f"no retired legacy path in the .app ({len(_retired)} checked); Contents/Resources holds runtime/ only", flush=True)
 # Standard OS environment only: no project, socket, dev, agent or probe overrides.
 env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 for key in ("USER", "LOGNAME", "TMPDIR"):
