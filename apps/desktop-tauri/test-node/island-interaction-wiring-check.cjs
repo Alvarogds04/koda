@@ -102,7 +102,7 @@ function engagementFixture(openOnHover, options) {
   const moduleApi = require(path.join(frontend, 'island-interaction.js'));
   const invocations = [];
   const desktopCalls = [], dismissed = [], foldGens = [];
-  let hostFoldGen = 0, foldCalls = 0, hostRefuses = false;
+  let hostFoldGen = 0, foldCalls = 0, hostRefuses = false, staleReply = false, controller = null;
   const byId = new Map();
   const windowListeners = Object.create(null);
   const documentListeners = Object.create(null);
@@ -173,7 +173,8 @@ function engagementFixture(openOnHover, options) {
       if (deferredCall) return deferredCall;
       return stale || hostRefuses ? rejected({ code: 'denied', message: 'Denied: La isla tiene una interacción pendiente.' }) : resolved(snapshotState);
     },
-    foldEngaged() { hostFoldGen += 1; foldCalls += 1; return resolved(hostFoldGen); },
+    // R3-002: a reply can arrive out of order (an older value than the page already holds)
+    foldEngaged() { hostFoldGen += 1; foldCalls += 1; return resolved(staleReply ? 0 : hostFoldGen); },
     dismiss(id) { desktopCalls.push('dismiss'); dismissed.push(id); return resolved(snapshotState); },
     click() { return resolved(snapshotState); },
     allow() { return resolved(snapshotState); },
@@ -205,7 +206,8 @@ function engagementFixture(openOnHover, options) {
     AbitoCharacter: { create: () => ({ chat() {}, dragStart() {}, dragMove() {}, dragEnd() {},
       hover() {}, busy() {}, activity() {}, question() {}, snapshot() {}, destroy() {}, motionChanged() {} }) },
     AbitoIcons: { svg: () => '', ring: () => '' },
-    AbitoIslandInteraction: moduleApi,
+    // the controller island.js builds, captured so a test can change the saved preference mid-countdown
+    AbitoIslandInteraction: { ...moduleApi, createController: (...args) => (controller = moduleApi.createController(...args)) },
     __TAURI__: { core: { invoke(cmd, args) {
       invocations.push({ cmd, args });
       if (cmd === 'prefs_action') return resolved({ sound: false, avatarColors: {}, autoCloseSeconds: 15, openOnHover, ...(options && options.prefs) });
@@ -243,6 +245,8 @@ function engagementFixture(openOnHover, options) {
     invocations, desktopCalls, dismissed, foldGens,
     foldCalls() { return foldCalls; }, hostFoldGen() { return hostFoldGen; },
     hostRefuses(on = true) { hostRefuses = on; },
+    staleGenReplies(on = true) { staleReply = on; },
+    setPrefs(p) { controller.setPreferences(p); },
     ok() { byId.get('notice-card-ok').fire('click',{isTrusted:true}); },
     view() { return byId.get('capsule').dataset.view; },
     noticeName() { return byId.get('notice-card-name').textContent; },
@@ -750,6 +754,25 @@ test('K3-11 (R4-001): three consecutive refusals with the same facts stop until 
   f.asks({ pending: true, foldAfterMs: null }); // a cancel, then a new answer: a genuinely new fact
   f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
   assert.equal(attempts(), 4, 'a new fact is a new opportunity');
+});
+test('K3-11 (R1-002): changing the saved preference to «Nunca» during the countdown cancels the fold', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(1500); // the countdown is running…
+  f.setPrefs({ autoCloseSeconds: 0, openOnHover: false }); // …«Nunca» is saved before it fires
+  f.advance(3000);
+  assert.equal(f.foldGens.length, 0, 'the timer re-reads the preference and never folds');
+});
+test('K3-11 (R3-002): an out-of-order older reply never lowers the generation the page holds', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.gestureInCard('wheel'); // generation 1, the newest the page has seen
+  const held = f.hostFoldGen();
+  f.staleGenReplies(); // every answer from here on carries an OLDER value than the page holds
+  f.seed('compact'); revealOnFolded(f); f.seed('expanded'); // the new reveal re-opens the fold
+  f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+  assert.equal(f.foldGens.at(-1), held, 'the page keeps the greatest generation it ever saw');
 });
 test('K3-11 (TV-REG-001): a press on the card background (a container, not a control) is engagement', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('compact');

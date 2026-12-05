@@ -1328,13 +1328,10 @@ async fn desktop_action(
             .map_err(|_| BridgeError::denied("action aborted"))?
             .map_err(|_| BridgeError::denied("action aborted"))?;
     }
-    // K3-11/R1-001: the ask fold may carry `expect_gen`; parsed before the validator, which only knows the argument-free frame.
+    // K3-11/R1-001/R1-003: the ask fold may carry `expect_gen`; the frame stays CLOSED to {action} or {action, expect_gen}.
     if payload.get("action").and_then(Value::as_str) == Some("autoClose") {
-        let Some(map) = payload.as_object() else { return Err(BridgeError::denied("payload must be an object")) };
-        let shaped = map.len() <= 2 && map.contains_key("action")
-            && map.get("expect_gen").map_or(true, |gen| gen.as_u64().is_some());
-        if !shaped { return Err(BridgeError::denied("autoClose carries only an optional `expect_gen`")); }
-        let expect_gen = map.get("expect_gen").and_then(Value::as_u64);
+        let expect_gen = parse_auto_close_frame(&payload)
+            .ok_or_else(|| BridgeError::denied("autoClose carries only an optional `expect_gen`"))?;
         state.rate.lock().expect("rate lock").check(now_ms())?;
         // Same main-thread inline as every window-touching verb: a fold performs window getters/ops.
         let (send, receive) = std::sync::mpsc::sync_channel(1);
@@ -1543,7 +1540,7 @@ fn manual_close_verdict(
     // Same protected host facts as autoClose, deliberately WITHOUT QP pending.
     // K3-11: and without the island-agent ask fact either — a manual fold keeps a waiting ask in the compact pill, exactly as it
     // keeps a waiting QP/1 question; only the AUTOMATIC verdict protects both lanes (`dispatch_auto_close`).
-    auto_close_verdict(false, card_pending, false, standing_request, mutation_busy || quitting, expanded, true)
+    auto_close_verdict(false, card_pending, false, standing_request, mutation_busy || quitting, expanded, true, true)
 }
 
 /// Close means Expanded → Compact, never Hide, Quit, cancel or expire.
@@ -1614,6 +1611,34 @@ fn dispatch_dismiss(
 /// Lock-free: one SeqCst counter, never held across a guard.
 static FOLD_GEN: AtomicU64 = AtomicU64::new(0);
 
+/// K3-11/R1-001/R3-001: the ONE lock that makes [ask fact + generation → collapse] indivisible against [set the ask fact]. Verified
+/// order: FOLD_GATE is OUTERMOST (before transport → approval → core → phase in the fold; in `chathost` only with none of those
+/// held) and no path takes them before it, so there is no cycle. Never held across an emit: the ask is protected by its atomic.
+pub(crate) static FOLD_GATE: Mutex<()> = Mutex::new(());
+
+/// K3-11/R1-002: the saved auto-close preference, loaded through the same public path the settings host uses. A missing or
+/// unreadable file is the default (15 s): the fold is admitted only when the human really chose «Nunca».
+fn persisted_auto_close_seconds(app: &AppHandle) -> u16 {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .and_then(|dir| std::fs::read_to_string(dir.join(koda_island::prefs::FILE)).ok())
+        .map(|text| koda_island::prefs::Prefs::from_text(Some(&text)).auto_close_seconds())
+        .unwrap_or_else(|| koda_island::prefs::Prefs::default().auto_close_seconds())
+}
+
+/// K3-11/R1-003: the frame is CLOSED to `{action}` or `{action, expect_gen}`; a misspelled key is a validation error, never an
+/// unguarded fold. `None` = malformed.
+fn parse_auto_close_frame(payload: &Value) -> Option<Option<u64>> {
+    let map = payload.as_object()?;
+    if map.get("action").and_then(Value::as_str) != Some("autoClose") { return None; }
+    if !map.keys().all(|k| k == "action" || k == "expect_gen") { return None; }
+    match map.get("expect_gen") {
+        None => Some(None),
+        Some(gen) => gen.as_u64().map(Some),
+    }
+}
+
 /// K3-11/R1-001: a fold that names its generation runs only while that is still the current one; `None` (inactivity) is unchanged.
 fn fold_generation_allows(expect: Option<u64>, current: u64) -> bool {
     expect.map_or(true, |expected| expected == current)
@@ -1627,8 +1652,10 @@ fn auto_close_verdict(
     decision_busy: bool,
     expanded: bool,
     generation_ok: bool,
+    auto_close_enabled: bool,
 ) -> Result<bool, BridgeError> {
-    if pending || card_pending || ask_pending || standing_request || decision_busy || !generation_ok {
+    // K3-11/R1-002: «Nunca» saved during the countdown is a HOST veto, not only a page one; the same one approved sentence.
+    if pending || card_pending || ask_pending || standing_request || decision_busy || !generation_ok || !auto_close_enabled {
         return Err(BridgeError::denied(
             "La isla tiene una interacción pendiente.",
         ));
@@ -1649,6 +1676,12 @@ fn dispatch_auto_close(app: &AppHandle, state: &AppState, expect_gen: Option<u64
     let visible = win.is_visible().unwrap_or(true);
     let now = now_ms() as i64;
     let area = refresh_work_area(app, state);
+    // FOLD_GATE is outermost here (before transport → approval → core → phase) and spans the ask fact, the generation and the
+    // collapse; `chathost::note_ask_change` takes the same gate, so check-then-collapse and set-then-publish cannot interleave.
+    let gate = FOLD_GATE.lock().expect("fold gate");
+    // R1-002: «Nunca» is a HOST veto for the ask fold. Read from the persisted preferences (the same file the settings host
+    // writes) and only when a generation is named, so the 15 s / 30 s inactivity paths never touch the disk.
+    let auto_close_enabled = expect_gen.is_none() || persisted_auto_close_seconds(app) != 0;
     let collapsed = questionhost::with_pending(state, |pending| {
         let mut appr = state.approval.lock().expect("approval lock");
         // ONE critical section from the facts to the transition (K3-11/R3-001): transport → approval → core → phase, the
@@ -1684,7 +1717,9 @@ fn dispatch_auto_close(app: &AppHandle, state: &AppState, expect_gen: Option<u64
             let ask_pending = crate::chathost::ask_pending();
             let generation_ok = fold_generation_allows(expect_gen, FOLD_GEN.load(Ordering::SeqCst));
             // Transition right here: the check and the collapse share the guards, so nothing can be admitted in between.
-            if auto_close_verdict(pending, card_pending, ask_pending, standing_request, mutation_busy, expanded, generation_ok)? {
+            if auto_close_verdict(
+                pending, card_pending, ask_pending, standing_request, mutation_busy, expanded, generation_ok, auto_close_enabled,
+            )? {
                 Some(core.toggle(&io, area))
             } else {
                 None
@@ -1699,6 +1734,7 @@ fn dispatch_auto_close(app: &AppHandle, state: &AppState, expect_gen: Option<u64
         }
         Ok(collapsed_now)
     })?;
+    drop(gate); // never held across the publication (it republishes the island)
     if collapsed {
         publish(app, state);
     }
@@ -1713,6 +1749,7 @@ fn fold_engaged(webview: tauri::Webview) -> u64 {
     if settingswindow::main_window_only(webview.label()).is_err() {
         return FOLD_GEN.load(Ordering::SeqCst);
     }
+    let _gate = FOLD_GATE.lock().expect("fold gate");
     FOLD_GEN.fetch_add(1, Ordering::SeqCst) + 1
 }
 
@@ -2484,7 +2521,7 @@ mod auto_close_tests {
             (true, true, true, true, true),
         ];
         for (pending, card, ask, request, decision) in cases {
-            let err = auto_close_verdict(pending, card, ask, request, decision, true, true)
+            let err = auto_close_verdict(pending, card, ask, request, decision, true, true, true)
                 .expect_err("a protected fact must refuse the close");
             assert_eq!(err.code, "denied");
             assert_eq!(err.message, APPROVED, "exactly the approved refusal");
@@ -2492,7 +2529,7 @@ mod auto_close_tests {
         // a protected fact still wins over an already-compact island: the
         // refusal is the honest answer, never a silent success
         for expanded in [true, false] {
-            let err = auto_close_verdict(true, false, false, false, false, expanded, true)
+            let err = auto_close_verdict(true, false, false, false, false, expanded, true, true)
                 .expect_err("pending always refuses");
             assert_eq!(err.message, APPROVED);
         }
@@ -2504,27 +2541,27 @@ mod auto_close_tests {
     #[test]
     fn a_pending_island_agent_ask_alone_refuses_the_fold() {
         for expanded in [true, false] {
-            let err = auto_close_verdict(false, false, true, false, false, expanded, true)
+            let err = auto_close_verdict(false, false, true, false, false, expanded, true, true)
                 .expect_err("a chat ask still waits for the human");
             assert_eq!(err.code, "denied");
             assert_eq!(err.message, APPROVED, "the same one approved sentence, never a second one");
         }
         // and with no ask the fold is exactly what it always was (nothing else changed)
-        assert_eq!(auto_close_verdict(false, false, false, false, false, true, true), Ok(true));
-        assert_eq!(auto_close_verdict(false, false, false, false, false, false, true), Ok(false));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, true, true, true), Ok(true));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, false, true, true), Ok(false));
     }
 
     #[test]
     fn a_clear_expanded_island_collapses_and_a_compact_one_is_a_no_op() {
-        assert_eq!(auto_close_verdict(false, false, false, false, false, true, true), Ok(true));
-        assert_eq!(auto_close_verdict(false, false, false, false, false, false, true), Ok(false));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, true, true, true), Ok(true));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, false, true, true), Ok(false));
     }
 
     /// L15 condition ii: the approved sentence is carried verbatim inside the
     /// existing `denied` shape — code and message pinned byte for byte.
     #[test]
     fn the_refusal_shape_is_the_existing_denied_code_with_the_exact_sentence() {
-        let err = auto_close_verdict(false, false, false, false, true, true, true).unwrap_err();
+        let err = auto_close_verdict(false, false, false, false, true, true, true, true).unwrap_err();
         assert_eq!(
             serde_json::to_value(&err).unwrap(),
             serde_json::json!({"code": "denied", "message": APPROVED})
@@ -2536,13 +2573,54 @@ mod auto_close_tests {
         );
     }
 
+    /// K3-11/R1-003: the frame is closed; a misspelled key is a refusal, never an unguarded fold.
+    #[test]
+    fn the_auto_close_frame_is_closed() {
+        assert_eq!(parse_auto_close_frame(&serde_json::json!({"action": "autoClose"})), Some(None));
+        assert_eq!(parse_auto_close_frame(&serde_json::json!({"action": "autoClose", "expect_gen": 7})), Some(Some(7)));
+        assert_eq!(parse_auto_close_frame(&serde_json::json!({"action": "autoClose", "expectGen": 7})), None, "a misspelled key is refused");
+        assert_eq!(parse_auto_close_frame(&serde_json::json!({"action": "autoClose", "expect_gen": "7"})), None);
+        assert_eq!(parse_auto_close_frame(&serde_json::json!({"action": "autoClose", "x": 1})), None);
+        assert_eq!(parse_auto_close_frame(&serde_json::json!({"action": "expand"})), None, "only the fold frame is this shape");
+    }
+
+    /// K3-11/R1-002: «Nunca» is a host veto too, with the same one approved sentence.
+    #[test]
+    fn the_never_preference_refuses_the_host_fold() {
+        let err = auto_close_verdict(false, false, false, false, false, true, true, false)
+            .expect_err("«Nunca» must refuse the fold");
+        assert_eq!(err.code, "denied");
+        assert_eq!(err.message, APPROVED);
+    }
+
+    /// K3-11/R1-001/R3-001: the gate is ONE lock: while the publisher holds it the fold cannot read the ask fact, and once released
+    /// it proceeds — check-then-collapse is indivisible against set-then-publish.
+    #[test]
+    fn the_fold_gate_makes_the_ask_check_and_the_collapse_indivisible() {
+        let held = std::thread::spawn(|| {
+            let _gate = FOLD_GATE.lock().expect("fold gate");
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        assert!(FOLD_GATE.try_lock().is_err(), "the fold cannot read while the ask fact is being published");
+        held.join().expect("publisher thread");
+        assert!(FOLD_GATE.try_lock().is_ok(), "and it proceeds once the publisher is done");
+        // …and both sides really use it: the publisher's set and the fold's read are under this one gate.
+        for (file, fname) in [("chathost.rs", "fn note_ask_change"), ("main.rs", "fn dispatch_auto_close")] {
+            let src = match file { "main.rs" => include_str!("main.rs"), _ => include_str!("chathost.rs") };
+            let body = &src[src.find(fname).expect("the function")..];
+            let body = &body[..body.find("\n}\n").expect("its body")];
+            assert!(body.contains("FOLD_GATE"), "{file}::{fname} must take the fold gate");
+        }
+    }
+
     /// K3-11/R1-001: a fold that names its generation runs only while it is current; only the host can cancel a request in flight.
     #[test]
     fn a_named_generation_is_admitted_only_while_it_is_current() {
         assert!(fold_generation_allows(Some(7), 7), "the observed generation: allowed");
         assert!(!fold_generation_allows(Some(7), 8), "a newer engagement: refused");
         assert!(fold_generation_allows(None, 8), "no generation asked: unchanged behaviour");
-        let err = auto_close_verdict(false, false, false, false, false, true, false)
+        let err = auto_close_verdict(false, false, false, false, false, true, false, true)
             .expect_err("a stale generation must refuse the fold");
         assert_eq!(err.message, APPROVED, "exactly the approved refusal, never a second sentence");
     }

@@ -687,7 +687,8 @@
   function bumpHostFold() {
     const facade = window.desktop;
     if (!facade || typeof facade.foldEngaged !== 'function') return;
-    facade.foldEngaged().then(gen => { if (Number.isFinite(gen)) hostGen = gen; }, () => {});
+    // R3-002: answers can arrive out of order; the page only ever moves forward.
+    facade.foldEngaged().then(gen => { if (Number.isFinite(gen)) hostGen = Math.max(hostGen, gen); }, () => {});
   }
   // ONE guard for every asynchronous completion: `foldEpoch` is bumped by EVERY event that changes who owns the fold — a new
   // pending fact, a cancel, any trusted engagement, a new reveal, a successful fold. An expand/autoClose completion captures it
@@ -718,6 +719,8 @@
     askFoldMs = 0; // the request is consumed now; a refusal restores it
     askFoldTimer = setTimeout(() => {
       askFoldTimer = null;
+      // R1-002: «Nunca» can be saved DURING the countdown; the timer re-reads the live preference and never folds on a stale one.
+      if (!interaction || interaction.snapshot().preferences.autoCloseSeconds === 0) { askFoldMs = 0; return; }
       const close = window.desktop && window.desktop.autoClose;
       if (typeof close !== 'function') { askFoldMs = ms; return; }
       // Both completions read the epoch and, for a refusal, the CURRENT host facts — never an earlier callback's guess. The fold
@@ -821,6 +824,8 @@
     if (Number.isInteger(p.autoCloseSeconds) && typeof p.openOnHover === 'boolean') {
       try { interaction.setPreferences({ autoCloseSeconds: p.autoCloseSeconds, openOnHover: p.openOnHover }); }
       catch { /* an invalid pair never reaches the module */ }
+      // R1-002: «Nunca» cancels a countdown that is already running, not only future ones.
+      if (p.autoCloseSeconds === 0) { clearAskFold(); foldEpoch += 1; }
     }
   }
   if (interaction) {
