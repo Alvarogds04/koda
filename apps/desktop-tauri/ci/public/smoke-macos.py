@@ -23,11 +23,11 @@ assert binary.is_file() and pi.is_file()
 # K3-09 M6c-2: the .app carries the island binary and the bundled runtime folder, and NONE of the 86 retired legacy
 # paths (the daemon, harness and Pi trees no longer ship). Those two files used to be asserted present here; the
 # assertion is now the opposite one, and the list comes from packaging/lib.cjs through the app's own bundled node
-# (one source of truth, never a second copy of the 86 paths in this script).
+# (one source of truth, never a second copy of the 88 paths in this script).
 _lib = pathlib.Path(__file__).resolve().parents[2] / "packaging" / "lib.cjs"
 _retired = subprocess.run(
     [str(app / "Contents/Resources/runtime/node"), "-e",
-     f"require({json.dumps(str(_lib))}).RETIRED_LEGACY_FILES.forEach(f => console.log(f))"],
+     f"require({json.dumps(str(_lib))}).RETIRED_ALL_FILES.forEach(f => console.log(f))"],
     capture_output=True, text=True, timeout=60, check=True).stdout.split()
 _strays = [rel for rel in _retired if (app / "Contents/Resources" / rel).exists()]
 assert len(_retired) == 88, f"the frozen retirement list must hold every 0.2.x package file (88), got {len(_retired)}"

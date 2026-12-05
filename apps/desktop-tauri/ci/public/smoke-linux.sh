@@ -17,8 +17,9 @@
 #                  here: «Ocultar»/«Mostrar Koda» change app state a black-box smoke
 #                  cannot observe reliably, and the probe build already proves that
 #                  scene (bandeja-menu) from inside the page.
-#   (d) packaging  the installed prefix carries NONE of the 86 retired legacy
-#                  paths (RETIRED_LEGACY_FILES: the daemon, harness and Pi trees,
+#   (d) packaging  the installed prefix carries NONE of the 88 retired legacy
+#                  paths (RETIRED_ALL_FILES: the daemon, harness and Pi trees plus
+#                  the two RETIRED_FILES a real 0.2.x payload also carried),
 #                  which no longer ship); the installed receipt is exactly the
 #                  shrunk STAGED stage; and a real install.sh UPDATE over a
 #                  planted 0.2.x layout retires every one of those files.
@@ -526,15 +527,15 @@ fi
 # K3-09 M6c-2: the daemon, harness and Pi trees no longer ship, so the installed hook this part used to run
 # (desktop-harness/bin/koda-hook.cjs -> one «island: settled notice accepted» line) does not exist any more. That proof is
 # retracted with the hook — notices belong to the engine now — and the no-Node/no-daemon half is DEUDA-0.3. What this part
-# proves instead is the packaging contract that replaced it: a clean install carries NONE of the 86 retired paths, the
+# proves instead is the packaging contract that replaced it: a clean install carries NONE of the 88 retired paths, the
 # installed receipt is exactly the shrunk stage, and an UPDATE over a planted 0.2.x layout takes every file away.
 say '== (d) packaging: no retired legacy file installed, an update retires a planted 0.2.x layout, receipt = shrunk stage'
 RETIRED_LIST="$WORK/retired.txt"
 REASON=''
-smoke_env node -e "require('$APP/packaging/lib.cjs').RETIRED_LEGACY_FILES.forEach(f => console.log(f))" \
+smoke_env node -e "require('$APP/packaging/lib.cjs').RETIRED_ALL_FILES.forEach(f => console.log(f))" \
   > "$RETIRED_LIST" 2> "$WORK/retired.stderr.log" || true
 RETIRED_TOTAL=$(wc -l < "$RETIRED_LIST" | tr -d ' ')
-[ "$RETIRED_TOTAL" -gt 0 ] 2>/dev/null || REASON="cannot read RETIRED_LEGACY_FILES from $APP/packaging/lib.cjs: $(cat "$WORK/retired.stderr.log")"
+[ "$RETIRED_TOTAL" -gt 0 ] 2>/dev/null || REASON="cannot read RETIRED_ALL_FILES from $APP/packaging/lib.cjs: $(cat "$WORK/retired.stderr.log")"
 leftover() { while IFS= read -r rel; do [ ! -e "$PREFIX/$rel" ] || printf ' %s' "$rel"; done < "$RETIRED_LIST"; }
 if [ -z "$REASON" ]; then
   left=$(leftover)

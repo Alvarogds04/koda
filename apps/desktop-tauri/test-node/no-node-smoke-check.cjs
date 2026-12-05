@@ -177,6 +177,24 @@ test('smoke-macos.py (K3-09 M6c-2 F1): a missing bundled-runtime manifest must n
   assert.doesNotMatch(j, /Missing-Pi advice/);
 });
 
+test('K3-09 M6c-2c: every smoke reads the 88-path RETIRED_ALL_FILES for absence, never the 86-path tree list', () => {
+  // R1-001/R3-001/R4-001: smoke-macos.py asserted «88 entries» while reading RETIRED_LEGACY_FILES (86), so it failed before
+  // launching the app on a correct package and never checked the 2 extra retired paths (agents-direct.cjs, ask-tool.cjs).
+  const dir = path.join(crate, 'ci/public');
+  const code = (f) => {
+    const text = read(path.join(dir, f));
+    const body = f.endsWith('.py') ? text.replace(/"""["\s\S]*?"""/g, '') : text;
+    return body.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  };
+  const files = fs.readdirSync(dir).filter((f) => /\.(sh|py|ps1)$/.test(f));
+  const readers = files.filter((f) => /RETIRED_ALL_FILES|RETIRED_LEGACY_FILES/.test(code(f)));
+  assert.ok(readers.length >= 3, `the smokes read the retired list (found ${readers.join(', ')})`);
+  const legacy = readers.filter((f) => /RETIRED_LEGACY_FILES/.test(code(f)));
+  assert.deepEqual(legacy, [], 'a smoke reads the 86-path list: the 2 extra retired files can never be seen');
+  const counted = files.filter((f) => /(?:===? 88|-ne 88|Count -ne 88)/.test(code(f)));
+  assert.ok(counted.length >= 2, `the 88-file counts are frozen (found ${counted.join(', ')})`);
+});
+
 /* ---------------- Windows ---------------- */
 const winScript = path.join(crate, 'ci/public/smoke-windows-runtime.ps1');
 const win = read(winScript);
