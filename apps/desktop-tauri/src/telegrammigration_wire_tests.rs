@@ -442,3 +442,232 @@ fn the_broadcast_buffer_keeps_only_the_newest_frames() {
 fn status() -> Vec<Value> {
     vec![json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false })]
 }
+
+// ---- R29: the echoed request id (README «R29 reqId contract») -------------------------------------------------------
+
+/// The two asks WITH the label the executor sends while the engine echoes ids.
+fn presence_with(id: &str) -> String {
+    SecretId::telegram_session().status_line_with(Some(id))
+}
+
+fn restore_with(id: &str) -> String {
+    agentclient::restore_line_with(
+        20405128,
+        "8f3c1d9ae2b74c05d61fa8b3c0e7d294",
+        &SecretValue::new("AQAAAAAabcdef0123456789+/base64sessionstring==").unwrap(),
+        Some(id),
+    )
+    .expect("a carriable triple")
+}
+
+/// The probe's reply: OUR `secret_status`, labelled with the id its ask carried.
+fn probe_echo(id: &str) -> Vec<Value> {
+    vec![json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false, "reqId": id })]
+}
+
+/// A scripted send: the Nth line sent is answered with the Nth burst (a line past the script gets nothing), and every
+/// line is recorded so a test can read what left.
+#[allow(clippy::type_complexity)]
+fn scripted(script: Vec<Vec<Value>>) -> (Box<dyn FnMut(&str) -> bool>, mpsc::Receiver<Vec<Value>>, Rc<RefCell<Vec<String>>>) {
+    let (tx, rx) = mpsc::channel();
+    let lines: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let sink = lines.clone();
+    let mut sent = 0usize;
+    let send = Box::new(move |line: &str| {
+        sink.borrow_mut().push(line.to_owned());
+        let burst = script.get(sent).cloned();
+        sent += 1;
+        burst.is_none_or(|burst| tx.send(burst).is_ok())
+    });
+    (send, rx, lines)
+}
+
+/// The R3-001/R4-001 case the whole unit exists for: the probe proved the engine echoes ids, so another client's
+/// `telegram_status{connected}` is a BROADCAST and can never be read as the answer to our restore.
+#[test]
+fn once_the_probe_confirms_a_foreign_broadcast_never_answers_the_restore() {
+    let (send, rx, lines) = scripted(vec![probe_echo("k-1"), vec![json!({ "type": "telegram_status", "state": "connected" })]]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1), "the probe's echo answers");
+    assert_eq!(engine.ask(&restore_with("k-2")), None, "a broadcast of another client is never OUR restore's answer");
+    assert_eq!(engine.broadcasts().len(), 1, "it is an observation");
+    assert!(lines.borrow()[1].contains("\"reqId\":\"k-2\""), "our id rode the restore: {:?}", lines.borrow());
+}
+
+/// A LATE reply of an earlier ask (an old id) carries a credential: it is dropped, counted, never returned — and the
+/// burst that also carries OUR answer still returns ours only.
+#[test]
+fn a_late_labelled_session_of_another_id_is_dropped_and_never_returned() {
+    let (send, rx, _) = scripted(vec![
+        probe_echo("k-1"),
+        vec![
+            json!({ "type": "telegram_session", "session": "AQAAAAAlate0123456789==", "reqId": "k-0" }),
+            json!({ "type": "telegram_session", "session": "AQAAAAAours0123456789==", "reqId": "k-2" }),
+        ],
+    ]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1));
+    let burst = engine.ask(&restore_with("k-2")).expect("our own labelled session answers");
+    assert_eq!(burst.len(), 1, "the foreign session is never returned: {burst:?}");
+    assert_eq!(burst[0]["reqId"], json!("k-2"));
+    assert_eq!(engine.dropped_sessions(), 1, "and it is counted, never printed");
+    assert!(!format!("{burst:?}").contains("AQAAAAAlate"), "a foreign credential never leaves as an answer");
+}
+
+/// R1-002 with the label: an unlabelled reply about ANOTHER secret is a broadcast, so it never closes the presence wait
+/// of the secret we asked about — not even while the probe is unresolved.
+#[test]
+fn an_unlabelled_reply_about_another_secret_never_closes_the_labelled_presence_wait() {
+    let (send, rx, _) = scripted(vec![vec![
+        json!({ "type": "secret_status", "scope": "telegram", "name": "api_hash", "present": true }),
+        json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": true, "reqId": "k-1" }),
+    ]]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    let answer = engine.ask(&presence_with("k-1")).expect("only the frame about OUR secret answers");
+    assert_eq!(answer[0]["name"], json!("session"));
+    assert_eq!(answer[0]["reqId"], json!("k-1"));
+    assert_eq!(engine.broadcasts().len(), 1, "the other secret's frame is an observation");
+}
+
+/// A generic refusal of OUR OWN connection (another request's `failed`) is not OUR restore's answer, even unlabelled.
+#[test]
+fn a_foreign_unlabelled_error_never_answers_a_labelled_restore() {
+    let (send, rx, _) = scripted(vec![probe_echo("k-1"), vec![json!({ "type": "error", "code": "failed" })]]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1));
+    assert_eq!(engine.ask(&restore_with("k-2")), None, "an unrelated error is never taken as a refusal of our restore");
+    assert_eq!(engine.broadcasts().len(), 1, "and it stays an observation");
+}
+
+/// A mixed burst returns OUR answer only: the foreign frames of the same read are observations, so the host's gate can
+/// never pick somebody else's `connected` (or somebody else's credential) out of it.
+#[test]
+fn a_mixed_burst_returns_only_our_labelled_answer() {
+    let (send, rx, _) = scripted(vec![probe_echo("k-1"), vec![
+        json!({ "type": "telegram_status", "state": "connected" }),
+        json!({ "type": "telegram_status", "state": "connected", "reqId": "k-2" }),
+    ]]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1));
+    let burst = engine.ask(&restore_with("k-2")).expect("our labelled status answers");
+    assert_eq!(burst.len(), 1, "only our own frame: {burst:?}");
+    assert_eq!(burst[0]["reqId"], json!("k-2"));
+    assert_eq!(engine.broadcasts().len(), 1, "the foreign broadcast of the same read is an observation");
+}
+
+/// The 240 frames/min limit answers UNLABELLED, is not dispatched, and the engine CLOSES the connection afterwards: the
+/// ask is NOT served (retryable), never an answer and never a session lost.
+#[test]
+fn an_unlabelled_rate_limited_is_never_an_answer_and_a_closed_connection_is_not_served() {
+    let (tx, rx) = mpsc::channel();
+    let mut lines = 0;
+    let mut sender = Some(tx);
+    let send = Box::new(move |_line: &str| {
+        lines += 1;
+        if lines == 1 {
+            return sender.as_ref().is_some_and(|tx| tx.send(probe_echo("k-1")).is_ok());
+        }
+        // the 240 frames/min limit: UNLABELLED, not dispatched — and the engine closes the connection right after it
+        let sent = sender.as_ref().is_some_and(|tx| tx.send(vec![json!({ "type": "error", "code": "rate_limited" })]).is_ok());
+        sender = None;
+        sent
+    });
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1), "the probe echoes: Confirmed");
+    assert_eq!(engine.ask(&restore_with("k-2")), None, "not dispatched: the ask is not served, and retryable");
+    assert_eq!(engine.broadcasts().len(), 1, "the frame is kept as an observation, never as our answer");
+}
+
+/// The 30/min secrets limit DOES answer the ask that earned it (labelled), and the refusal is that ask's.
+#[test]
+fn a_labelled_rate_limited_is_the_answer_of_the_ask_that_earned_it() {
+    let (send, rx, _) = scripted(vec![probe_echo("k-1"), vec![json!({ "type": "error", "code": "rate_limited", "reqId": "k-2" })]]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1));
+    let burst = engine.ask(&restore_with("k-2")).expect("a labelled refusal answers THIS ask");
+    assert_eq!(burst[0]["code"], json!("rate_limited"));
+}
+
+/// A probe reply labelled with ANOTHER id is never our answer, and the connection never falls back to the shape
+/// heuristics afterwards: an engine that labels frames HAS the contract, so suspicious means STRICT.
+#[test]
+fn a_probe_reply_labelled_with_another_id_is_never_an_answer_and_the_connection_stays_strict() {
+    let (send, rx, _) = scripted(vec![
+        vec![json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false, "reqId": "not-ours" })],
+        vec![json!({ "type": "telegram_status", "state": "connected" })],
+    ]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")), None, "a reply labelled with ANOTHER id is never our answer");
+    assert_eq!(engine.ask(&restore_with("k-2")), None, "and the heuristics are never reached on this connection");
+}
+
+/// An engine older than 0.2.3 drops the field and answers UNLABELLED: that reply is the answer, the connection is
+/// `Absent`, and from then on the asks carry no id and the shape heuristics decide, exactly as before R29.
+#[test]
+fn an_unlabelled_probe_reply_proves_an_old_engine_and_the_next_ask_carries_no_id() {
+    let (send, rx, lines) = scripted(vec![
+        vec![json!({ "type": "secret_status", "scope": "telegram", "name": "session", "present": false })],
+        vec![json!({ "type": "telegram_status", "state": "connected" })],
+    ]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")).map(|burst| burst.len()), Some(1), "the unlabelled probe reply answers");
+    assert_eq!(engine.req_id(), None, "the probe proved the engine does not echo: no id is handed out again");
+    assert_eq!(engine.ask(&restore()).map(|burst| burst.len()), Some(1), "and the heuristics answer, as before R29");
+    assert!(!lines.borrow()[1].contains("reqId"), "the second ask is byte-identical to before R29: {:?}", lines.borrow());
+}
+
+/// Every id the adapter generates fits the engine's rule (or the engine would refuse the WHOLE frame), is never reused
+/// and carries nothing of a credential, a phone or a session.
+#[test]
+fn every_generated_request_id_fits_the_engines_own_rule_and_carries_no_secret() {
+    let (_tx, rx) = mpsc::channel();
+    let mut engine = ConnEngine::new(Box::new(|_line: &str| true), rx, ms(1));
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..300 {
+        let id = engine.req_id().expect("a fresh connection hands out ids");
+        assert!(agentclient::req_id_ok(&id), "an id the engine would refuse takes the whole frame with it: {id}");
+        assert!(id.starts_with("koda-") && id.len() <= 64, "{id}");
+        assert!(seen.insert(id.clone()), "an id is never reused: {id}");
+        let tail = &id["koda-".len()..];
+        assert!(tail.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'), "nothing but the counter travels: {id}");
+    }
+    assert!(!format!("{seen:?}").contains("AQAAAAA"), "no session material can be in an id");
+}
+
+/// R29 follow-up: while the probe is unresolved an UNLABELLED `error` is an observation, whatever its code — it is not
+/// the probe's answer and it must not resolve the probe as «old engine». Only the POSITIVE presence reply of the asked
+/// secret does (the next test), so an engine that DOES echo ids and has a foreign `bad_request` in flight first is still
+/// discovered: the labelled reply answers and the connection ends `Confirmed`.
+#[test]
+fn an_unlabelled_error_never_resolves_the_probe_on_an_engine_that_echoes() {
+    let (send, rx, _) = scripted(vec![
+        // another request's refusal (or a peer without the secret lane), in a read of its own, BEFORE our labelled reply
+        vec![json!({ "type": "error", "code": "bad_request" })],
+        probe_echo("k-2"),
+        vec![json!({ "type": "telegram_status", "state": "connected" })],
+    ]);
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")), None, "an unlabelled error is never the probe's answer");
+    assert!(engine.req_id().is_some(), "the probe resolved nothing: the connection is still UNKNOWN, not Absent");
+    assert_eq!(engine.ask(&presence_with("k-2")).map(|burst| burst.len()), Some(1), "the labelled reply answers");
+    assert!(engine.req_id().is_some(), "and it ends CONFIRMED: the connection still mints ids");
+    assert_eq!(engine.ask(&restore_with("k-3")), None, "so a foreign broadcast never answers the restore");
+}
+
+/// Only unlabelled errors and then the deadline: the ask is NOT served (the retryable timeout path of before R29), the
+/// probe resolves NOTHING (Unknown, so the next ask carries an id and is matched strictly) and every error is kept as an
+/// observation. That is what an old engine answering `bad_request` to the presence ask sees — bounded and retryable, and
+/// the probe is simply repeated on the next connection.
+#[test]
+fn only_unlabelled_errors_then_a_timeout_leave_the_probe_unresolved_and_the_ask_not_served() {
+    let (tx, rx) = mpsc::channel();
+    let reply = tx.clone();
+    let send = Box::new(move |_line: &str| {
+        reply.send(vec![json!({ "type": "error", "code": "bad_request" })]).is_ok()
+            && reply.send(vec![json!({ "type": "error", "code": "unavailable" })]).is_ok()
+    });
+    let mut engine = ConnEngine::new(send, rx, ms(20));
+    assert_eq!(engine.ask(&presence_with("k-1")), None, "not served, retryable — never a proof and never Absent");
+    assert!(engine.req_id().is_some(), "the connection stays Unknown: the next ask is strict and carries an id");
+    assert_eq!(engine.broadcasts().len(), 2, "both refusals are observations");
+}

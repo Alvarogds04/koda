@@ -2199,16 +2199,13 @@ globals, no keychain and no socket:
   only COUNTED (`dropped_sessions`), never returned or printed; and one ask reads at most 64 queued bursts between
   deadline checks, its buffer keeping the newest 256 frames.
 
-**Accepted limit** (R3-001/R4-001/C5), until the engine echoes a request id (R29): the wire has none, so another
-client's `telegram_status{connected}` is indistinguishable from a restore reply here, and a late reply to a timed-out ask
-can match the next ask by shape. C5 narrowed the `error` case (only the codes that request can be refused with answer
-it, so the generic refusals of our own refresh no longer count), but a RELATED-LOOKING `telegram_*` error produced by
-another request of this connection is still indistinguishable until R29. It is safe today only because the run is
+**Accepted limit** (R3-001/R4-001/C5), which **R29 closed on connections whose engine echoes ids** (see «R29 `reqId`
+contract» below): while the wire carried no request id, another client's `telegram_status{connected}` was
+indistinguishable from a restore reply here, and a late reply to a timed-out ask could match the next ask by shape. C5
+narrowed the `error` case (only the codes that request can be refused with answer it). It was safe only because the run is
 copy-only — no keychain entry is written or deleted, `migrated` is never written, only a retry budget or a refusal is
-persisted — so the worst a misattributed answer causes is a wrongly judged attempt (a retry, `session_conflict` or
-`failed` the person sees), never a lost credential — PROVIDED the adapter keeps narrowing by code; the moment deletion
-is added, a permanent refusal recorded off another request's error would disable the retirement for ever. The real fix
-is an echoed `reqId` on those replies (R29); until then the retirement slice must not be built on this.
+persisted. The shape correlation still governs an engine older than 0.2.3, and there the retirement slice must not be
+built on this adapter.
 
 **The price of that choice, paid openly (R4-001, V2):** narrowing by code means a GENUINE refusal that arrives as a
 `failed`/`bad_request`/`unavailable` is not taken as the answer either, so the run waits its ask timeout (3 s) and
@@ -2224,6 +2221,94 @@ rather than accept an irreversible refusal produced by somebody else's frame —
 and R29 (an echoed `reqId`) is the real fix. Pinned by
 `telegrammigration::tests::a_spent_budget_sends_nothing_on_every_combination` and
 `telegrammigration_host::tests::a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_recorded`.
+
+#### R29 `reqId` contract (verbatim from the engine team; engine >= 0.2.3, abito-core `07fef13`)
+
+FIELD: optional top-level `reqId`, string of 1-64 UTF-16 code units, each 0x20-0x7E (checked by a char-code loop, no
+regex; LF/CR/NUL/TAB rejected, never trimmed; SPACES ALLOWED).
+ACCEPTED ON these request verbs only: secret_put, secret_status, secret_delete, telegram_status, telegram_login_start,
+telegram_login_code, telegram_login_password, telegram_logout, telegram_session_restore. Any OTHER verb (status,
+send/steer with `requestId`, upload, agents_*, hooks_*, connectors_*, minikoda_*, settings_*…) treats it as an unknown
+field: dropped, normal reply WITHOUT label, no error.
+ECHO: the success reply of secret_status, telegram_status and telegram_session, and EVERY error of that request
+(unavailable, rate_limited of the 30/min secrets limit, paused in login_*, failed, store_not_private, bad_request for
+ANOTHER invalid field when the reqId is valid, and all closed telegram codes: telegram_not_awaiting_code,
+telegram_code_invalid, telegram_flood_wait, telegram_login_other_connection…). LATE replies (login/restore finishing
+after the request) carry the reqId captured at request time. Only to the asker.
+NEVER LABELLED: every broadcast (telegram_status on a state change, agents, hooks incl. hooks.result [R32, engine
+0.2.4], notices), other clients, phones. NOTE: the later result of telegram_login_start (code request) arrives as an
+UNLABELLED broadcast; its direct reply is telegram_status{state:awaiting_code}.
+rate_limited of the 240 frames/min per-client limit: UNLABELLED, the frame is NOT dispatched, nothing is stored, and
+THE CONNECTION IS CLOSED afterwards (not in PROTOCOL.md): treat it as «not served: reconnect and retry later». Exact
+keys: code, seq, type.
+MISSING reqId: byte-identical to before R29. MALFORMED (empty, 65+, non-ASCII, control, number, null, object): the
+WHOLE frame is rejected with bad_request WITHOUT echo, nothing executed, no label.
+EXAMPLES: -> {"type":"secret_status","scope":"telegram","name":"session","reqId":"s-1"}  <- {"type":"secret_status","scope":"telegram","name":"session","present":true,"reqId":"s-1","seq":7} | <- {"type":"error","code":"unavailable","reqId":"s-1","seq":8} | invalid reqId <- {"type":"error","code":"bad_request","seq":9} | <- {"type":"telegram_status","state":"connected","stored":{"fp":"d…"},"reqId":"restore-1","seq":10}.
+VERSION: NO capability flag, protocol island-agent/1 unchanged, `ready` does not change. Needs engine >= 0.2.3, or
+PROBE: send a reqId on a read-only secret_status/telegram_status: an old engine drops it and answers unlabelled, never an
+error.
+
+##### What changed in `ConnEngine`
+
+- **One generator.** `ConnEngine::req_id()` mints `koda-<per-process hex8>-<counter>` — at most 64 characters of
+  `0x20`-`0x7E`, checked by the engine's own rule (`agentclient::req_id_ok`, a char-code loop), a process-wide counter so
+  two connections never reuse one, and no value of any kind in it (no secret, no phone, no session). The host asks the
+  adapter for it and hands it to the builder; the builders (`SecretId::status_line(Some(id))`, `restore_line(…, Some(id))`)
+  put the field only on the closed verb list of `agentclient::REQ_ID_VERBS`, and a line with no id stays byte-identical to
+  what the engine got before R29.
+- **The probe, not a flag.** The engine announces no capability and `ready` does not change, so the connection keeps an
+  `Echo` state: the FIRST presence ask of a connection doubles as the version detector. Its reply echoing our id ⇒
+  `Confirmed`; the same reply UNLABELLED ⇒ `Absent` (an engine older than 0.2.3, where every ask then goes out with no id
+  and the shape heuristics decide exactly as before — every pre-R29 test passes unchanged). While `Unknown`, an ask that
+  carries an id is matched strictly, so a restore is never accepted by the heuristics while the probe is in flight.
+  **Only a POSITIVE presence reply resolves the probe as `Absent`**: `secret_status`, that scope and name, with a
+  `present` field, unlabelled. An unlabelled `error` of ANY code does not — see «R29 limits, honestly».
+- **Strict means strict.** With `Confirmed`, a frame answers only if its top-level `reqId` is exactly the ask's: another
+  client's `telegram_status{connected}` never answers (the R3-001/R4-001 case, pinned by
+  `telegrammigration_host::tests::a_foreign_connected_broadcast_never_answers_a_labelled_restore`), a labelled frame with
+  ANOTHER id (a late reply of an earlier ask) never answers, and a `telegram_session` that is not our answer is dropped
+  and counted, never returned or forwarded (it carries a credential). The burst is partitioned by id: our frames are the
+  answer, the rest of that read becomes observations, so a mixed burst cannot smuggle a foreign `connected` or a foreign
+  session into the host's gate.
+- **The two `rate_limited`s.** An UNLABELLED `rate_limited` (the 240 frames/min per-client limit, not dispatched, the
+  connection closed afterwards) is never an answer in `Confirmed` mode: the ask resolves as «not served» — the retryable
+  `unavailable`, nothing recorded, no credential touched. A LABELLED `rate_limited` (the 30/min secrets limit) IS that
+  ask's refusal and is retryable too (`a_labelled_rate_limited_is_read_as_that_asks_own_refusal`).
+- **A probe reply labelled with somebody else's id** is never an answer, and it turns the connection `Confirmed` (strict):
+  an engine that labels frames HAS the contract, so falling back to shapes there would reintroduce R3-001 exactly where ids
+  are known to exist. That is how «Absent-with-suspicion» is implemented — suspicion means strict, not heuristic.
+
+##### R29 limits, honestly
+
+- The shape correlation still governs `Absent` connections (nothing else is possible there) and **every ask outside this
+  adapter**: the legacy start-up restore (`settingshost::telegram_restore_if_needed`) and its session sink, the settings
+  lane's own frames, and the hooks lane (labelled only from R32/engine 0.2.4) are unchanged and add no id. They are left
+  alone on purpose: the restore there goes through the daemon's own client, not this adapter, and redesigning it is not
+  this unit.
+- The probe makes the FIRST presence ask of each connection also the version detector. A connection that never asks
+  presence never learns the answer, and every ask it sends is matched strictly — which fails safe (a lost answer, never a
+  wrong one).
+- **Only a positive presence reply proves an old engine** (R29 follow-up, verifier claim 7 / R3-001/R4-001). An unlabelled
+  `error` was accepted as the probe's answer (`bad_request` matches the presence shape), which resolved the connection
+  `Absent` on an engine that DOES echo ids and re-opened the shape heuristic for the rest of the process — a foreign
+  `telegram_status{connected}` could then answer the restore. Now an unlabelled error is an OBSERVATION: it neither answers
+  the presence ask nor resolves the probe, and the probe keeps waiting for its labelled reply. Pinned by
+  `telegrammigration_wire::tests::an_unlabelled_error_never_resolves_the_probe_on_an_engine_that_echoes` and
+  `telegrammigration_host::tests::an_unlabelled_error_before_the_probe_reply_never_loses_the_correlation`.
+- **What an old engine that refuses the presence ask sees.** A peer whose presence ask is refused with an unlabelled
+  `bad_request` (no secret lane) or `unavailable` is now read as «not served»: the ask waits its timeout and reports the
+  retryable `unavailable` — it no longer reaches `NotNegotiated` from that `bad_request`. The connection stays `Unknown`
+  (strict), nothing is recorded and no credential is touched; the next START builds a new connection, so the probe is simply
+  repeated, and the retry budget bounds it (at most 3 starts, then `retry_budget_spent` and silence). There is no
+  strictness trap: with an `Unknown` presence the machine never reaches a restore, so no ask is ever left waiting on a
+  correlation that can never come.
+- **Residual known limit, not fixed here:** an unlabelled POSITIVE `secret_status` for `telegram`/`session` produced by
+  ANOTHER request of the same connection, arriving before our labelled reply, is indistinguishable from an old engine's
+  answer and does resolve the probe `Absent`. Nothing in production builds such a frame today — `status_line` is called
+  only by the migration, which always sends one id-carrying ask at a time.
+- **UNVERIFIED against a real engine**: everything here is JSON fixtures on a channel. The contract is the engine team's
+  and was not exercised against `abito-core` 0.2.3 from this tree; no real session, keychain, credentials or Telegram
+  account was touched. Windows and macOS are `cargo check` only.
 
 ### S2b-2b-U2: wiring
 

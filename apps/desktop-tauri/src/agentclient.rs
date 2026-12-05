@@ -103,6 +103,49 @@ pub const TELEGRAM_SECRET_NAME: &str = "session";
 /// The closed error set of the secret frames (PROTOCOL.md «Secret frames»), and nothing else.
 pub const SECRET_ERROR_CODES: [&str; 5] = ["bad_request", "store_not_private", "unavailable", "failed", "rate_limited"];
 
+/// R29: the verbs the engine accepts a `reqId` on (README «R29 reqId contract»), and nothing else. On any OTHER verb
+/// the engine treats it as an unknown field — dropped, normal reply without a label, no error — so this file never
+/// stamps one there ([`req_id_field`] answers the empty string; a test pins the closed list).
+pub const REQ_ID_VERBS: [&str; 9] = [
+    "secret_put",
+    "secret_status",
+    "secret_delete",
+    "telegram_status",
+    "telegram_login_start",
+    "telegram_login_code",
+    "telegram_login_password",
+    "telegram_logout",
+    "telegram_session_restore",
+];
+
+/// R29's `reqId` rule, exactly the engine's: an optional top-level string of 1–64 UTF-16 code units, each `0x20`–`0x7E`,
+/// decided by a char-code loop (no regex). LF/CR/NUL/TAB and every non-ASCII character are refused, nothing is ever
+/// trimmed, and SPACES ARE ALLOWED. An id outside it makes the engine reject the WHOLE frame, so no builder here ever
+/// sends one.
+pub fn req_id_ok(id: &str) -> bool {
+    let mut units = 0usize;
+    for c in id.chars() {
+        // Every accepted character is ONE UTF-16 code unit, so counting chars counts the units the engine counts.
+        if !(' '..='~').contains(&c) {
+            return false;
+        }
+        units += 1;
+    }
+    (1..=64).contains(&units)
+}
+
+/// The `,"reqId":"…"` a LISTED verb carries when a valid id was asked for, and the EMPTY STRING otherwise: a verb
+/// outside the contract never gets the field, and an off-contract id is never sent, so that frame stays byte-identical
+/// to the one this app sent before R29 (MISSING `reqId` changes nothing on the engine's side either).
+fn req_id_field(verb: &str, req_id: Option<&str>) -> String {
+    match req_id {
+        Some(id) if REQ_ID_VERBS.contains(&verb) && req_id_ok(id) => {
+            format!(",\"reqId\":{}", serde_json::to_string(id).unwrap_or_default())
+        }
+        _ => String::new(),
+    }
+}
+
 /// `scope`/`name` both use the daemon's id grammar `[a-z0-9][a-z0-9._-]{0,63}`.
 pub fn secret_id_ok(s: &str) -> bool {
     strict_id(s)
@@ -159,9 +202,20 @@ impl SecretId {
     pub fn name(&self) -> &str {
         &self.name
     }
-    /// `{"type":"secret_status",…}`: presence only, and the only proof of persistence there is.
+    /// `{"type":"secret_status",…}`: presence only, and the only proof of persistence there is. Byte-identical to
+    /// [`SecretId::status_line_with`]`(None)` — the frame this app has always sent.
     pub fn status_line(&self) -> String {
-        ordered(&[("type", "secret_status"), ("scope", &self.scope), ("name", &self.name)])
+        self.status_line_with(None)
+    }
+    /// The same frame with the R29 label on it: `req_id` is echoed by the engine on this reply and on every error of this
+    /// request, and `None` keeps the bytes of before R29 exactly.
+    pub fn status_line_with(&self, req_id: Option<&str>) -> String {
+        format!(
+            "{{\"type\":\"secret_status\",\"scope\":{},\"name\":{}{}}}\n",
+            serde_json::to_string(&self.scope).unwrap_or_default(),
+            serde_json::to_string(&self.name).unwrap_or_default(),
+            req_id_field("secret_status", req_id)
+        )
     }
     /// `{"type":"secret_delete",…}`: idempotent on the engine's side.
     pub fn delete_line(&self) -> String {
@@ -182,15 +236,23 @@ pub fn secret_put_line(id: &SecretId, value: &SecretValue) -> String {
 
 /// `telegram_session_restore` on the HOST side (the page never builds this one): the start-up hand-off of a session the
 /// island already holds. `None` — nothing is sent — for an api id, api hash or session off-contract; the refusal carries
-/// no value.
+/// no value. Byte-identical to [`restore_line_with`]`(…, None)` — the frame this app has always sent.
 pub fn restore_line(api_id: u64, api_hash: &str, session: &SecretValue) -> Option<String> {
+    restore_line_with(api_id, api_hash, session, None)
+}
+
+/// The same hand-off with the R29 label on it: `req_id` is the id the answer is echoed with (a successful
+/// `telegram_session`/`telegram_status`, a refusal, or a LATE reply that finishes after the request); `None` keeps the
+/// bytes of before R29 exactly.
+pub fn restore_line_with(api_id: u64, api_hash: &str, session: &SecretValue, req_id: Option<&str>) -> Option<String> {
     if !(1..=TELEGRAM_API_ID_MAX).contains(&api_id) || !api_hash_ok(api_hash) || !carriable_session(session.reveal()) {
         return None;
     }
     Some(format!(
-        "{{\"type\":\"telegram_session_restore\",\"apiId\":{api_id},\"apiHash\":{},\"session\":{}}}\n",
+        "{{\"type\":\"telegram_session_restore\",\"apiId\":{api_id},\"apiHash\":{},\"session\":{}{}}}\n",
         serde_json::to_string(api_hash).unwrap_or_default(),
-        serde_json::to_string(session.reveal()).unwrap_or_default()
+        serde_json::to_string(session.reveal()).unwrap_or_default(),
+        req_id_field("telegram_session_restore", req_id)
     ))
 }
 
