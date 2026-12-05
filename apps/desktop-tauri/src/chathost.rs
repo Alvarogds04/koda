@@ -49,6 +49,12 @@ fn asks_pending(view: &Value) -> bool {
 }
 
 /// K3-11: refresh the fact from one projection. Returns whether it MOVED, so the caller republishes exactly once per change.
+///
+/// R3-001 ordering invariant: this runs BEFORE the `chat:state` emission that would make the ask visible to the human, with SeqCst
+/// on both sides. `dispatch_auto_close` reads the fact with every host guard held, immediately before its collapse decision, so the
+/// only interleaving left is a projection that has not published yet — its ask is not visible either, and a fold that wins that race
+/// is a fold the human asked for before the ask existed. Residual, stated honestly in the README: the fact and the emission are not
+/// one atomic step, so a reader can see the atomic move a moment before the card does (fail closed: the fold is refused early).
 fn note_ask_change(view: &Value) -> bool {
     let pending = asks_pending(view);
     ASK_PENDING.swap(pending, Ordering::SeqCst) != pending

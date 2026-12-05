@@ -101,7 +101,8 @@ function engagementFixture(openOnHover, options) {
   const intervalsList = [];
   const moduleApi = require(path.join(frontend, 'island-interaction.js'));
   const invocations = [];
-  const desktopCalls = [], dismissed = [];
+  const desktopCalls = [], dismissed = [], foldGens = [];
+  let hostFoldGen = 0, foldCalls = 0, hostRefuses = false;
   const byId = new Map();
   const windowListeners = Object.create(null);
   const documentListeners = Object.create(null);
@@ -109,6 +110,12 @@ function engagementFixture(openOnHover, options) {
   const resolved = value => ({
     then(ok) { ok(value); return this; },
     catch() { return this; },
+    finally(fn) { fn(); return this; },
+  });
+  // …and the host's refusal, delivered to the rejection branch only (the real invoke rejects; never a resolved value)
+  const rejected = value => ({
+    then(_ok, fail) { if (fail) fail(value); return this; },
+    catch(fail) { fail(value); return this; },
     finally(fn) { fn(); return this; },
   });
   const timers = new Map(); let nextTimer = 0, clock = 0;
@@ -157,7 +164,16 @@ function engagementFixture(openOnHover, options) {
     snapshot() { return resolved(snapshotState); },
     expand() { desktopCalls.push('expand'); return takeDeferred('expand') || resolved(snapshotState); },
     close() { desktopCalls.push('close'); return resolved(snapshotState); },
-    autoClose() { desktopCalls.push('autoClose'); return takeDeferred('autoClose') || resolved(snapshotState); },
+    // K3-11/R1-001: the real host compares the generation the fold carried with the current one and refuses a stale fold through
+    // the existing denied path; a deferred call is settled by the test, which decides that outcome explicitly.
+    autoClose(expectGen) {
+      desktopCalls.push('autoClose'); foldGens.push(expectGen);
+      const deferredCall = takeDeferred('autoClose');
+      const stale = expectGen !== undefined && expectGen !== hostFoldGen;
+      if (deferredCall) return deferredCall;
+      return stale || hostRefuses ? rejected({ code: 'denied', message: 'Denied: La isla tiene una interacción pendiente.' }) : resolved(snapshotState);
+    },
+    foldEngaged() { hostFoldGen += 1; foldCalls += 1; return resolved(hostFoldGen); },
     dismiss(id) { desktopCalls.push('dismiss'); dismissed.push(id); return resolved(snapshotState); },
     click() { return resolved(snapshotState); },
     allow() { return resolved(snapshotState); },
@@ -224,7 +240,9 @@ function engagementFixture(openOnHover, options) {
   const pointer = extra => Object.assign({ isTrusted: true, pointerType: 'mouse', buttons: 0,
     clientX: 5, clientY: 5, isPrimary: true, button: 0 }, extra);
   return {
-    invocations, desktopCalls, dismissed,
+    invocations, desktopCalls, dismissed, foldGens,
+    foldCalls() { return foldCalls; }, hostFoldGen() { return hostFoldGen; },
+    hostRefuses(on = true) { hostRefuses = on; },
     ok() { byId.get('notice-card-ok').fire('click',{isTrusted:true}); },
     view() { return byId.get('capsule').dataset.view; },
     noticeName() { return byId.get('notice-card-name').textContent; },
@@ -695,6 +713,43 @@ test('K3-11 (R1-001/R3-001/R4-001): a REAL answer sequence arms the fold; a whee
   assert.equal(armed('click'), 1, 'pointerdown → click on the button, then the confirmed answer: it folds');
   assert.equal(armed('text'), 1, 'typing in the answer field → Enter, then the confirmed answer: it folds');
   assert.equal(armed('wheel'), 0, 'a wheel over the same button in the middle of the gesture is not an answer');
+});
+test('K3-11 (R1-001): an engagement during the flight sends a stale generation and the host refuses the fold', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded'); f.defer('autoClose');
+  f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000); // the timer fired: the fold is already on its way
+  const sent = f.foldGens[0];
+  f.gestureInCard('wheel'); // the human resumes while the request is in flight: the host generation moves
+  assert.ok(f.hostFoldGen() > sent, 'the engagement bumped the host generation');
+  f.settle('autoClose', false); // the host decides now and refuses the stale fold
+  f.advance(3000);
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'a stale fold is never retried');
+});
+test('K3-11 (R1-001): every event that takes the fold away calls fold_engaged once, and the fold carries that generation', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  const before = f.foldCalls();
+  f.gestureInCard('wheel');
+  assert.equal(f.foldCalls(), before + 1, 'one engagement, one bump');
+  f.seed('compact');
+  revealOnFolded(f); f.seed('expanded'); // a new ask re-opens the fold, so the next answer can fold
+  f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+  assert.equal(f.foldGens.at(-1), f.hostFoldGen(), 'the fold names the generation the page holds');
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'a current generation folds');
+});
+test('K3-11 (R4-001): three consecutive refusals with the same facts stop until a new fact arrives', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded'); f.hostRefuses(true);
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  // only the ASK fold carries a generation; the 15 s inactivity fold in the same window carries none
+  const attempts = () => f.foldGens.filter(gen => gen !== undefined).length;
+  for (let attempt = 0; attempt < 3; attempt += 1) f.advance(3000); // every fold comes back refused
+  assert.equal(attempts(), 3, 'three attempts, then the cap holds');
+  f.advance(9000);
+  assert.equal(attempts(), 3, 'the cap stops the loop by itself');
+  f.asks({ pending: true, foldAfterMs: null }); // a cancel, then a new answer: a genuinely new fact
+  f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+  assert.equal(attempts(), 4, 'a new fact is a new opportunity');
 });
 test('K3-11 (TV-REG-001): a press on the card background (a container, not a control) is engagement', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('compact');
