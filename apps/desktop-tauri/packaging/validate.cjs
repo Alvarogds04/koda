@@ -31,7 +31,7 @@ function inputs() {
     else hash.update(path.relative(crate, file)).update(fs.readFileSync(file));
   }
   for (const name of ['src', 'frontend', 'packaging/validate', 'packaging/validate.cjs', 'packaging/preview.cjs', 'capabilities', 'Cargo.toml', 'Cargo.lock', 'build.rs', 'tauri.conf.json']) visit(path.join(crate, name));
-  for (const [dir, files] of [['desktop-daemon', L.DAEMON_FILES], ['desktop-harness', L.HARNESS_FILES], ['desktop-pi', L.PI_FILES]]) for (const file of files) visit(path.join(crate, '..', dir, file));
+  // K3-09 M6c-2: the retired daemon/harness/Pi trees no longer ship and are no longer compiled input of a candidate.
   return hash.digest('hex');
 }
 async function main(args = process.argv.slice(2)) {
@@ -143,17 +143,10 @@ async function main(args = process.argv.slice(2)) {
     }, 10000, 'gestor de ventanas');
     Object.assign(env, { KODA_PROBE: '1', KODA_PROBE_VALIDATE: 'island', KODA_PROBE_VISUAL: '1', KODA_PROBE_VISUAL_DIR: out, KODA_BRIDGE_BASE: 'http://127.0.0.1:1' });
     if (args.includes('--fail-producer')) env.KODA_PROBE_VALIDATE_PRODUCER_FAILURE = '1';
-    // Recreate the packaged sibling layout in the private output directory.
-    // The release binary's normal host startup resolves desktop-daemon beside
-    // current_exe; never let it see an installed daemon or the user's HOME.
+    // Recreate the packaged sibling layout in the private output directory. K3-09 M6c-2: the candidate has no sibling to
+    // resolve any more (the daemon/harness/Pi trees no longer ship), so the private directory holds the binary alone.
     const candidate = path.join(out, 'koda');
     fs.copyFileSync(binary, candidate); fs.chmodSync(candidate, 0o700);
-    for (const [dir, files] of [['desktop-daemon', L.DAEMON_FILES], ['desktop-harness', L.HARNESS_FILES], ['desktop-pi', L.PI_FILES]]) {
-      for (const file of files) {
-        const dest = path.join(out, dir, file);
-        require('./validate/layout.cjs').copyRuntimeFile(path.join(crate, '..', dir, file), dest);
-      }
-    }
     // Original 1px PNG fixture, private output only, no external artwork request.
     const zlib = require('node:zlib');
     const chunk = (type, data) => {
@@ -170,7 +163,7 @@ async function main(args = process.argv.slice(2)) {
     const jsonl = fs.openSync(path.join(out, 'probe.jsonl'), 'a', 0o600);
     let buffer = '';
     const consume = line => {
-      fs.writeSync(jsonl, line + '\n');
+      fs.writeSync(jsonl, `${line}\n`);
       try {
         const row = JSON.parse(line);
         if (row.step === 'validation_input') {
@@ -194,8 +187,10 @@ async function main(args = process.argv.slice(2)) {
     };
     const onData = data => {
       buffer += data;
-      let end;
-      while ((end = buffer.indexOf('\n')) >= 0) { consume(buffer.slice(0, end)); buffer = buffer.slice(end + 1); }
+      while (buffer.includes('\n')) {
+        const end = buffer.indexOf('\n');
+        consume(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
+      }
     };
     app.stdout.on('data', onData);
     try {
@@ -250,7 +245,7 @@ async function main(args = process.argv.slice(2)) {
   const endLoad = readSnapshot();
   const scenes = built.map(scene => annotateFailure(scene, loadAtFailure.get(scene.name) || endLoad));
   const report = buildReport(scenes, { ...provenance, load: startLoad, durationMs: Date.now() - started, outputDir: out, scope: 'T1–T5 S1 S3 S4 S5; T6 S2 mediante packaging/preview.cjs', input: 'shared shortcut/action handlers + validator-owned XTest header click' });
-  fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
+  fs.writeFileSync(path.join(out, 'report.json'), `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
   console.log(spanishSummary(report)); console.log(`Informe: ${out}/report.json`);
   return exitCode(report);
 }

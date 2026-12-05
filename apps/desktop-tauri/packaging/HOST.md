@@ -1,8 +1,14 @@
 # App-owned island host
 
-The user-local Linux install includes `desktop-daemon/` beside `koda`.
-The first instance starts `node desktop-daemon/src/cli.cjs run --app-owned` during
-Tauri setup. A second instance does not reach setup and creates no second host.
+**K3-09 M6c-2: the Linux install no longer carries `desktop-daemon/` (nor `desktop-harness/` or
+`desktop-pi/`). K3-09 M6a/M6b removed every spawn of it and K3-09 M6c-1 stopped staging it; the
+shipped stage is the one described in «Recursive verification envelope».** The history below stays as
+the record of the lifetime and supervisor rules, written in the past tense where it described the
+process that install started.
+
+The user-local Linux install included `desktop-daemon/` beside `koda`.
+The first instance started `node desktop-daemon/src/cli.cjs run --app-owned` during
+Tauri setup. A second instance did not reach setup and created no second host.
 No service, global installation, or new `KODA_*` override is introduced. The
 existing private-root override is for disposable development runs; the production
 launcher still accepts only `KODA_PROJECT_ROOT`.
@@ -103,12 +109,16 @@ npx --yes @tauri-apps/cli@2 build --ci --bundles app,dmg \
   --config "$(node packaging/macos-config.cjs)" -- --locked
 ```
 
-The config generator uses `DAEMON_FILES`, `HARNESS_FILES` and `PI_FILES` from `lib.cjs` as
-an exact source-to-resource map. Tauri copies them into
-`Contents/Resources/desktop-daemon`, `Contents/Resources/desktop-harness` and `Contents/Resources/desktop-pi`.
-The host looks there before the debug-only source fallback. The daemon's existing
-sibling lookup also finds the hook installer there; no separate hook override is
-needed. Linux still uses the directories adjacent to the executable.
+The config generator maps ONE source to ONE resource: the darwin-arm64 runtime folder built by
+`packaging/runtime/build-runtime.cjs` becomes `Contents/Resources/runtime/`, whose `node` and Pi the
+island uses before the debug-only source fallback. The island binary is the bundle's main executable
+(`Contents/MacOS/koda`). **K3-09 M6c-2:** the generator no longer maps the retired
+`desktop-daemon`/`desktop-harness`/`desktop-pi` trees into `Contents/Resources`, so the `.app` ships
+no JS of its own; those 86 paths survive only as frozen data in `lib.cjs` (`RETIRED_LEGACY_FILES`).
+Linux still installs flat files beside the executable. Nothing in the macOS packaging removes an old
+`Contents/Resources/desktop-*` tree from an already installed bundle: replacing the bundle is the
+macOS installer's job, and that path is **UNVERIFIED** here (the update path proved today is the
+Linux `install.sh` one).
 
 Finder's minimal PATH is supported: macOS checks the user's `.local/bin`,
 `.npm-global/bin`, `.volta/bin`, and selected NVM version, then Homebrew
@@ -138,26 +148,22 @@ acceptance, or a human-installed Mac launch.
 
 ## Recursive verification envelope
 
-`lib.cjs` declares every shipped file in `STAGED`, including each daemon source,
-package metadata, identity and third-party notice, and the runtime archive
-(`koda-runtime-linux-x64.tar.gz`). `receipt.files` is the exact
-flattened map of relative path → SHA-256. The declared directories are exactly
-`desktop-daemon` and `desktop-daemon/src`. Recursive enumeration rejects extra
+`lib.cjs` declares every shipped file in `STAGED` — six flat files: the island `koda`, its
+`koda-launcher`, `koda-transcribe`, `koda.png`, the `.desktop` entry and the runtime archive
+(`koda-runtime-linux-x64.tar.gz`) — and `STAGED_DIRS` is empty, because the stage creates no
+directory. `receipt.files` is the exact
+flattened map of relative path → SHA-256. Recursive enumeration rejects extra
 files, missing files, extra empty directories, symlinks anywhere, writable files
 and receipt key drift. Every shipped file is hashed. Directory entries themselves
 have no content hash but must match the declared layout and safe modes.
 
-The daemon source list includes `src/connector-host.cjs` and
-`src/connector-host-client.cjs`: they are required at module load even when
-`connectorHostBin` is unset. Omitting either breaks the packaged CLI before it
-can report status. `test-node/host-stage-check.cjs` runs the staged CLI's public
-`status` command with an isolated, absent island: exit 3, empty stdout, and exactly
-`koda-daemon: not running` on stderr (with one LF), with no island created
-and all receipt hashes unchanged. It then removes each module from its disposable
-stage in turn and proves that the CLI fails rather than falling back to the source
-checkout. This checks runtime module closure, not a release build or live connector
-functionality; the Rust connector-host binary is not bundled by this source-list
-change and must still be explicitly configured if installed later.
+**K3-09 M6c-1/M6c-2:** what an update also has to handle is the 0.2.x install itself. The 86 paths of
+the three retired trees are `RETIRED_LEGACY_FILES` and their 7 directories
+`RETIRED_LEGACY_DIRS` (deepest first): `install.sh` tolerates them on update, retires them one regular
+file at a time (`lstat`, never a link or a directory) and `--uninstall` rmdir's them only when empty.
+`test-node/upgrade-check.cjs` proves that over a frozen 0.2.2 tree. The staged-CLI module-closure
+proof that used to live here (`test-node/host-stage-check.cjs`) is gone with the daemon tree: nothing
+staged requires a sibling module any more.
 
 The installer needs no Node on the machine: it parses `receipt.json` in pure sh,
 re-hashes every staged file (the runtime archive included), audits the runtime

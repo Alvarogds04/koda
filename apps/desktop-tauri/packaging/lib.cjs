@@ -206,6 +206,8 @@ const PI_FILES = Object.freeze(['pi-extension.ts', 'adapter.cjs', 'config.cjs', 
 // The three trees above, as the stage-relative paths an installed 0.2.x prefix holds. FROZEN, and derived from the
 // frozen literals — never from STAGED, which no longer contains them: this is the list an update tolerates and retires
 // file by file (regular file at exactly that path only) and the list --uninstall takes away.
+// K3-09 M6c-2: DAEMON_FILES/HARNESS_FILES/PI_FILES are MODULE-PRIVATE and no longer exported — every packager stages
+// L.STAGED and RETIRED_LEGACY_FILES is the only view of these paths (a test-node guard reads for re-imports).
 const RETIRED_LEGACY_FILES = Object.freeze([
   ...DAEMON_FILES.map(f => `desktop-daemon/${f}`),
   ...HARNESS_FILES.map(f => `desktop-harness/${f}`),
@@ -418,5 +420,5 @@ function requireClean(crate) {
   return p;
 }
 
-module.exports = { provenance, requireClean, FORBIDDEN_ENV_PATTERN, ALLOWED_ABITO, R6_PREFIX, IDENTIFIER, FRONTEND_FILES, EXPECTED_PERMISSIONS, DAEMON_FILES, HARNESS_FILES, PI_FILES, RUNTIME_ARCHIVE, TRANSCRIBE_BIN, STAGED, STAGED_DIRS, checkInstalledLayout, RETIRED_FILES, RETIRED_LEGACY_FILES, RETIRED_LEGACY_DIRS, RETIRED_ALL_FILES, sha256, sha256File, verifyTtsFree, ttsSymbolsIn,
+module.exports = { provenance, requireClean, FORBIDDEN_ENV_PATTERN, ALLOWED_ABITO, R6_PREFIX, IDENTIFIER, FRONTEND_FILES, EXPECTED_PERMISSIONS, RUNTIME_ARCHIVE, TRANSCRIBE_BIN, STAGED, STAGED_DIRS, checkInstalledLayout, RETIRED_FILES, RETIRED_LEGACY_FILES, RETIRED_LEGACY_DIRS, RETIRED_ALL_FILES, sha256, sha256File, verifyTtsFree, ttsSymbolsIn,
   checkR6, checkFrontend, checkConfig, launcherText, desktopText, verifyStage };
