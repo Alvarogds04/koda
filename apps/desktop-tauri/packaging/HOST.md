@@ -115,10 +115,10 @@ island uses before the debug-only source fallback. The island binary is the bund
 (`Contents/MacOS/koda`). **K3-09 M6c-2:** the generator no longer maps the retired
 `desktop-daemon`/`desktop-harness`/`desktop-pi` trees into `Contents/Resources`, so the `.app` ships
 no JS of its own; those 86 paths survive only as frozen data in `lib.cjs` (`RETIRED_LEGACY_FILES`).
-Linux still installs flat files beside the executable. Nothing in the macOS packaging removes an old
-`Contents/Resources/desktop-*` tree from an already installed bundle: replacing the bundle is the
-macOS installer's job, and that path is **UNVERIFIED** here (the update path proved today is the
-Linux `install.sh` one).
+Linux still installs flat files beside the executable. Both installers that can upgrade over a 0.2.x prefix retire the
+86 old files: `install.sh` per file, and the NSIS installer in its install section (an upgrade) and its uninstaller,
+non-recursive so a legacy directory holding somebody else's file stays. macOS does not (the dmg replaces the bundle).
+**UNVERIFIED**: the Windows retirement (no NSIS here) and that macOS path; Linux is proved by `upgrade-check.cjs`.
 
 Finder's minimal PATH is supported: macOS checks the user's `.local/bin`,
 `.npm-global/bin`, `.volta/bin`, and selected NVM version, then Homebrew

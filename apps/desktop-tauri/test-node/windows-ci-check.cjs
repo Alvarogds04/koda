@@ -69,13 +69,14 @@ assert.doesNotMatch(runtimeSmoke, /\$daemonExe|\$daemonPid/, 'no daemon pid/exe 
 assert.doesNotMatch(runtimeSmoke, /'desktop-daemon\/src\/cli\.cjs'\) status/, 'and no installed daemon status call');
 assert.match(smoke, /\$runtimeFailures\.Add/);
 assert.ok(smoke.indexOf("PASS preserving uninstall") < smoke.indexOf('if ($runtimeFailures.Count -gt 0)'), 'uninstall must precede aggregated runtime failure');
-// K3-09 M6c-2: what replaced the retired daemon/hook stages — a clean install carries none of the 86 retired paths, an
-// upgrade over a planted 0.2.x payload is pinned to today's behaviour (NSIS retires nothing), and no installed legacy
-// file is executed. The full list comes from lib.cjs, never from a second copy in the smoke.
+// R1-001: the installed smoke plants a full 0.2.x installation BEFORE the installer and proves the installer retires it
+// (upgrade), then that the uninstaller retires the same frozen list and leaves the person's own file (and its dir) alone.
 assert.match(smoke, /\$retiredFiles = @\(& \$node -e 'const L=require\("\.\/packaging\/lib\.cjs"\); L\.RETIRED_LEGACY_FILES/, 'the retired list comes from lib.cjs');
-assert.match(smoke, /if \(\$retiredInstalled\.Count -ne 0\) \{ throw "Clean install carries retired legacy paths/, 'a clean install carries none of them');
+assert.ok(smoke.indexOf('foreach ($rel in $retiredFiles)') < smoke.indexOf('$setupProcess = Start-Process'), 'the 0.2.x payload is planted before the installer runs (that is the upgrade case)');
+assert.match(smoke, /if \(\$leftBehind\.Count -ne 0\) \{ throw "Installer left retired package files/, 'the upgrade retires all of them');
 assert.match(smoke, /\$unrelated = Join-Path \$install 'desktop-daemon\/src\/user-note\.txt'/, 'the broken-runtime slice terminator and the preserving-uninstall fixture stay');
-assert.match(smoke, /if \(\$stillPlanted\.Count -eq 0\) \{ throw 'NSIS removed the planted 0\.2\.x payload/, 'the upgrade canary pins today: NSIS retires nothing');
+assert.match(smoke, /if \(\$stillBehind\.Count -ne 0\) \{ throw "Uninstall left retired package files/, 'and so does the uninstaller');
+assert.match(smoke, /Uninstall changed the person's file inside a legacy directory/, 'a non-recursive RMDir keeps the person\'s directory');
 // K2-02 T2 (decision B): the installer stage builds the pinned runtime archive first and every
 // rule is checked as its own block so each shows its own RED/GREEN.
 const rootWorkflow = fs.readFileSync(path.join(__dirname, '../../../.github/workflows/preview-windows.yml'), 'utf8');

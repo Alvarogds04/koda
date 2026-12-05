@@ -22,6 +22,7 @@ const crate = path.resolve(__dirname, '..');
 const daemonSrc = path.resolve(crate, '..', 'desktop-daemon', 'src');
 const S = require('../packaging/windows/stage-runtime.cjs');
 const M = require('../packaging/windows/install-manifest.cjs');
+const L = require('../packaging/lib.cjs');
 const { bundledTools } = require(path.join(daemonSrc, 'minikodas', 'transcribe.cjs'));
 const { bundledYtDlp, bundledNode } = require(path.join(daemonSrc, 'minikodas', 'youtube.cjs'));
 
@@ -41,8 +42,12 @@ touch(path.join(dist, M.HELPER));
 for (const exe of ['node.exe', 'ffmpeg.exe', 'yt-dlp.exe']) touch(path.join(runtimeFixture, exe));
 const manifest = JSON.parse(M.build(dist, runtimeFixture));
 // 2. The NSIS include: every installed file appears once as `Delete "$INSTDIR\<relative path with backslashes>"`.
+// K3-09 M6c-2 R1-001: it also DELETES the frozen retired files it never writes (an upgrade over 0.2.x), so the installed
+// tree is the Delete lines minus that list — the difference is exactly what it retires.
 const nsis = S.nsisInclude(path.join(scratch, 'out'));
-const nsisInstalled = [...nsis.matchAll(/^\s*Delete "\$INSTDIR\\([^"]+)"/gm)].map((m) => m[1].split('\\').join('/'));
+const nsisRemoved = [...nsis.matchAll(/^\s*Delete "\$INSTDIR\\([^"]+)"/gm)].map((m) => m[1].split('\\').join('/'));
+const retiredSet = new Set(L.RETIRED_LEGACY_FILES);
+const nsisInstalled = nsisRemoved.filter((f) => !retiredSet.has(f));
 
 /** The installed tree: one empty file per path the installer writes. */
 function installTree(root, { without = [], extra = [] } = {}) {
@@ -58,6 +63,7 @@ function installTree(root, { without = [], extra = [] } = {}) {
 function installRoot(instdir) {
   assert.ok(nsisInstalled.includes('koda-transcribe.exe'), 'the installer installs koda-transcribe.exe at $INSTDIR');
   assert.deepEqual(nsisInstalled.filter((f) => f.startsWith('desktop-daemon/')), [], 'K3-09 M6c-2: the installer ships no daemon tree');
+  assert.deepEqual([...new Set(nsisRemoved.filter((f) => retiredSet.has(f)))].sort(), [...L.RETIRED_LEGACY_FILES].sort(), 'and retires exactly the frozen legacy files it no longer writes');
   return instdir;
 }
 

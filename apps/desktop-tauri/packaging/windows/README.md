@@ -2,7 +2,7 @@
 
 From `apps/desktop-tauri`, run `sh packaging/windows/xbuild.sh package` with the existing cross-build image. Host Node stages the runtime before the container build; Node is not required in the image. This command does not install or launch Abito. Follow-up (K2-02): `xbuild.sh` does not yet build the bundled Node+Pi runtime archive (`packaging/runtime/build-runtime.cjs --target win-x64 --archive`) nor write `abito-install.json`; until it does, the cross-built installer is not a shippable K2-02 installer. The native CI path (`preview-windows.yml`) is the supported build.
 
-`node packaging/windows/stage-runtime.cjs [--out DIRECTORY] [--runtime-archive FILE]` stages the closed payload, defaulting to gitignored `dist/windows-runtime`. **K3-09 M6c-2:** the per-file payload is `RUNTIME_FILES`, which is now empty — the `desktop-daemon`/`desktop-harness`/`desktop-pi` trees no longer ship (M6a/M6b removed every spawn, M6c-1 stopped staging them) — so what the installer carries is `BINARY_FILES` plus the runtime archive. It generates `runtime.nsh` from those same lists. Existing unknown entries and symlinks are rejected rather than removed. Staging without `--runtime-archive` into an output directory that still holds a `koda-runtime.tar.gz` from an earlier run is refused: the stale `koda-runtime.tar.gz` is never reused silently (exit 1, nothing removed or rewritten); stage with `--runtime-archive` to replace it, or remove it yourself. With `--runtime-archive` (K2-02 T2, decision B) it also stages the bundled Node+Pi runtime archive (from `packaging/runtime/build-runtime.cjs --archive`) as `koda-runtime.tar.gz` and embeds its stage-time sha256 in `runtime.nsh` as `KODA_RUNTIME_SHA256`. `--help` describes the CLI.
+`node packaging/windows/stage-runtime.cjs [--out DIRECTORY] [--runtime-archive FILE]` stages the closed payload, defaulting to gitignored `dist/windows-runtime`. **K3-09 M6c-2:** the per-file payload is `RUNTIME_FILES`, which is now empty — the `desktop-daemon`/`desktop-harness`/`desktop-pi` trees no longer ship (M6a/M6b removed every spawn, M6c-1 stopped staging them) — so what the installer carries is `BINARY_FILES` plus the runtime archive. It generates `runtime.nsh` from those same lists. Existing unknown entries and symlinks are rejected rather than removed: **a stage directory produced by an older version still holds `desktop-daemon/`, `desktop-harness/` and `desktop-pi/`, which this closed set now refuses as unexpected entries, so remove that directory before staging (nothing cleans it for you).** Staging without `--runtime-archive` into an output directory that still holds a `koda-runtime.tar.gz` from an earlier run is refused: the stale `koda-runtime.tar.gz` is never reused silently (exit 1, nothing removed or rewritten); stage with `--runtime-archive` to replace it, or remove it yourself. With `--runtime-archive` (K2-02 T2, decision B) it also stages the bundled Node+Pi runtime archive (from `packaging/runtime/build-runtime.cjs --archive`) as `koda-runtime.tar.gz` and embeds its stage-time sha256 in `runtime.nsh` as `KODA_RUNTIME_SHA256`. `--help` describes the CLI.
 
 The installer contains these sibling executables:
 
@@ -12,16 +12,17 @@ The installer contains these sibling executables:
 
 `abito-private-session --verify` performs a read-only native status check using the same canonical root as publication: strict session-file ACL/owner, live daemon PID, pipe server PID/SID, then authenticated hello→ready. It accepts no path argument, never prints a token, writes nothing, and returns only a silent exit code (0 verified, 1 refused). `--help` describes both modes. Windows daemon CLI `status` uses this fixed sibling helper instead of a Node-only pipe probe; failure or a missing helper is not healthy. This does not authorize `stop` to signal a bare Windows PID.
 
-**K3-09 M6c-2: no `desktop-daemon`, `desktop-harness` or `desktop-pi` directory is installed any more.** Those 86
-paths are frozen retired data in `packaging/lib.cjs` (`RETIRED_LEGACY_FILES`), used by the Linux installer only.
-Nothing in this payload retires them on Windows: `stage-runtime.cjs` generates no `Delete` for them
-(`AbitoUninstallPayload`, `stage-runtime.cjs:232-234`, deletes only what `BINARY_FILES` and `RUNTIME_FILES` list)
-and `abito.nsi:78-86` runs those deletions from the uninstaller alone, so the install Section Files over the old
-tree and never removes it. **An upgrade from a 0.2.x install therefore leaves the stale JS files behind: UNVERIFIED**
-(they are no longer executed by Koda, and the macOS bundle has the same gap: nothing in `packaging/macos-config.cjs`
-or the dmg removes an old `Contents/Resources/desktop-*`). Removing them on both platforms is a future unit's
-work, not a mechanism invented here. Shipping the Pi payload did not enable automatic extension installation on
-Windows; that remains explicitly unavailable. Koda no longer needs an external Node or Pi: the installer ships its own pinned runtime (K2-02) as ONE tar.gz whose sha256 is embedded in `runtime.nsh` at makensis time. `abito.nsi` fails the BUILD (`!error "K2-02: the runtime archive was not staged (stage-runtime.cjs --runtime-archive)"`) when `runtime.nsh` carries no `KODA_RUNTIME_SHA256`, i.e. when no archive was staged: a shipped Koda must carry its runtime, so an installer without it is never built silently.
+**K3-09 M6c-2: no `desktop-daemon`, `desktop-harness` or `desktop-pi` directory is installed any more, and the
+installer RETIRES the ones a 0.2.x install already has.** Those 86 files and 7 directories are frozen in
+`packaging/lib.cjs` (`RETIRED_LEGACY_FILES`, `RETIRED_LEGACY_DIRS`) and `stage-runtime.cjs` emits them into BOTH macros
+of the generated include: `AbitoInstallPayload` writes the payload and then one `Delete "$INSTDIR\<file>"` per retired
+file plus one `RMDir` per retired directory deepest-first, so an UPGRADE over a 0.2.x installation removes the stale JS;
+`AbitoUninstallPayload` deletes the same set (the baseline uninstaller deleted exactly those paths). There is no `/r` and
+no wildcard: a `RMDir` on a legacy directory that still holds a file of the person's own fails harmlessly and the
+directory stays, and the final `RMDir "$INSTDIR"` is unchanged (it only goes when empty). `ci/public/smoke-windows.ps1`
+plants a whole 0.2.x payload before installing and proves both halves. **UNVERIFIED: a real NSIS run on Windows** (no NSIS
+here; the dmg replaces the bundle, so macOS has no such mechanism). Shipping the Pi payload did not enable automatic
+extension installation on Windows; that remains explicitly unavailable. Koda no longer needs an external Node or Pi: the installer ships its own pinned runtime (K2-02) as ONE tar.gz whose sha256 is embedded in `runtime.nsh` at makensis time. `abito.nsi` fails the BUILD (`!error "K2-02: the runtime archive was not staged (stage-runtime.cjs --runtime-archive)"`) when `runtime.nsh` carries no `KODA_RUNTIME_SHA256`, i.e. when no archive was staged: a shipped Koda must carry its runtime, so an installer without it is never built silently.
 
 Install order in `Section "Koda"` (slice10):
 

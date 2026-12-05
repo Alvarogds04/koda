@@ -103,6 +103,16 @@ function Start-Island([string]$Mode) {
     if ($metadata.pid -ne $script:process.Id) { throw 'Receiver metadata does not belong to installed island process' }
 }
 try {
+    # R1-001: plant a complete 0.2.x installation BEFORE the installer runs — the real upgrade case: its install section
+    # retires exactly these frozen paths (lib.cjs RETIRED_LEGACY_FILES) and the closed-set comparison below proves it.
+    $retiredFiles = @(& $node -e 'const L=require("./packaging/lib.cjs"); L.RETIRED_LEGACY_FILES.forEach(f => console.log(f))')
+    if ($LASTEXITCODE -ne 0 -or $retiredFiles.Count -eq 0) { throw 'Cannot read RETIRED_LEGACY_FILES from packaging/lib.cjs' }
+    New-Item -ItemType Directory -Force -Path $install | Out-Null
+    foreach ($rel in $retiredFiles) {
+        $dest = Join-Path $install $rel
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
+        [IO.File]::WriteAllText($dest, 'planted 0.2.x package file')
+    }
     $setupProcess = Start-Process -FilePath (Resolve-Path -LiteralPath $Setup).Path -ArgumentList @('/S', "/D=$install") -PassThru -Wait
     if ($setupProcess.ExitCode -ne 0) { throw "Installer failed: $($setupProcess.ExitCode)" }
     # Exact file set from the same closed lists as staging, without a parallel payload list.
@@ -117,14 +127,10 @@ try {
         $source = if ($file.EndsWith('.exe') -or $file -eq 'abito-install.json') { Join-Path $PWD "dist/$file" } else { Join-Path $PWD "dist/windows-runtime/$file" }
         if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath (Join-Path $install $file)).Hash) { throw "Installed hash mismatch: $file" }
     }
-    # K3-09 M6c-2: a clean install carries NONE of the 86 retired legacy paths (daemon, harness and Pi trees, which no
-    # longer ship). The closed-set comparison above already implies it; this names the list, read from packaging/lib.cjs
-    # (one source of truth, never a second copy here) and reuses it for the upgrade case below.
-    $retiredFiles = @(& $node -e 'const L=require("./packaging/lib.cjs"); L.RETIRED_LEGACY_FILES.forEach(f => console.log(f))')
-    if ($LASTEXITCODE -ne 0 -or $retiredFiles.Count -eq 0) { throw 'Cannot read RETIRED_LEGACY_FILES from packaging/lib.cjs' }
-    $retiredInstalled = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
-    if ($retiredInstalled.Count -ne 0) { throw "Clean install carries retired legacy paths: $($retiredInstalled[0])" }
-    Write-Host "PASS clean install carries none of the $($retiredFiles.Count) retired legacy paths"
+    # R1-001: the upgrade retired every frozen path (the closed-set comparison above already refuses an extra file).
+    $leftBehind = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
+    if ($leftBehind.Count -ne 0) { throw "Installer left retired package files: $($leftBehind -join ', ')" }
+    Write-Host "PASS the upgrade retired all $($retiredFiles.Count) package files of the planted 0.2.x installation"
     Start-Island 'ready'
     Wait-For { (Get-Content -Raw -LiteralPath (Join-Path $root 'ready.stderr.log')) -match 'koda-daemon: running' } 'installed daemon startup'
     # K2-01a: the installed island shows a top-level window and builds its tray (a person must still SEE them).
@@ -186,16 +192,9 @@ try {
             }
         }
     }
-    # K3-09 M6c-2: plant a complete 0.2.x payload in $INSTDIR before uninstalling — what an upgrade from a previous
-    # release leaves behind. NSIS removes only the files its own payload lists (stage-runtime.cjs AbitoUninstallPayload,
-    # driven by abito.nsi), so these stay: that is today's behaviour, written down in packaging/windows/README.md, and
-    # the canary after the uninstall turns red the day Windows gains a retirement mechanism.
-    foreach ($rel in $retiredFiles) {
-        $dest = Join-Path $install $rel
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dest) | Out-Null
-        [IO.File]::WriteAllText($dest, 'planted 0.2.x package file')
-    }
+    # R1-001: a file of the person's own inside a legacy directory survives, and so does the (then non-empty) directory.
     $unrelated = Join-Path $install 'desktop-daemon/src/user-note.txt'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $unrelated) | Out-Null
     [IO.File]::WriteAllText($unrelated, 'must survive uninstall')
     # Island user data (whatever the installed island wrote, plus a planted fixture) must survive uninstall byte for byte.
     # Tauri's Windows Known Folder lookup may use the actual profile or the child LOCALAPPDATA. EBWebView is WebView2's own
@@ -209,15 +208,12 @@ try {
     if ($uninstaller.ExitCode -ne 0) { throw "Uninstaller failed: $($uninstaller.ExitCode)" }
     Wait-For { -not (Test-Path -LiteralPath (Join-Path $install 'uninstall.exe')) } 'uninstaller completion'
     foreach ($file in $expected) { if (Test-Path -LiteralPath (Join-Path $install $file)) { throw "Uninstall left shipped file: $file" } }
-    # K3-09 M6c-2: the planted 0.2.x payload is NOT removed by the uninstaller — nothing in the NSIS payload lists it
-    # (abito.nsi: AbitoUninstallPayload + RMDir "$INSTDIR" only when empty). Pinning today's behaviour: if it ever
-    # becomes absent, retirement was implemented and this smoke plus packaging/windows/README.md must be tightened.
-    $stillPlanted = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
-    if ($stillPlanted.Count -eq 0) { throw 'NSIS removed the planted 0.2.x payload: retirement is implemented — require absence here and update packaging/windows/README.md' }
-    if ([IO.File]::ReadAllText($unrelated) -ne 'must survive uninstall') { throw 'Uninstall changed unrelated file' }
-    Write-Host "PASS preserving uninstall: shipped files removed, the planted 0.2.x payload left in place ($($stillPlanted.Count)/$($retiredFiles.Count) files: no Windows retirement mechanism yet — README, DEUDA-0.3), unrelated fixture and island user data unchanged"
+    # R1-001: the uninstaller retires every frozen legacy file too, never recursively (the person's dir stays).
+    $stillBehind = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
+    if ($stillBehind.Count -ne 0) { throw "Uninstall left retired package files: $($stillBehind -join ', ')" }
+    if ([IO.File]::ReadAllText($unrelated) -ne 'must survive uninstall') { throw "Uninstall changed the person's file inside a legacy directory" }
+    Write-Host "PASS preserving uninstall: shipped files and all $($retiredFiles.Count) retired package files removed, the person's file (and its non-empty legacy directory) and island user data unchanged"
     if ((& $islandDataHashes) -ne $userDataBefore) { throw 'Uninstall changed island user data' }
-    Write-Host 'PASS preserving uninstall: shipped files removed, unrelated fixture and island user data unchanged'
     if ($runtimeFailures.Count -gt 0) { throw ($runtimeFailures -join '; ') }
     Write-Host 'PASS full install, native runtime, missing runtimes and exact preserving uninstall'
 } catch {

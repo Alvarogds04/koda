@@ -43,28 +43,39 @@ try {
   assert.ok(nsis.includes('InstallDir "$LOCALAPPDATA\\Programs\\Koda"'));
   assert.doesNotMatch(nsis, /MUI_PAGE_DIRECTORY/);
   assert.doesNotMatch(nsis, /^InstallDirRegKey/m);
-  const deleted = [...macro.matchAll(/^  Delete "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/')).sort();
+  // K3-09 M6c-2 R1-001: the payload no longer ships those trees, so the include RETIRES them — one `Delete` per frozen
+  // RETIRED_LEGACY_FILES path in BOTH sections, then one NON-recursive `RMDir` per RETIRED_LEGACY_DIRS deepest-first.
+  const section = (n) => macro.slice(macro.indexOf(`!macro ${n}`), macro.indexOf('!macroend', macro.indexOf(`!macro ${n}`)));
+  const dels = (body) => [...body.matchAll(/^  Delete "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/'));
+  const rmdirs = (body) => [...body.matchAll(/^  RMDir "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/'));
+  const retiredFiles = [...L.RETIRED_LEGACY_FILES];
+  const legacyDirs = [...L.RETIRED_LEGACY_DIRS];
   assert.deepEqual(installed, [...files, ...bins].sort());
-  assert.deepEqual(deleted, installed);
-  assert.doesNotMatch(macro, /(?:Delete|RMDir).*\*|RMDir\s+\/r/i);
-  // K3-09 M6c-2: no per-file payload means no per-directory cleanup either: the installer creates no directory it would
-  // later have to remove, so it never rmdir's anything under $INSTDIR.
-  assert.deepEqual([...macro.matchAll(/^  RMDir "\$INSTDIR\\/gm)], [], 'the payload creates no directory, so it removes none');
+  assert.deepEqual(dels(section('AbitoInstallPayload')).sort(), retiredFiles.sort(), 'the install section retires every frozen legacy file (upgrade over 0.2.x)');
+  assert.deepEqual(rmdirs(section('AbitoInstallPayload')), legacyDirs, 'then the legacy directories, deepest first');
+  assert.deepEqual(dels(section('AbitoUninstallPayload')).sort(), [...bins, ...retiredFiles].sort(), 'the uninstaller deletes the payload and the retired files');
+  assert.deepEqual(rmdirs(section('AbitoUninstallPayload')), legacyDirs);
+  assert.doesNotMatch(macro, /(?:Delete|RMDir).*\*|RMDir\s+\/r/i, 'never a wildcard, never a recursive RMDir');
+  assert.doesNotMatch(macro, /^  (?:Delete|RMDir) "\$INSTDIR"$/m, 'never the install directory itself');
   // Execute the generated deletion policy against an isolated installed fixture.
   const installedRoot = path.join(scratch, 'installed');
   fs.cpSync(out, installedRoot, { recursive: true });
   for (const b of bins) fs.writeFileSync(path.join(installedRoot, b), 'native fixture');
-  // K3-09 M6c-2: the payload creates no directory and removes none, so a leftover 0.2.x tree with a file nobody shipped
-  // must survive the generated uninstall policy untouched (the installer never walks it).
+  // A 0.2.x installation (every retired file), plus one file of the person's own inside a legacy directory.
+  for (const rel of retiredFiles) {
+    fs.mkdirSync(path.dirname(path.join(installedRoot, rel)), { recursive: true });
+    fs.writeFileSync(path.join(installedRoot, rel), 'planted 0.2.x package file');
+  }
   const unrelated = path.join(installedRoot, 'desktop-daemon/src/user-note.txt');
   fs.mkdirSync(path.dirname(unrelated), { recursive: true });
   fs.writeFileSync(unrelated, 'keep me');
-  for (const f of deleted) fs.unlinkSync(path.join(installedRoot, f));
-  for (const m of macro.matchAll(/^  RMDir "\$INSTDIR\\([^"]+)"$/gm)) {
-    try { fs.rmdirSync(path.join(installedRoot, m[1].replaceAll('\\', '/'))); } catch (e) { assert.equal(e.code, 'ENOTEMPTY'); }
+  // Apply the uninstall policy exactly as NSIS does: the listed Deletes, then the non-recursive RMDirs deepest-first.
+  for (const f of dels(section('AbitoUninstallPayload'))) fs.unlinkSync(path.join(installedRoot, f));
+  for (const d of rmdirs(section('AbitoUninstallPayload'))) {
+    try { fs.rmdirSync(path.join(installedRoot, d)); } catch (e) { assert.equal(e.code, 'ENOTEMPTY'); }
   }
+  assert.deepEqual(entries(installedRoot), ['desktop-daemon/src/user-note.txt', 'runtime.nsh'], 'no retired package file is left, and the person\'s file keeps its directory');
   assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep me');
-  assert.deepEqual(entries(installedRoot), ['desktop-daemon/src/user-note.txt', 'runtime.nsh']);
   // Repeated staging preserves the exact deterministic payload, never absorbs unknown files.
   r = run(); assert.equal(r.status, 0, r.stderr);
   const before = fs.readFileSync(path.join(out, 'runtime.nsh'));
