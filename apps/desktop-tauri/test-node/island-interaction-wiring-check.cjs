@@ -149,9 +149,9 @@ function engagementFixture(openOnHover, options) {
     revision: 1, motionOverride: false, unavailable: false };
   const desktopHandlers = [];
   // R3-001/R4-002: a deferred host verb lets a test decide WHEN (and whether) expand/autoClose settles
-  const deferred = { expand: null, autoClose: null }, lastDeferred = { expand: null, autoClose: null };
+  const deferred = { expand: null, autoClose: null }, deferredLog = { expand: [], autoClose: [] };
   const defer = kind => { const d = { ok: null, fail: null, then(ok, fail) { d.ok = ok; d.fail = fail; return d; }, catch() { return d; } }; deferred[kind] = d; return d; };
-  const takeDeferred = kind => { const d = deferred[kind]; if (!d) return null; deferred[kind] = null; lastDeferred[kind] = d; return d; };
+  const takeDeferred = kind => { const d = deferred[kind]; if (!d) return null; deferred[kind] = null; deferredLog[kind].push(d); return d; };
   const desktop = {
     onState(fn) { desktopHandlers.push(fn); return () => {}; },
     snapshot() { return resolved(snapshotState); },
@@ -277,9 +277,9 @@ function engagementFixture(openOnHover, options) {
     // K3-11: the answer gesture is a control INSIDE the card (a button/field), so both selectors must match
     answer() { fire(documentListeners, 'click', pointer({ type: 'click', target: { closest: sel => (sel === '#question' || String(sel).startsWith('button') ? {} : null) } })); },
     // K3-11/R1-002: a trusted gesture inside the card that is NOT one of its answer controls (a wheel, a click on the text)
-    gestureInCard(type) { fire(documentListeners, type, { type, isTrusted: true, target: { closest: sel => (sel === '#question' ? {} : null) } }); },
+    gestureInCard(type, onControl = false) { fire(documentListeners, type, { type, isTrusted: true, target: { closest: sel => (sel === '#question' || (onControl && String(sel).startsWith('button')) ? {} : null) } }); },
     defer(kind) { defer(kind); },
-    settle(kind, ok = true) { const d = lastDeferred[kind]; assert.ok(d, `a deferred ${kind} was really requested`); d[ok ? 'ok' : 'fail'](); },
+    settle(kind, ok = true, at = 0) { const d = deferredLog[kind][at]; assert.ok(d, `a deferred ${kind} #${at} was really requested`); d[ok ? 'ok' : 'fail'](); },
     // K3-11: the merged pending fact notify.js publishes for both lanes, and a typed character in the chat field
     asks(detail) { fire(documentListeners, 'abito:asks-pending', { type: 'abito:asks-pending', detail }); },
     question(detail) { fire(documentListeners, 'abito:question', { type: 'abito:question', detail }); },
@@ -626,33 +626,55 @@ test('K3-11 (5): «Nunca» (auto_close_seconds 0) means do not fold after answer
   assert.equal(f.desktopCalls.includes('autoClose'), false, 'and the inactivity fold is off too, as before');
 });
 
-test('K3-11 (R1-002): a wheel or a key inside the card that is not an answer clears «the ask opened it»', () => {
-  for (const gesture of ['wheel', 'keydown']) {
+test('K3-11 (R1-002): only the answer gesture is exempt — a wheel or a key on the card, even over its buttons', () => {
+  for (const [gesture, onControl] of [['wheel', false], ['keydown', false], ['wheel', true]]) {
     const f = engagementFixture(false); f.mutate(); f.seed('compact');
     revealOnFolded(f); f.seed('expanded');
-    f.gestureInCard(gesture); // scrolling or a key on the card's text: reading, not answering
-    f.asks({ pending: false, foldAfterMs: 3000 });
-    f.advance(3000);
-    assert.equal(f.desktopCalls.includes('autoClose'), false, `${gesture}: the human touched the window`);
+    f.gestureInCard(gesture, onControl); // scrolling/reading, even over «Aprobar»: the human touched the window
+    f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+    assert.equal(f.desktopCalls.includes('autoClose'), false, `${gesture}${onControl ? ' over an answer button' : ''}: never the answer`);
   }
 });
-test('K3-11 (R3-001/R4-001): a fold the host refuses is owed, not lost, and happens when the host card clears', () => {
+test('K3-11 (R3-001/R4-001): a refused fold is decided from the CURRENT host facts, whatever the callback order', () => {
   const hostCard = () => ({ operation: 'Escribir en notas', state: 'pending', reason: null, expires_at: new Date(Date.now() + 60000).toISOString() });
+  for (const clearedFirst of [true, false]) {
+    const f = engagementFixture(false); f.mutate(); f.seed('compact');
+    revealOnFolded(f); f.seed('expanded'); f.defer('autoClose');
+    f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+    const closes = () => f.desktopCalls.filter(c => c === 'autoClose').length;
+    f.update({ card: hostCard() }); // the host holds an approval card…
+    if (clearedFirst) f.update({ card: null }); // …cleared before the refusal arrives
+    f.settle('autoClose', false); f.advance(3000); // the refusal, then the same 3000 ms
+    assert.equal(closes(), clearedFirst ? 2 : 1, clearedFirst ? 'nothing waits: re-armed at once' : 'still waiting: no retry');
+    if (!clearedFirst) { f.update({ card: null }); f.advance(3000); assert.equal(closes(), 2, 'the clearing snapshot re-arms it'); }
+  }
+});
+test('K3-11 (REG-001): a late refusal never restores a fold a newer ask cancelled or re-owned', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('compact');
   revealOnFolded(f); f.seed('expanded');
   f.defer('autoClose');
   f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000); // close #1 is in flight…
+  f.asks({ pending: true, foldAfterMs: null }); // …a newer ask cancels the fold…
+  f.asks({ pending: false, foldAfterMs: 3000 }); // …and its own answer owns it now
+  f.defer('autoClose');
+  f.advance(3000); // close #2 is in flight
+  const closes = () => f.desktopCalls.filter(c => c === 'autoClose').length;
+  assert.equal(closes(), 2);
+  f.settle('autoClose', false, 0); f.update({ card: null }); // the STALE refusal of close #1 lands late, then a snapshot
   f.advance(3000);
-  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'the fold is attempted');
-  f.settle('autoClose', false); // the host refuses: an approval card still waits for the human
-  f.update({ card: hostCard() });
-  f.advance(3000);
-  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'no blind retry while the card waits');
-  f.update({ card: null }); // the human resolved the approval
-  f.advance(2999);
-  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'the same 3000 ms rule after it clears');
-  f.advance(1);
-  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 2, 'the owed fold happens now');
+  assert.equal(closes(), 2, 'the stale refusal re-armed nothing');
+});
+test('K3-11 (REG-002): a late success never clears the marker of a newer reveal', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.defer('autoClose');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000); // the close is in flight…
+  f.seed('compact'); f.question({ show: true, reveal: true }); f.seed('expanded'); // …a newer ask reopens the island
+  f.settle('autoClose', true); // the old close's success lands late
+  f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000); // the new confirmed answer
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 2, 'the newer reveal still folds');
 });
 test('K3-11 (R3-003/R4-002): an engagement during the reveal keeps the island the human\'s', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('compact');
