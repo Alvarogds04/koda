@@ -43,18 +43,28 @@ try {
   assert.ok(nsis.includes('InstallDir "$LOCALAPPDATA\\Programs\\Koda"'));
   assert.doesNotMatch(nsis, /MUI_PAGE_DIRECTORY/);
   assert.doesNotMatch(nsis, /^InstallDirRegKey/m);
-  // K3-09 M6c-2 R1-001: the payload no longer ships those trees, so the include RETIRES them — one `Delete` per frozen
-  // RETIRED_LEGACY_FILES path in BOTH sections, then one NON-recursive `RMDir` per RETIRED_LEGACY_DIRS deepest-first.
+  // K3-09 M6c-2 R1-001/F2: the payload no longer ships those trees, so the include RETIRES them — one `Delete` per frozen
+  // RETIRED_ALL_FILES path (88: the 86 of RETIRED_LEGACY_FILES plus the two RETIRED_FILES every 0.2.x payload carried) in
+  // BOTH sections, then one NON-recursive `RMDir` per RETIRED_LEGACY_DIRS deepest-first.
   const section = (n) => macro.slice(macro.indexOf(`!macro ${n}`), macro.indexOf('!macroend', macro.indexOf(`!macro ${n}`)));
   const dels = (body) => [...body.matchAll(/^  Delete "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/'));
   const rmdirs = (body) => [...body.matchAll(/^  RMDir "\$INSTDIR\\([^"]+)"$/gm)].map(m => m[1].replaceAll('\\', '/'));
-  const retiredFiles = [...L.RETIRED_LEGACY_FILES];
+  const retiredFiles = [...L.RETIRED_ALL_FILES];
   const legacyDirs = [...L.RETIRED_LEGACY_DIRS];
+  const installSection = section('AbitoInstallPayload');
+  const uninstallSection = section('AbitoUninstallPayload');
+  assert.equal(retiredFiles.length, 88, 'the frozen retirement list holds every 0.2.x package file (86 legacy + 2)');
   assert.deepEqual(installed, [...files, ...bins].sort());
-  assert.deepEqual(dels(section('AbitoInstallPayload')).sort(), retiredFiles.sort(), 'the install section retires every frozen legacy file (upgrade over 0.2.x)');
-  assert.deepEqual(rmdirs(section('AbitoInstallPayload')), legacyDirs, 'then the legacy directories, deepest first');
-  assert.deepEqual(dels(section('AbitoUninstallPayload')).sort(), [...bins, ...retiredFiles].sort(), 'the uninstaller deletes the payload and the retired files');
-  assert.deepEqual(rmdirs(section('AbitoUninstallPayload')), legacyDirs);
+  assert.deepEqual(dels(installSection).sort(), retiredFiles.sort(), 'the install section retires every frozen legacy file (upgrade over 0.2.x)');
+  assert.deepEqual(rmdirs(installSection), legacyDirs, 'then the legacy directories, deepest first');
+  assert.deepEqual(dels(uninstallSection).sort(), [...bins, ...retiredFiles].sort(), 'the uninstaller deletes the payload and the retired files');
+  assert.deepEqual(rmdirs(uninstallSection), legacyDirs);
+  // F5: the retirement must run AFTER the payload is written, or an upgrade would delete files the installer is about to
+  // lay down and then re-create the directories the RMDirs just removed.
+  const lastFile = installSection.lastIndexOf('\n  File "');
+  const firstRetirement = installSection.search(/\n  (?:Delete|RMDir) "\$INSTDIR/);
+  assert.ok(lastFile > 0 && firstRetirement > lastFile, 'every retirement step comes after the last File line');
+  assert.match(installSection.slice(firstRetirement), /^\n  Delete /, 'and the retirement starts with the file Deletes');
   assert.doesNotMatch(macro, /(?:Delete|RMDir).*\*|RMDir\s+\/r/i, 'never a wildcard, never a recursive RMDir');
   assert.doesNotMatch(macro, /^  (?:Delete|RMDir) "\$INSTDIR"$/m, 'never the install directory itself');
   // Execute the generated deletion policy against an isolated installed fixture.
@@ -69,11 +79,20 @@ try {
   const unrelated = path.join(installedRoot, 'desktop-daemon/src/user-note.txt');
   fs.mkdirSync(path.dirname(unrelated), { recursive: true });
   fs.writeFileSync(unrelated, 'keep me');
-  // Apply the uninstall policy exactly as NSIS does: the listed Deletes, then the non-recursive RMDirs deepest-first.
-  for (const f of dels(section('AbitoUninstallPayload'))) fs.unlinkSync(path.join(installedRoot, f));
-  for (const d of rmdirs(section('AbitoUninstallPayload'))) {
-    try { fs.rmdirSync(path.join(installedRoot, d)); } catch (e) { assert.equal(e.code, 'ENOTEMPTY'); }
-  }
+  // Apply each macro exactly as NSIS does (a missing file is a no-op), install first and then uninstall over the result:
+  // that is the real upgrade-then-remove sequence, so the person's own file and its directory must survive both.
+  const apply = (body) => {
+    for (const f of dels(body)) fs.rmSync(path.join(installedRoot, f), { force: true });
+    for (const d of rmdirs(body)) {
+      try { fs.rmdirSync(path.join(installedRoot, d)); } catch (e) {
+        // NSIS RMDir is a no-op on a missing directory; ENOTEMPTY is the person's file keeping its directory.
+        assert.ok(['ENOTEMPTY', 'ENOENT'].includes(e.code), `unexpected RMDir failure ${e.code} on ${d}`);
+      }
+    }
+  };
+  apply(installSection);
+  assert.deepEqual(entries(installedRoot), [...bins, 'desktop-daemon/src/user-note.txt', 'runtime.nsh'].sort(), 'the UPGRADE retires all 88 and keeps the person\'s file (F5)');
+  apply(uninstallSection);
   assert.deepEqual(entries(installedRoot), ['desktop-daemon/src/user-note.txt', 'runtime.nsh'], 'no retired package file is left, and the person\'s file keeps its directory');
   assert.equal(fs.readFileSync(unrelated, 'utf8'), 'keep me');
   // Repeated staging preserves the exact deterministic payload, never absorbs unknown files.

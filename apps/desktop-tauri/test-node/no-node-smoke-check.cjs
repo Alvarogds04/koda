@@ -80,13 +80,34 @@ test('ci.yml installer-smoke-linux: installs strace, then runs the no-node smoke
   assert.match(j, /koda-no-node\/\*\.log/, 'its logs are uploaded');
 });
 
-test('Linux S3 window (RDD advisory 8): the trace also records execve, proves the bundled Pi actually ran inside it, and waits on evidence, not a fixed sleep', () => {
+test('Linux S3 window (RDD advisory 8 / K3-09 M6c-2 F3): every connect() is recorded inside a named window and the island must still be alive when it closes; an execve of Pi is no longer required because nothing spawns it', () => {
   assert.match(linux, /strace -f -qq -s 4096 -e trace=connect,execve -o "\$WORK\/connect\.trace"/);
-  // The smoke itself greps the trace for the bundled node exec-ing Pi's CLI (S1 + S3: the traced window covers Pi).
-  assert.ok(linux.includes('grep -q "execve(\\"$PREFIX/runtime/node\\".*pi-coding-agent/dist/bundle/cli.js" "$WORK/connect.trace"'),
-    'Pi was exec-ed by the bundled node, inside the traced window');
+  // F3: nothing spawns Pi's CLI at start-up any more (the app-owned daemon is gone), so requiring that execve could never
+  // pass; the comment must say so instead of dropping the guarantee silently.
+  assert.doesNotMatch(linux, /pi-coding-agent\/dist\/bundle\/cli\.js/, 'no dead expectation on Pi being exec-ed');
+  assert.match(linux, /DEUDA-0\.3/, 'and the gap it leaves is named');
   assert.doesNotMatch(linux, /\nsleep 5 #/, 'no blind fixed sleep');
-  assert.match(linux, /PI_CHECK_WINDOW=\d+/, 'a named, bounded observation window after the daemon is ready');
+  assert.match(linux, /PI_CHECK_WINDOW=\d+/, 'a named, bounded observation window');
+  assert.match(linux, /sleep "\$PI_CHECK_WINDOW"/, 'and the window is a real wait');
+});
+test('K3-09 M6c-2 F1/F4: the installed island is proven up by a stay-up window plus a panic check, never by a first poll', () => {
+  // Linux no-node (s): the wait_for above it is only a first poll; the smoke must sleep and re-check, and fail on a panic.
+  assert.match(linux, /sleep 5\nisland_alive \|\| failx "\(s\) start — the island exited inside the 5 s stay-up window/);
+  assert.match(linux, /grep -qiE "thread 'main' panicked\|panicked at" "\$WORK\/island\.log" && failx/);
+  const codeOnly = linux.split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n');
+  assert.doesNotMatch(codeOnly, /koda-daemon: running/, 'no wait on the retired ready line (comments may explain it)');
+});
+test('K3-09 M6c-2 F1: no ci/public script waits on, or positively asserts, the retired «koda-daemon: running» line', () => {
+  // The line is printed by nothing since M6a (only apps/desktop-daemon/src/cli.cjs ever wrote it, and that CLI is not
+  // installed), so any wait on it is a guaranteed timeout that starves the parts after it. Every remaining mention must be
+  // a comment explaining the removal.
+  const dir = path.join(crate, 'ci/public');
+  const offenders = fs.readdirSync(dir).filter((f) => /\.(sh|py|ps1)$/.test(f)).filter((f) => {
+    const text = read(path.join(dir, f));
+    const body = f.endsWith('.py') ? text.replace(/"""[\s\S]*?"""/g, '') : text;
+    return /koda-daemon: running/.test(body.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n'));
+  });
+  assert.deepEqual(offenders, [], 'a ci/public script asserts the retired daemon ready line in code');
 });
 test('Linux: a failed part exits non-zero even though the EXIT trap runs cleanup (the trap never resets the status)', () => {
   const cleanup = linux.slice(linux.indexOf('cleanup() {'), linux.indexOf('trap cleanup EXIT INT TERM'));
@@ -135,22 +156,21 @@ test('ci.yml installer-smoke-macos: runs the no-node smoke AFTER the existing in
   assert.match(step, /python3 ci\/public\/smoke-macos-no-node\.py "\$dmg" "\$RUNNER_TEMP\/koda-no-node"/);
   assert.match(j, /koda-no-node\/\*\.log/, 'its log is uploaded');
 });
-test('smoke-macos.py (K2-02): the missing-runtime case is a BROKEN BUNDLED RUNTIME, never the 0.1 «Falta Pi» advice an installed Koda can no longer show', () => {
-  // CI 42109391233 (main d18404c): with the bundled runtime the daemon STARTED when the runner's Pi was hidden (correct), so
-  // waiting for «pi_missing»/«Falta Pi…» failed. The macOS twin of the Windows fix f94afcd: the installed runtime manifest is
-  // moved away, the island must print the exact code line and reinstall sentence, the daemon must NOT start, notices still
-  // work (the transport starts before and apart from the daemon), and the manifest is restored in a finally.
+test('smoke-macos.py (K3-09 M6c-2 F1): a missing bundled-runtime manifest must not take the app down; the retired diagnosis lines are gone, not silently dropped', () => {
   const smoke = read(path.join(crate, 'ci/public/smoke-macos.py'));
   assert.doesNotMatch(smoke, /pi_missing|Falta Pi: instalalo|smoke-disabled/, 'no 0.1 missing-Pi expectation from an installed Koda');
+  // The island printed «island host: no_daemon (bundled_runtime_invalid)» and the reinstall sentence until M6a removed the
+  // app-owned daemon; src/ prints neither now, so asserting them could never pass. Not one occurrence may remain.
+  const codeOnly = smoke.replace(/"""[\s\S]*?"""/g, '').split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n');
+  assert.doesNotMatch(codeOnly, /island host: no_daemon|está dañada/, 'the dead diagnosis lines are asserted nowhere in code');
   const at = smoke.indexOf('manifest = app / "Contents/Resources/runtime/koda-runtime.json"');
   assert.ok(at > 0, 'the case targets the installed Resources/runtime manifest');
   const block = smoke.slice(at);
   assert.match(block, /manifest\.rename\(moved\)/, 'the manifest is moved away');
   assert.match(block, /broken = launch\("broken-runtime"\)/);
-  assert.ok(block.includes('"island host: no_daemon (bundled_runtime_invalid)" in broken'), 'exact code line');
-  assert.ok(block.includes('"La instalación de Koda está dañada: volvé a instalar Koda." in broken'), 'exact sentence');
-  assert.match(block, /"koda-daemon: running" not in broken/, 'the daemon must not start');
-  assert.match(block, /"KODA_DESKTOP_SOCKET=" in broken/, 'notices still work on a broken runtime');
+  assert.match(block, /"KODA_DESKTOP_SOCKET=" in broken/, 'notices still work without the manifest');
+  assert.match(block, /panicked at/, 'and the island must not panic');
+  assert.match(block, /DEUDA-0\.3/, 'the removed diagnosis is named as a debt');
   assert.match(block, /finally:\n\s+moved\.rename\(manifest\)/, 'the manifest is put back');
   const j = job('installer-smoke-macos');
   assert.match(j, /- name: Broken bundled runtime fails closed with notices still available \(installed copy\)\n/);

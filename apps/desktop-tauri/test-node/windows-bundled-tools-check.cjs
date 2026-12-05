@@ -46,7 +46,7 @@ const manifest = JSON.parse(M.build(dist, runtimeFixture));
 // tree is the Delete lines minus that list — the difference is exactly what it retires.
 const nsis = S.nsisInclude(path.join(scratch, 'out'));
 const nsisRemoved = [...nsis.matchAll(/^\s*Delete "\$INSTDIR\\([^"]+)"/gm)].map((m) => m[1].split('\\').join('/'));
-const retiredSet = new Set(L.RETIRED_LEGACY_FILES);
+const retiredSet = new Set(L.RETIRED_ALL_FILES);
 const nsisInstalled = nsisRemoved.filter((f) => !retiredSet.has(f));
 
 /** The installed tree: one empty file per path the installer writes. */
@@ -63,7 +63,7 @@ function installTree(root, { without = [], extra = [] } = {}) {
 function installRoot(instdir) {
   assert.ok(nsisInstalled.includes('koda-transcribe.exe'), 'the installer installs koda-transcribe.exe at $INSTDIR');
   assert.deepEqual(nsisInstalled.filter((f) => f.startsWith('desktop-daemon/')), [], 'K3-09 M6c-2: the installer ships no daemon tree');
-  assert.deepEqual([...new Set(nsisRemoved.filter((f) => retiredSet.has(f)))].sort(), [...L.RETIRED_LEGACY_FILES].sort(), 'and retires exactly the frozen legacy files it no longer writes');
+  assert.deepEqual([...new Set(nsisRemoved.filter((f) => retiredSet.has(f)))].sort(), [...L.RETIRED_ALL_FILES].sort(), 'and retires exactly the 88 frozen files it no longer writes');
   return instdir;
 }
 

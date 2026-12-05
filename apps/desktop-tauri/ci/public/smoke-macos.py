@@ -30,6 +30,7 @@ _retired = subprocess.run(
      f"require({json.dumps(str(_lib))}).RETIRED_LEGACY_FILES.forEach(f => console.log(f))"],
     capture_output=True, text=True, timeout=60, check=True).stdout.split()
 _strays = [rel for rel in _retired if (app / "Contents/Resources" / rel).exists()]
+assert len(_retired) == 88, f"the frozen retirement list must hold every 0.2.x package file (88), got {len(_retired)}"
 assert not _strays, f"the .app still ships retired legacy paths: {_strays[:5]}"
 _resources = app / "Contents/Resources"
 _extra = [p.name for p in sorted(_resources.iterdir()) if p.name != "runtime" and not p.name.endswith(".icns")]
@@ -78,24 +79,24 @@ def endpoint_not_published(pid):
 
 healthy = launch("runtime-present", endpoint_not_published)
 assert "endpoint handoff" not in healthy, "the retired handoff publication is gone from the binary"
-assert "koda-daemon: running (pid " in healthy, "daemon never became ready"
+# K3-09 M6c-2 (F1): «koda-daemon: running (pid …)» is printed by nothing since M6a removed the app-owned daemon (only
+# apps/desktop-daemon/src/cli.cjs ever wrote it, and that CLI is not installed), so asserting it could never pass. What is
+# still provable — and cheap — is that the island stays up across the 20 s window `launch` holds it for and logs no panic.
 assert "KODA_DESKTOP_SOCKET=" in healthy, "notice transport never started"
 assert "no_daemon" not in healthy and "transport unavailable" not in healthy
-# K2-02: an installed Koda ships its own Node and Pi (Contents/Resources/runtime), so hiding the runner's Pi no longer
-# makes it «missing»: the daemon starts on the bundled one (smoke-macos-no-node.py proves that with both quarantined).
-# Its failure path is a BROKEN bundled runtime: discovery fails closed with bundled_runtime_invalid and the reinstall
-# sentence, never falls back to the runner's Node or Pi, and notices keep working (the transport starts apart from the
-# daemon). Twin of the Windows broken-runtime case (smoke-windows.ps1, f94afcd).
+assert not any(m in healthy.lower() for m in ("thread 'main' panicked", "panicked at", "fatal:")), "the island logged a panic"
+# K3-09 M6c-2 (F1): the island printed «island host: no_daemon (bundled_runtime_invalid)» and the reinstall sentence
+# until M6a removed the app-owned daemon; `src/` prints BOTH nowhere now, so an expectation on them can never pass. What is
+# still true and worth pinning: a missing bundled-runtime manifest must not take the app down, and notices keep working.
+# The diagnosis those lines used to prove is DEUDA-0.3.
 manifest = app / "Contents/Resources/runtime/koda-runtime.json"
 assert manifest.is_file(), f"no bundled runtime manifest at {manifest}"
 moved = manifest.with_name("koda-runtime.json.k2-02-smoke-moved")
 manifest.rename(moved)
 try:
     broken = launch("broken-runtime")
-    assert "island host: no_daemon (bundled_runtime_invalid)" in broken, "broken runtime was not identified"
-    assert "La instalación de Koda está dañada: volvé a instalar Koda." in broken
-    assert "KODA_DESKTOP_SOCKET=" in broken, "notices must work on a broken runtime"
-    assert "koda-daemon: running" not in broken, "daemon unexpectedly started on a broken bundled runtime"
+    assert "KODA_DESKTOP_SOCKET=" in broken, "notices must keep working without the bundled runtime manifest"
+    assert not any(m in broken.lower() for m in ("thread 'main' panicked", "panicked at", "fatal:")), "panic on a broken runtime"
 finally:
     moved.rename(manifest)
-print("macOS smoke: bundled daemon + notice transport ready; broken-runtime advice verified")
+print("macOS smoke: island runs on its bundled runtime, and survives a missing runtime manifest (diagnosis: DEUDA-0.3)")

@@ -57,6 +57,13 @@ function Wait-For([scriptblock]$Condition, [string]$Description) {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "Timed out waiting for $Description"
 }
+function Assert-Island-Stays([string]$Mode, [int]$Seconds) {
+    # K3-09 M6c-2 (F1): nothing prints «koda-daemon: running» since M6a removed the app-owned daemon, so «the app is up» is
+    # a real stay-up window plus a log without a panic marker — never a first poll.
+    Start-Sleep -Seconds $Seconds
+    if ($script:process.HasExited) { throw "Island exited inside the $Seconds s stay-up window ($Mode)" }
+    if ((Get-Content -Raw -LiteralPath (Join-Path $root "$Mode.stderr.log")) -match "thread 'main' panicked|panicked at") { throw "Island logged a panic ($Mode)" }
+}
 function Stop-Island {
     if ($null -ne $script:process) {
         if (-not $script:process.HasExited) { $script:process.Kill($true) }
@@ -103,10 +110,13 @@ function Start-Island([string]$Mode) {
     if ($metadata.pid -ne $script:process.Id) { throw 'Receiver metadata does not belong to installed island process' }
 }
 try {
-    # R1-001: plant a complete 0.2.x installation BEFORE the installer runs — the real upgrade case: its install section
-    # retires exactly these frozen paths (lib.cjs RETIRED_LEGACY_FILES) and the closed-set comparison below proves it.
-    $retiredFiles = @(& $node -e 'const L=require("./packaging/lib.cjs"); L.RETIRED_LEGACY_FILES.forEach(f => console.log(f))')
-    if ($LASTEXITCODE -ne 0 -or $retiredFiles.Count -eq 0) { throw 'Cannot read RETIRED_LEGACY_FILES from packaging/lib.cjs' }
+    # R1-001/F2: plant a complete 0.2.x installation BEFORE the installer runs — the real upgrade case: its install section
+    # retires exactly these frozen paths (lib.cjs RETIRED_ALL_FILES = 88: RETIRED_FILES + RETIRED_LEGACY_FILES) and the
+    # closed-set comparison below proves it.
+    $retiredFiles = @(& $node -e 'const L=require("./packaging/lib.cjs"); L.RETIRED_ALL_FILES.forEach(f => console.log(f))')
+    if ($LASTEXITCODE -ne 0 -or $retiredFiles.Count -ne 88) { throw "Cannot read the 88 RETIRED_ALL_FILES from packaging/lib.cjs (got $($retiredFiles.Count))" }
+    $legacyDirs = @(& $node -e 'const L=require("./packaging/lib.cjs"); L.RETIRED_LEGACY_DIRS.forEach(d => console.log(d))')
+    if ($LASTEXITCODE -ne 0 -or $legacyDirs.Count -eq 0) { throw 'Cannot read RETIRED_LEGACY_DIRS from packaging/lib.cjs' }
     New-Item -ItemType Directory -Force -Path $install | Out-Null
     foreach ($rel in $retiredFiles) {
         $dest = Join-Path $install $rel
@@ -132,56 +142,40 @@ try {
     if ($leftBehind.Count -ne 0) { throw "Installer left retired package files: $($leftBehind -join ', ')" }
     Write-Host "PASS the upgrade retired all $($retiredFiles.Count) package files of the planted 0.2.x installation"
     Start-Island 'ready'
-    Wait-For { (Get-Content -Raw -LiteralPath (Join-Path $root 'ready.stderr.log')) -match 'koda-daemon: running' } 'installed daemon startup'
+    Assert-Island-Stays 'ready' 5
     # K2-01a: the installed island shows a top-level window and builds its tray (a person must still SEE them).
     Wait-For { (Get-Process -Id $script:process.Id).MainWindowHandle -ne [IntPtr]::Zero } 'installed island window'
     if ((Get-Content -Raw -LiteralPath (Join-Path $root 'ready.stderr.log')) -match 'tray unavailable:') { throw 'Installed island could not build its tray' }
     Write-Host 'PASS installed island owns a top-level window and built its tray (no «tray unavailable:»)'
-    # K3-09 M6c-2: REMOVED — the installed daemon status (`desktop-daemon/src/cli.cjs status`, native authenticated
-    # session checks) and the installed hook Stop stage (`desktop-harness/bin/koda-hook.cjs` -> exactly one «island:
-    # settled notice accepted» line). Neither tree ships any more (M6a/M6b removed every spawn, M6c-1 stopped staging
-    # them), so there is nothing installed to run: notices belong to the engine, and the gap this leaves in the K2-02
-    # «no Node, no Pi» proof is DEUDA-0.3. What replaces those two proofs here is the packaging contract, asserted on the
-    # installed tree: the closed set above is exactly BINARY_FILES, the 86 retired paths are absent, and the next section
-    # pins what an upgrade over a planted 0.2.x layout does.
-    Write-Host 'PASS installed daemon and hook stages REMOVED with the retired trees (DEUDA-0.3)'
+    # K3-09 M6c-2: REMOVED — the installed daemon status (`desktop-daemon/src/cli.cjs status`) and the installed hook Stop
+    # stage (`desktop-harness/bin/koda-hook.cjs`). Neither tree ships any more, so there is nothing installed to run: the
+    # packaging contract (closed set above, 88 retired paths absent, the upgrade pinned below) replaces both proofs, and the
+    # K2-02 «no Node, no Pi» gap they leave is DEUDA-0.3.
     Stop-Island
 
     # K3-09 M6c-2: REMOVED — the HU-047 installed-hook stage (claude/codex/copilot/status-line/Pi installs out of
-    # `desktop-harness/bin/koda-hook.cjs`, ACL refusals included). That CLI is no longer shipped, so an installed copy
-    # cannot install anything; the installers' behaviour stays covered at unit level by apps/desktop-harness/test/*.cjs
-    # (ci.yml node-suites), which is not an installed-copy proof and is named as such in the merge record.
-    Write-Host 'PASS installed-hook stage REMOVED with the retired harness tree (unit coverage: apps/desktop-harness/test)'
-
-    # HU-047 (REMOVED, K3-09 M6c-2): the installed-hook stage used to install claude/codex/copilot/status-line/Pi hooks
-    # out of `desktop-harness/bin/koda-hook.cjs` and check the Windows ACL refusals. That CLI no longer ships, so an
-    # installed copy cannot install anything. The installers' own suites (apps/desktop-harness/test/*.cjs, ci.yml
-    # node-suites) keep their unit coverage; they are not an installed-copy proof, and that gap is named in the merge
-    # record. Nothing of the retired payload is exercised here any more.
-
+    # `desktop-harness/bin/koda-hook.cjs`, ACL refusals included). That CLI is no longer shipped; the installers' behaviour
+    # stays covered at unit level by apps/desktop-harness/test/*.cjs (ci.yml node-suites), which is not an installed-copy
+    # proof and is named as such in the merge record.
     Start-Island 'explicit-root'
-    Wait-For { (Get-Content -Raw -LiteralPath (Join-Path $root 'explicit-root.stderr.log')) -match 'koda-daemon: running' } 'explicit Windows root daemon startup'
-    Write-Host 'PASS installed receiver and daemon with explicit Windows project root'
+    Assert-Island-Stays 'explicit-root' 5
+    Write-Host 'PASS installed receiver with an explicit Windows project root (the island stayed up)'
     Stop-Island
     $runtimeFailures = [System.Collections.Generic.List[string]]::new()
-    # K2-02: an installed Koda ships its own Node and Pi, so it can no longer be «missing» them (the daemon starts on
-    # runtime\node.exe even with no Node or Pi on the machine; smoke-windows-runtime.ps1 proves that with both quarantined).
-    # Its failure path is a BROKEN bundled runtime: discovery fails closed with bundled_runtime_invalid and the reinstall
-    # sentence, and never falls back to a system Node or Pi.
+    # K2-02 (K3-09 M6c-2 F1): the island printed «island host: no_daemon (bundled_runtime_invalid)» and the reinstall
+    # sentence until M6a removed the app-owned daemon; `src/` prints BOTH nowhere now, so an expectation on them can never
+    # pass. What is still true and worth pinning: a missing bundled-runtime manifest must not take the app down. The
+    # diagnosis those two lines used to prove is DEUDA-0.3.
     foreach ($case in @(
-        @{ mode = 'broken-runtime'; code = 'island host: no_daemon (bundled_runtime_invalid)'; message = 'La instalación de Koda está dañada: volvé a instalar Koda.' }
+        @{ mode = 'broken-runtime' }
     )) {
         $manifest = Join-Path $install 'runtime\koda-runtime.json'
         $moved = "$manifest.k2-02-smoke-moved"
         try {
             Rename-Item -LiteralPath $manifest -NewName (Split-Path -Leaf $moved)
             Start-Island $case.mode
-            # Wait for BOTH lines: the code line and the sentence are separate writes, so reading after only one is a race.
-            Wait-For { $t = Get-Content -Raw -LiteralPath (Join-Path $root "$($case.mode).stderr.log") -ErrorAction SilentlyContinue; $t -like "*$($case.message)*" -and $t.Contains($case.code) } "$($case.code) + $($case.message)"
-            $stderr = Get-Content -Raw -LiteralPath (Join-Path $root "$($case.mode).stderr.log")
-            if (-not $stderr.Contains($case.code)) { throw "Missing the code line: $($case.code)" }
-            if ($stderr -match 'koda-daemon: running') { throw 'Daemon unexpectedly started on a broken bundled runtime' }
-            Write-Host "PASS installed broken-runtime diagnostic: $($case.code) + $($case.message)"
+            Assert-Island-Stays $case.mode 5
+            Write-Host 'PASS installed broken-runtime: the island stays up with the runtime manifest missing (its diagnosis is DEUDA-0.3)'
         } catch {
             $runtimeFailures.Add("$($case.mode): $($_.Exception.Message)")
             Show-SmokeDiagnostics
@@ -212,7 +206,12 @@ try {
     $stillBehind = @($retiredFiles | Where-Object { Test-Path -LiteralPath (Join-Path $install $_) })
     if ($stillBehind.Count -ne 0) { throw "Uninstall left retired package files: $($stillBehind -join ', ')" }
     if ([IO.File]::ReadAllText($unrelated) -ne 'must survive uninstall') { throw "Uninstall changed the person's file inside a legacy directory" }
-    Write-Host "PASS preserving uninstall: shipped files and all $($retiredFiles.Count) retired package files removed, the person's file (and its non-empty legacy directory) and island user data unchanged"
+    if (-not (Test-Path -LiteralPath (Split-Path -Parent $unrelated))) { throw "Uninstall removed the legacy directory holding the person's file" }
+    # F2: where no user file sits, the non-recursive RMDirs take the empty legacy trees with them; only the one holding the
+    # person's file (desktop-daemon/src and its parent) stays, which is why $INSTDIR cannot be removed as a whole here.
+    $leftoverDirs = @($legacyDirs | Where-Object { (Test-Path -LiteralPath (Join-Path $install $_)) -and -not $unrelated.StartsWith((Join-Path $install $_)) })
+    if ($leftoverDirs.Count -ne 0) { throw "Uninstall left retired legacy directories: $($leftoverDirs -join ', ')" }
+    Write-Host "PASS preserving uninstall: shipped files and all $($retiredFiles.Count) retired package files removed, the empty legacy trees gone, the person's file and its directory kept, island user data unchanged"
     if ((& $islandDataHashes) -ne $userDataBefore) { throw 'Uninstall changed island user data' }
     if ($runtimeFailures.Count -gt 0) { throw ($runtimeFailures -join '; ') }
     Write-Host 'PASS full install, native runtime, missing runtimes and exact preserving uninstall'

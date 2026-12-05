@@ -20,9 +20,9 @@
 #   (t) status      REMOVED (K3-09 M6c-2): it ran the retired daemon CLI; the bundled
 #                   runtime is proven by (i) + (n). Gap: DEUDA-0.3.
 #   (n) network     every connect() of the launched tree goes to a local socket or a
-#                   loopback address; none to pi.dev or any other host (S3). The trace also
-#                   records execve: it must show the bundled node exec-ing Pi's CLI (so the
-#                   window covers Pi's start-up), then PI_CHECK_WINDOW more seconds are observed.
+#                   loopback address; none to pi.dev or any other host (S3). PI_CHECK_WINDOW
+#                   more seconds are observed for anything deferred. F3: the trace no longer
+#                   has to show an execve of Pi's CLI — nothing spawns it at start-up now.
 #
 # Usage:
 #   sh smoke-linux-no-node.sh --app <repo>/apps/desktop-tauri --stage <stage dir> --work <empty dir>
@@ -168,7 +168,12 @@ ISLAND_PID=$!
 # no Node and no Pi, (n) shows the bundled node running Pi's CLI, and (i) shows install.sh needs no system Node.
 island_alive() { kill -0 "$ISLAND_PID" 2>/dev/null; }
 wait_for 45 island_alive || failx "(s) start — the installed island exited with no Node on the machine: $(tail -n 5 "$WORK/island.log")"
-pass "(s) start: the installed island started and stayed up with no Node and no Pi on the machine (its app-owned daemon ready line is REMOVED — DEUDA-0.3)"
+# K3-09 M6c-2 (F4): the wait above is a first poll. A real stay-up window plus a panic check is what makes the PASS below
+# true: the installed app keeps running with no Node and no Pi anywhere.
+sleep 5
+island_alive || failx "(s) start — the island exited inside the 5 s stay-up window: $(tail -n 5 "$WORK/island.log")"
+grep -qiE "thread 'main' panicked|panicked at" "$WORK/island.log" && failx "(s) start — the island logged a panic"
+pass "(s) start: the installed island stayed up for 5 s with no Node and no Pi on the machine (its app-owned daemon ready line is REMOVED — DEUDA-0.3)"
 
 # ------------------------------------------------------------------ (t) ------
 # K3-09 M6c-2: REMOVED — `<prefix>/runtime/node <prefix>/desktop-daemon/src/cli.cjs status`. That CLI is not shipped any
@@ -177,13 +182,12 @@ say '== (t) installed daemon status: REMOVED with the retired daemon tree (K3-09
 
 # ------------------------------------------------------------------ (n) ------
 say '== (n) network: every connect() is local (S3: never pi.dev)'
-# The window covers Pi's whole start-up: the daemon only reports running after Pi answered get_state, and Pi's own
-# version check, model-catalog refresh and telemetry would fire at that start-up. The trace must SHOW Pi ran inside it
-# (the bundled node exec-ing Pi's CLI), then the tree is observed PI_CHECK_WINDOW more seconds for anything deferred.
+# K3-09 M6c-2 (F3): the app-owned daemon that used to report «running» only after Pi answered get_state is gone, and
+# nothing spawns Pi's CLI at start-up any more, so the trace can no longer be required to SHOW an execve of Pi. What is
+# still proven: (i) install.sh ran on the bundled node, system node/pi are hidden, the island is alive, and Pi under the
+# bundled node is now the engine's concern (DEUDA-0.3). The window stays bounded and still covers deferred connects.
 PI_CHECK_WINDOW=20
 [ -s "$WORK/connect.trace" ] || failx "(n) network — strace recorded nothing (the trace is not running)"
-grep -q "execve(\"$PREFIX/runtime/node\".*pi-coding-agent/dist/bundle/cli.js" "$WORK/connect.trace" \
-  || failx "(n) network — the trace shows no execve of the bundled node running Pi's CLI: the window did not cover Pi"
 sleep "$PI_CHECK_WINDOW"
 kill -0 "$ISLAND_PID" 2>/dev/null || failx "(n) network — the launched tree exited during the observation window"
 remote=$(grep 'connect(' "$WORK/connect.trace" | grep -v 'sa_family=AF_UNIX' \

@@ -13,7 +13,8 @@ The installer contains these sibling executables:
 `abito-private-session --verify` performs a read-only native status check using the same canonical root as publication: strict session-file ACL/owner, live daemon PID, pipe server PID/SID, then authenticated hello→ready. It accepts no path argument, never prints a token, writes nothing, and returns only a silent exit code (0 verified, 1 refused). `--help` describes both modes. Windows daemon CLI `status` uses this fixed sibling helper instead of a Node-only pipe probe; failure or a missing helper is not healthy. This does not authorize `stop` to signal a bare Windows PID.
 
 **K3-09 M6c-2: no `desktop-daemon`, `desktop-harness` or `desktop-pi` directory is installed any more, and the
-installer RETIRES the ones a 0.2.x install already has.** Those 86 files and 7 directories are frozen in
+installer RETIRES the ones a 0.2.x install already has.** Those 88 files (`RETIRED_ALL_FILES`: the 86 of the three trees
+plus the two `RETIRED_FILES` every real 0.2.x payload carried) and their 7 directories (`RETIRED_LEGACY_DIRS`) are frozen in
 `packaging/lib.cjs` (`RETIRED_LEGACY_FILES`, `RETIRED_LEGACY_DIRS`) and `stage-runtime.cjs` emits them into BOTH macros
 of the generated include: `AbitoInstallPayload` writes the payload and then one `Delete "$INSTDIR\<file>"` per retired
 file plus one `RMDir` per retired directory deepest-first, so an UPGRADE over a 0.2.x installation removes the stale JS;

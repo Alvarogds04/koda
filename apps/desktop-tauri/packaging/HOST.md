@@ -116,7 +116,8 @@ island uses before the debug-only source fallback. The island binary is the bund
 `desktop-daemon`/`desktop-harness`/`desktop-pi` trees into `Contents/Resources`, so the `.app` ships
 no JS of its own; those 86 paths survive only as frozen data in `lib.cjs` (`RETIRED_LEGACY_FILES`).
 Linux still installs flat files beside the executable. Both installers that can upgrade over a 0.2.x prefix retire the
-86 old files: `install.sh` per file, and the NSIS installer in its install section (an upgrade) and its uninstaller,
+same 88 files (`RETIRED_ALL_FILES`: the 86 of the three trees plus the two `RETIRED_FILES` a real 0.2.x payload also
+carried): `install.sh` per file, and the NSIS installer in its install section (an upgrade) and its uninstaller,
 non-recursive so a legacy directory holding somebody else's file stays. macOS does not (the dmg replaces the bundle).
 **UNVERIFIED**: the Windows retirement (no NSIS here) and that macOS path; Linux is proved by `upgrade-check.cjs`.
 

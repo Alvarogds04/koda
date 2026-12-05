@@ -6,8 +6,8 @@ Usage: python3 ci/public/smoke-macos-installed.py <path/to/Koda.dmg> <work-dir>
 
 Prints one line per criterion part and exits non-zero if any part fails:
   (a) install: mount the .dmg read-only, copy the .app with ditto into <work-dir>/Applications, detach;
-  (b) start:   the INSTALLED binary, Finder-minimal environment, reaches «koda-daemon: running»
-               and does NOT publish the retired legacy `endpoint.json` handoff (K3-09 M6b-1);
+  (b) start:   the INSTALLED binary, Finder-minimal environment, stays up across a real stay-up window and
+               does NOT publish the retired legacy `endpoint.json` handoff (K3-09 M6b-1);
   (c-island)   the installed app owns an on-screen window with a real size, read from the window server
                (CGWindowListCopyWindowInfo through JXA: owner pid, bounds and on-screen state need no
                Accessibility or Screen Recording permission);
@@ -84,9 +84,11 @@ def retired_paths(app):
     lib = pathlib.Path(__file__).resolve().parents[2] / "packaging" / "lib.cjs"
     node = app / "Contents/Resources/runtime/node"
     out = subprocess.run([str(node), "-e",
-                          f"require({json.dumps(str(lib))}).RETIRED_LEGACY_FILES.forEach(f => console.log(f))"],
+                          f"require({json.dumps(str(lib))}).RETIRED_ALL_FILES.forEach(f => console.log(f))"],
                          capture_output=True, text=True, timeout=60, check=True).stdout
-    return [line for line in out.splitlines() if line]
+    paths = [line for line in out.splitlines() if line]
+    assert len(paths) == 88, f"the frozen retirement list must hold every 0.2.x package file (88), got {len(paths)}"
+    return paths
 
 
 def retired_strays(app):
@@ -159,14 +161,17 @@ def main():
         process = subprocess.Popen([str(binary)], cwd="/", env=env, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         try:
-            # (b) the installed app starts its daemon. K3-09 M6b-1: it no longer publishes the legacy
-            #     `<runtime>/endpoint.json` handoff (the engine is the only publisher of agent-notice endpoints).
-            ready = wait_for(lambda: "koda-daemon: running (pid " in log_path.read_text(), 90)
+            # (b) the installed app starts and STAYS UP. K3-09 M6c-2 (F1): nothing prints «koda-daemon: running» since M6a
+            #     removed the app-owned daemon, so a real stay-up window plus a panic check replaces that wait.
+            time.sleep(5)
+            ready = process.poll() is None
+            if ready and (log_path.read_text()).lower().count("panicked at"):
+                ready = False
             handoff = runtime / "endpoint.json"
             leaked = wait_for(handoff.exists, 5)
             alive = process.poll() is None
             report("b", ready and not leaked and alive,
-                   f"daemon ready={ready}, endpoint.json not published={not leaked}, app alive={alive}")
+                   f"stayed up 5 s={ready}, endpoint.json not published={not leaked}, app alive={alive} (the daemon ready line is REMOVED — DEUDA-0.3)")
 
             # (c-island) the window server shows an on-screen window of the installed app.
             found = []

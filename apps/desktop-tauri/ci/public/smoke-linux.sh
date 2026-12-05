@@ -51,10 +51,9 @@
 #           (/tmp, /var/tmp): the island's socket policy rejects a world-writable
 #           directory chain. $RUNNER_TEMP on GitHub-hosted runners is fine; on a
 #           laptop use e.g. "$HOME/.cache/koda-smoke".
-#   --pi    a real Pi CLI. The app-owned daemon refuses to start without one
-#           (`island host: no_daemon (pi_missing)`), exactly like a user machine.
-#           CI installs the pinned Pi (PI_VERSION in .github/workflows/ci.yml) and
-#           passes "$(command -v pi)". No model call is ever made.
+#   --pi    a real Pi CLI, prepended to PATH. K3-09 M6c-2 (F1): the app-owned daemon that refused to start without one is
+#           gone, so this no longer gates a daemon line; it keeps the run honest (the island sees a real Pi, like a user
+#           machine). CI installs the pinned Pi (PI_VERSION in .github/workflows/ci.yml) and passes "$(command -v pi)".
 #   --runtime-archive  the bundled runtime archive (pinned Node 22 + Pi) built by
 #           `node packaging/runtime/build-runtime.cjs --target linux-x64 --archive`
 #           (K2-02, decision A): build.cjs stages it and install.sh verifies its
@@ -421,15 +420,26 @@ fi
 smoke_env sh -c "$EXEC" > "$WORK/island.log" 2>&1 &
 ISLAND_PID=$!
 
-daemon_ready() { grep -q 'koda-daemon: running (pid ' "$WORK/island.log"; }
-if ! wait_for 180 'the app-owned daemon ready line' daemon_ready; then
-  fail "(b) start — $REASON (island.log has no «koda-daemon: running (pid » line)"
+# K3-09 M6c-2 (F1): `koda-daemon: running` is printed by nothing since M6a removed the app-owned daemon
+# (apps/desktop-daemon/src/cli.cjs is the only writer and it is no longer installed), so waiting 180 s for it failed every
+# run and part (d) — the packaging proof — never executed. `island host: no_daemon` is dead the same way. What is still
+# provable: the installed island comes up, stays up across a real window and logs no panic.
+island_up() { kill -0 "$ISLAND_PID" 2>/dev/null; }
+if ! wait_for 60 'the installed island process' island_up; then
+  fail "(b) start — $REASON (the installed island exited)"
   fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
-if grep -q 'island host: no_daemon' "$WORK/island.log"; then
-  fail "(b) start — the island reported «island host: no_daemon»"
+sleep 5
+if ! island_up; then
+  fail "(b) start — the island exited inside the 5 s stay-up window"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
+  diag
+  exit 1
+fi
+if grep -qiE "thread 'main' panicked|panicked at" "$WORK/island.log"; then
+  fail "(b) start — the island logged a panic"
   fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
@@ -438,7 +448,7 @@ SOCKET=$(sed -n 's/^KODA_DESKTOP_SOCKET=//p' "$WORK/island.log" | head -n 1)
 HANDOFF="$XDG_RUNTIME/koda/endpoint.json"
 # AC-08: the legacy agent-request path is off by default, so Koda must NOT publish the handoff (the engine owns it)
 if [ -S "$SOCKET" ] && [ ! -e "$HANDOFF" ]; then
-  pass "(b) start: the installed launcher started the app-owned daemon (ready line received) for socket $SOCKET and left $HANDOFF to the engine (legacy path off)"
+  pass "(b) start: the installed launcher's island stayed up for 5 s and published notice socket $SOCKET, leaving $HANDOFF to the engine (legacy path off; the daemon ready line is REMOVED — DEUDA-0.3)"
 else
   fail "(b) start — no notice socket/handoff published (socket='$SOCKET' handoff='$HANDOFF')"
   fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
