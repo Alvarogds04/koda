@@ -14,7 +14,7 @@
 //! shape (`desktop:state` keeps its 13 keys).
 
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,28 @@ use crate::{main_window, now_ms, publish, refresh_work_area, store_requested, Ap
 /// (16 entries) and one-shot, so the page can never name an arbitrary path.
 static NATIVE_DROPS: Mutex<koda_island::uploads::DropSet> =
     Mutex::new(koda_island::uploads::DropSet::new());
+
+/// K3-11: the island-agent lane's pending-ask fact (see [`asks_pending`]), kept lock-free for its two readers.
+static ASK_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// K3-11 «Koda se minimiza sola si no queda nada pendiente»: whether a `chat:state` projection still holds an ask waiting for the
+/// human. Read from the projection's own `asks` list (`asks_view`, already folded to `[]` when the lane is not connected and bounded
+/// by `MAX_ASKS`), never from a fresh serialization: the card the human sees and this fact are the same object.
+fn asks_pending(view: &Value) -> bool {
+    view.get("asks").and_then(Value::as_array).is_some_and(|asks| !asks.is_empty())
+}
+
+/// K3-11: refresh the fact from one projection. Returns whether it MOVED, so the caller republishes exactly once per change.
+fn note_ask_change(view: &Value) -> bool {
+    let pending = asks_pending(view);
+    ASK_PENDING.swap(pending, Ordering::SeqCst) != pending
+}
+
+/// K3-11: the lock-free fact the `autoClose` verdict and the tray read (both may run while a caller holds host guards, so neither
+/// may take the feed's lock).
+pub fn ask_pending() -> bool {
+    ASK_PENDING.load(Ordering::SeqCst)
+}
 
 /// Record a native `WindowEvent::DragDrop(Drop)` on the main window.
 pub(crate) fn record_drops(paths: Vec<PathBuf>) {
@@ -211,6 +233,19 @@ fn publish_projection(app: &AppHandle, projection: Value) {
     }
     let state = app.state::<AppState>();
     let v = with_page_keys(&state, projection);
+    // K3-11: the island-agent lane's pending-ask fact is published from the very projection the page receives. When it moves, the
+    // island snapshot is republished OFF this thread (never while the caller holds its own guards) so the tray, which reads the
+    // same fact, follows at once — exactly what `trayhost::note_question_change` does for the question slot.
+    if note_ask_change(&v) {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            if QUITTING.load(Ordering::SeqCst) {
+                return;
+            }
+            let state = handle.state::<AppState>();
+            publish(&handle, &state);
+        });
+    }
     if let Some(route) = app.try_state::<ChatRoute>() {
         // `seq` advances on every projection: compare without it so identical
         // reconnect noise is not re-emitted
@@ -561,5 +596,36 @@ mod chat_action_window_gate_tests {
                 assert_eq!(chat_action_window_gate(label, ISLAND_URL).map_err(|e| e.code), Err("denied".into()), "{verb}/{label:?}");
             }
         }
+    }
+}
+
+/// K3-11 «Koda se minimiza sola si no queda nada pendiente»: the island-agent lane's pending asks are a protected fact for the
+/// host's own `autoClose` verdict — the island only folds when NOTHING waits, and this lane waits for the human exactly like the
+/// QP/1 question slot does. The fact is read from the projection `chat:state` sends (the very object the page receives), so the
+/// card and the verdict can never disagree about it; it is kept in an atomic because the verdict and the tray must read it
+/// without taking the feed's lock (`publish` may run while a caller holds host guards — the same rule `trayhost` already obeys).
+#[cfg(test)]
+mod ask_pending_tests {
+    use super::*;
+
+    #[test]
+    fn a_projection_holding_an_ask_is_pending() {
+        assert!(asks_pending(&json!({"asks": [{"id": "ask_1", "kind": "select"}]})), "one ask waits for the human");
+        // `asks_view` folds a disconnected view to an empty list: nothing can wait on a lane nobody holds
+        assert!(!asks_pending(&json!({"asks": []})), "no ask, nothing waits");
+        assert!(!asks_pending(&json!({})), "a view without the key makes no claim");
+        assert!(!asks_pending(&json!({"asks": "nonsense"})), "a foreign shape is never a pending ask");
+        assert!(!asks_pending(&Value::Null), "no view, no claim");
+    }
+
+    #[test]
+    fn the_fact_moves_only_when_the_lane_does() {
+        // the fact is one process-wide atomic (the tray and the verdict read it): this test owns it end to end
+        assert!(note_ask_change(&json!({"asks": [{"id": "ask_1"}]})), "a new ask moves the fact");
+        assert!(!note_ask_change(&json!({"asks": [{"id": "ask_1"}]})), "the same projection does not move it twice");
+        assert!(ask_pending(), "the verdict now sees a waiting ask");
+        assert!(note_ask_change(&json!({"asks": []})), "the ask leaving (answered, cancelled, expired, agent-closed) moves it back");
+        assert!(!ask_pending(), "nothing waits any more");
+        assert!(!note_ask_change(&json!({"asks": []})), "and it stays put");
     }
 }

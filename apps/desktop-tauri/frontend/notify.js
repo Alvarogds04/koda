@@ -73,6 +73,25 @@
   let questionSnap = null; // the QP/1 lane, byte for byte the one it always was
   let chatSnap = null;     // the island-agent lane, mapped by the pure channel below
   const chatChannel = N.createChatChannel ? N.createChatChannel() : null;
+  // K3-11 «Koda se minimiza sola si no queda nada pendiente»: a QP/1 question and the island-agent asks are different lanes in
+  // the host, but the human only cares about «¿queda algo por responder?». The merged fact of both is published here (the ONE
+  // place they meet) so the island can fold back after the LAST answer and never while the other lane still waits. The approval
+  // card is not read here: it is the host's own protected fact, and `auto_close_verdict` refuses the fold while it is live.
+  const laneLive = s => !!s && s.available !== false && !!N.fromPending(s.pending);
+  let mergedPending = null; // null until the first render: the boot state is not a transition
+  function publishPending(view) {
+    const pending = laneLive(questionSnap) || laneLive(chatSnap);
+    if (pending === mergedPending) return;
+    const boot = mergedPending === null;
+    mergedPending = pending;
+    if (boot) return; // nothing happened yet: a boot replay never asks for a fold
+    // foldAfterMs: the «Recibida» confirmation's own 3 s. A PROBLEM outcome (the 4 s persistent ones) is never folded over: the
+    // human has to be able to read «Sin confirmar»/«Rechazada».
+    const outcome = !pending && view && view.outcome ? view.outcome : null;
+    document.dispatchEvent(new CustomEvent('abito:asks-pending', {
+      detail: { pending, foldAfterMs: pending || (outcome && outcome.persistent) ? null : OUTCOME_MS },
+    }));
+  }
   // an ask answered from this card sends ONCE: the id is marked before the write and a second gesture sends nothing
   const MAX_CHAT_SENT = 32;
   const chatSent = new Set();
@@ -420,6 +439,7 @@
   function render() {
     syncExpiryTimer();
     const view = current();
+    publishPending(view); // K3-11: the merged pending fact of both lanes, published before anything draws it
     const n = view.notification || null;
     if (outcomeOnScreen && view.kind !== 'outcome' && !n) crossfade();
     outcomeOnScreen = view.kind === 'outcome';

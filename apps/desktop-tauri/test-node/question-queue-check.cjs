@@ -31,7 +31,7 @@ const many = (id, now = T0) => ({ ...ask(id, now), text: '¿Qué lenguajes?', mu
 // ---- part 1: the real controller on a fake DOM -------------------------------------------------------------------------------
 function boot(initial) {
   const clock = { t: T0 };
-  const calls = [], said = [], docListeners = {};
+  const calls = [], said = [], docListeners = {}, events = [];
   const doc = { activeElement: null };
   class El {
     constructor(tag, id) {
@@ -75,8 +75,8 @@ function boot(initial) {
   Object.assign(nodes.capsule.dataset, { phase: 'expanded', view: 'overview' });
   doc.body = new El('body'); doc.activeElement = doc.body; doc.documentElement = new El('html');
   Object.assign(doc, { getElementById: id => nodes[id] || null, createElement: tag => new El(tag),
-    addEventListener(t, f) { (docListeners[t] ||= []).push(f); }, dispatchEvent() {} });
-  let pushed = null;
+    addEventListener(t, f) { (docListeners[t] ||= []).push(f); }, dispatchEvent(ev) { events.push(ev); } });
+  let pushed = null, pushedChat = null;
   const host = { reply: null };
   const invoke = (name, args) => {
     const p = args && args.payload;
@@ -91,7 +91,10 @@ function boot(initial) {
   };
   const timers = [];
   const win = { AbitoNotify: N, AbitoIslandLayout: L, AbitoIcons: { svg: () => '' },
-    __TAURI__: { core: { invoke }, event: { listen: (name, fn) => { if (name === 'question:state') pushed = fn; return Promise.resolve(() => {}); } } } };
+    __TAURI__: { core: { invoke }, event: { listen: (name, fn) => {
+      if (name === 'question:state') pushed = fn;
+      if (name === 'chat:state') pushedChat = fn;
+      return Promise.resolve(() => {}); } } } };
   const ctx = vm.createContext({ window: win, document: doc, Date: { now: () => clock.t }, performance: { now: () => clock.t }, setInterval: () => 0, clearInterval() {},
     setTimeout: (fn, ms) => { timers.push({ fn, at: clock.t + (ms || 0) }); return timers.length; }, clearTimeout() {},
     requestAnimationFrame: f => f(), getComputedStyle: () => ({ getPropertyValue: () => '' }), MutationObserver: class { observe() {} },
@@ -111,6 +114,9 @@ function boot(initial) {
   const sent = () => structuredClone(calls.filter(c => c.action !== 'view' && c.action !== 'budget')); // every answer of any shape
   const rows = () => nodes['question-options'].querySelectorAll('button');
   return { nodes, clock, said, host, settle, key, buttons, button, answers, sent, rows, doc,
+    events,
+    // the island-agent lane (`chat:state`): the other half of the merged pending fact
+    chat: async s => { pushedChat({ payload: s }); await settle(); },
     push: async s => { pushed({ payload: s }); await settle(); },
     advance: ms => { clock.t += ms; } };
 }
@@ -423,6 +429,90 @@ test('S4 (cardKey): Enter on #header-fold never sends a ready multi-select and k
   inside.key('Enter');
   await inside.settle();
   assert.deepEqual(inside.sent().map(c => [c.action, c.id]), [['answer_many', A]], 'with the focus inside #question Enter sends «Hecho»');
+});
+
+// ---- K3-11 «Koda se minimiza sola si no queda nada pendiente» --------------------------------------------------------------
+// The card is the ONE place where BOTH lanes that wait for the human meet (a QP/1 question and the island-agent asks). What the
+// island needs to fold back after the last answer is that merged fact, published as one event; the fold itself (the 3000 ms wait,
+// the pref, «la abrí yo») belongs to island.js, and the host verdict stays the safety net.
+// the details come from the vm realm: a main-realm copy keeps deepEqual honest (same rule as `answers()`)
+const foldEvents = h => h.events.filter(e => e.type === 'abito:asks-pending').map(e => structuredClone(e.detail));
+const settledEvents = h => foldEvents(h).filter(d => d.pending === false);
+// Pi's own approval wears the exact «Aprobar»/«Rechazar» pair (the only wording that gets the Y/N keys)
+const approval = (id, now = T0) => ({ ...perm(id, 'codex', 'koda', 'rm -rf build', now), kind: 'approval',
+  options: [{ index: 0, label: 'Aprobar', description: '' }, { index: 1, label: 'Rechazar', description: '' }] });
+
+test('K3-11 (1): only the LAST answer of a queued batch publishes the settled fact, once, with the «Recibida» delay', async () => {
+  const h = boot(state(pA(), [pB(), pC()]));
+  await h.settle();
+  h.host.reply = () => state(pB(), [pC()], { notice: 'sent' });
+  h.key('y');
+  await h.settle();
+  h.advance(1000);
+  h.host.reply = () => state(pC(), [], { notice: 'sent' });
+  h.key('y');
+  await h.settle();
+  assert.deepEqual(foldEvents(h), [], 'two requests still wait: an earlier answer never asks for the fold');
+  h.advance(1000);
+  h.host.reply = () => state(null, [], { notice: 'answered' });
+  h.key('y');
+  await h.settle();
+  assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: 3000 }], 'the last answer publishes it exactly once, after the confirmation');
+});
+
+test('K3-11 (2): a new request during those 3 s flips the merged fact back to pending (the island cancels its fold)', async () => {
+  const h = boot(state(pA()));
+  await h.settle();
+  h.advance(1000);
+  h.host.reply = () => state(null, [], { notice: 'answered' });
+  h.key('y');
+  await h.settle();
+  assert.deepEqual(foldEvents(h).map(d => d.pending), [false]);
+  await h.push(state(pB()));
+  assert.deepEqual(foldEvents(h).map(d => [d.pending, d.foldAfterMs]), [[false, 3000], [true, null]], 'a new question cancels the fold');
+  h.advance(1000);
+  h.host.reply = () => state(null, [], { notice: 'answered' });
+  h.key('y');
+  await h.settle();
+  assert.equal(foldEvents(h).filter(d => d.pending === false).length, 2, 'the new batch folds once its own last answer lands');
+  assert.equal(foldEvents(h).length, 3, 'never a duplicate publication for the same state');
+});
+
+test('K3-11 (6): a permission (approval) behaves exactly like a question', async () => {
+  const h = boot(state(approval(A)));
+  await h.settle();
+  h.advance(1000);
+  assert.equal(h.nodes.question.dataset.look, 'approval', 'the permission card');
+  h.host.reply = () => state(null, [], { notice: 'answered' });
+  h.key('y');
+  await h.settle();
+  assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: 3000 }]);
+});
+
+test('K3-11 (7): a request that expires with nothing left also settles, but a problem outcome is never folded over', async () => {
+  const gone = boot(state(pA()));
+  await gone.settle();
+  await gone.push(state(null, [], { notice: 'expired' }));
+  assert.deepEqual(foldEvents(gone), [{ pending: false, foldAfterMs: 3000 }], 'expired counts as answered when nothing is left');
+  const lost = boot(state(pA()));
+  await lost.settle();
+  await lost.push(state(null, [], { notice: 'ack_lost' })); // a persistent (4 s) problem outcome: the human must read it
+  assert.deepEqual(foldEvents(lost), [{ pending: false, foldAfterMs: null }], 'never fold over a problem the human has to see');
+});
+
+test('K3-11 (c): a pending island-agent ask keeps the merged fact pending after the question lane empties', async () => {
+  const h = boot(state(null));
+  await h.settle();
+  const ask = { id: 'ask_1', kind: 'select', title: '¿Qué rama uso?', options: ['main', 'develop'] };
+  await h.chat({ asks: [ask], answered_asks: [] });
+  await h.push(state(pA()));
+  h.advance(1000);
+  h.host.reply = () => state(null, [], { notice: 'answered' });
+  h.key('y');
+  await h.settle();
+  assert.deepEqual(settledEvents(h), [], 'the ask on the other lane still waits: nothing is settled');
+  await h.chat({ asks: [], answered_asks: ['ask_1'] });
+  assert.deepEqual(settledEvents(h), [{ pending: false, foldAfterMs: 3000 }], 'the last lane emptying settles the whole app');
 });
 
 // ---- part 2: the real CSS in headless Chromium ------------------------------------------------------------------------------

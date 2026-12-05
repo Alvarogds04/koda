@@ -670,6 +670,42 @@
     new MutationObserver(() => idleFold.setExpanded(capsule.dataset.phase === 'expanded')).observe(capsule, { attributes: true, attributeFilter: ['data-phase'] });
     idleFold.setExpanded(capsule.dataset.phase === 'expanded');
   }
+  // ---- K3-11 «Koda se minimiza sola si no queda nada pendiente» -------------------------------
+  // notify.js publishes the merged pending fact of BOTH question lanes (`abito:asks-pending`); the fold is decided HERE, where the
+  // saved preference, the reveal and the human's own engagement live. Only an island the ask NOTICE opened is folded: one the human
+  // had open, or touched in any way that is not answering the card (a click, a key, typing in the chat, the wheel), is the human's
+  // and stays open. The fold is the same atomically guarded `autoClose` verb every other fold uses: the host still refuses while
+  // any protected lane waits, and it never hides or closes.
+  let openedByAsk = false; // the ask notice revealed this island for the batch waiting now
+  let askFoldTimer = null;
+  const questionRoot = $('question');
+  const inQuestionCard = event => {
+    const target = event && event.target;
+    if (!target) return false;
+    if (typeof target.closest === 'function') return target.closest('#question') !== null;
+    return !!questionRoot && typeof questionRoot.contains === 'function' && questionRoot.contains(target);
+  };
+  function cancelAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } }
+  function foldAfterAsk(delayMs) {
+    cancelAskFold();
+    // No controller means no known preference: fail closed, never fold on a guess.
+    if (!openedByAsk || !interaction || !Number.isFinite(delayMs)) return;
+    if (interaction.snapshot().preferences.autoCloseSeconds === 0) return; // «Nunca»: also after answering
+    askFoldTimer = setTimeout(() => {
+      askFoldTimer = null; openedByAsk = false;
+      if (window.desktop && typeof window.desktop.autoClose === 'function') window.desktop.autoClose().catch(() => {});
+    }, delayMs);
+  }
+  // ONE rule, ONE number: notify.js sends `foldAfterMs` only when NOTHING waits in any lane (and never over a problem outcome), so
+  // anything else — a new question, another agent's ask, a permission card — arrives as `null` and cancels what was scheduled.
+  document.addEventListener('abito:asks-pending', event => {
+    const detail = (event && event.detail) || {};
+    foldAfterAsk(detail.foldAfterMs);
+  });
+  for (const type of ['click', 'keydown', 'input', 'pointerdown', 'wheel']) document.addEventListener(type, event => {
+    if (!event || event.isTrusted !== true || inQuestionCard(event)) return;
+    openedByAsk = false; cancelAskFold();
+  }, true);
   const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
   const NON_TEXT_INPUT = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
   function interactionFacts() {
@@ -952,6 +988,8 @@
     revealFlight = true; // one host call at a time; the spring itself is interruptible
     window.desktop.expand().then(snap => {
       revealFlight = false;
+      // K3-11: only a question that REVEALED the island opened it: that batch folds back once nothing waits.
+      if (question) openedByAsk = true;
       if (snap) { current = snap; syncToggle(snap.state); }
     }, () => { revealFlight = false; });
   }
@@ -1595,7 +1633,8 @@
     leaveChat.then(() => {
       if (capsule.dataset.phase === 'expanded' && current?.state !== 'hidden') return;
       if (!window.desktop || typeof window.desktop.expand !== 'function') return;
-      return window.desktop.expand().then(snap => { if (snap) { current = snap; syncToggle(snap.state); } }, () => {});
+      // K3-11: the ask (its toast, its reveal) opened a folded island: answering folds it back once nothing waits.
+      return window.desktop.expand().then(snap => { openedByAsk = true; if (snap) { current = snap; syncToggle(snap.state); } }, () => {});
     });
   }
   // S2/S3 (02 compacta A, 03 alerta A): the compact pill's width follows what it shows; the layout module computes it from real data.

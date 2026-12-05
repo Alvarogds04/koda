@@ -1818,7 +1818,7 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
   clean ring / dashed ring / ring + badge dot / dimmed ring + slash, in the
   §1.1 tokens `--go`, `--island-live`, `--sun`, `--faint`). The state derives
   from the same snapshot facts the page sees (`docs/desktop-visual-language.md`
-  §10.3): a pending approval card or question → *Espera tu sí*; a connection
+  §10.3): a pending approval card, question or `island-agent/1` ask → *Espera tu sí*; a connection
   that is not `connected`/`working` (or a failed transport) → *No disponible*
   (unknown names fail closed); `working` → *En curso*; otherwise *Listo*.
 - **Menu:** Mostrar Abito · Ocultar (the `Action::Hide` funnel) · Arrancar al
@@ -2639,3 +2639,17 @@ screen. Windows and macOS are `cargo check` only.
 answered these asks in this unit, and no real engine was run at all. Windows and macOS are `cargo check` only. The
 Settings button that would let a human click install or remove is **M6b-2b, NOT this unit**: until it lands, nothing in
 the UI sends these asks.
+
+## K3-11 — an island the ask notice opened folds itself back
+
+- **When:** after the LAST question or permission of the whole app (any agent, any conversation) is answered, an island the ask
+  NOTICE opened folds back to the pill 3000 ms after the «Recibida» confirmation. Never an island the human had open when the first
+  ask arrived, never one they touched in any other way (click, key, typing in the chat, wheel), never with «Nunca»
+  (`auto_close_seconds = 0`).
+- **One merged fact:** `frontend/notify.js` publishes `abito:asks-pending` from BOTH lanes it draws (QP/1 question and
+  `island-agent/1` asks); `frontend/island.js` owns the «the ask opened it» marker and the timer and folds through the same
+  atomically guarded `autoClose` verb as every other fold. **Host safety net:** `auto_close_verdict` protects the island-agent lane
+  too (`chathost::ask_pending`, fed from the `chat:state` projection the card reads) and the tray's «Espera tu sí» covers both.
+- **Honest limits:** Linux only, over a fake DOM (`test-node/question-queue-check.cjs`,
+  `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`); the fold was never
+  observed in a real window, and Windows/macOS are `cargo check` only, **UNVERIFIED**.

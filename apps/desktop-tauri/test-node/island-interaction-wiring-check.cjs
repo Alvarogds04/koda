@@ -270,6 +270,13 @@ function engagementFixture(openOnHover, options) {
     compactView(detail) { fire(documentListeners, 'abito:compact-view', { type: 'abito:compact-view', detail }); },
     release() { fire(windowListeners, 'pointerup', pointer({ type: 'pointerup' })); },
     click() { fire(documentListeners, 'click', pointer({ type: 'click' })); },
+    // K3-11: a click INSIDE the question card is the answer gesture; the shipped handlers see it through closest('#question')
+    answer() { fire(documentListeners, 'click', pointer({ type: 'click', target: { closest: sel => (sel === '#question' ? {} : null) } })); },
+    // K3-11: the merged pending fact notify.js publishes for both lanes, and a typed character in the chat field
+    asks(detail) { fire(documentListeners, 'abito:asks-pending', { type: 'abito:asks-pending', detail }); },
+    question(detail) { fire(documentListeners, 'abito:question', { type: 'abito:question', detail }); },
+    typing() { fire(documentListeners, 'input', { type: 'input', isTrusted: true }); },
+    reveal(extra) { fire(documentListeners, 'abito:question', { type: 'abito:question', detail: { pending: true, show: true, reveal: true, ...extra } }); },
     // Execute the shipped global pointer handlers around an independently owned
     // control callback. This models DOM bubbling, not native/trusted input.
     activateControl(_name, button) {
@@ -551,6 +558,64 @@ test('B5 the retired edge-hide delay is gone from the host too (isla-cualquier-l
   assert.doesNotMatch(prefs, /ABSENCE_SECONDS|SetAbsenceSeconds|"set_absence_seconds"/, 'no stored edge-hide delay nor its command');
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src/settingshost.rs'), 'utf8'), /absenceSeconds/, 'the settings view no longer projects it');
   assert.doesNotMatch(read('island.js'), /notice: !!\(current\?\.notices/, 'status notices do not feed the interaction guard');
+});
+
+// ---- K3-11 «Koda se minimiza sola si no queda nada pendiente» ---------------------------------------------------------------
+// notify.js publishes the merged pending fact of BOTH question lanes; the island decides the fold here: only an island the ask
+// NOTICE opened, only after the 3000 ms «Recibida», never with «Nunca», and never once the human did anything else in the window.
+// The fold is the same atomically guarded `autoClose` verb every other fold uses (the host still refuses while anything waits).
+const revealOnFolded = f => { f.question({ show: true, reveal: true }); return f.desktopCalls.filter(c => c === 'expand').length; };
+test('K3-11 (1/3): an island the ask notice opened folds back 3000 ms after nothing waits', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  assert.equal(revealOnFolded(f), 1, 'a new question on a folded island reveals it through the host verb');
+  f.seed('expanded'); // the host's own snapshot lands expanded
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(2999);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, 'never instantly: «Recibida» stays on screen');
+  f.advance(1);
+  assert.equal(f.desktopCalls.filter(c => c === 'autoClose').length, 1, 'the same guarded fold every other path uses');
+  assert.equal(f.desktopCalls.includes('close'), false, 'never a manual close');
+});
+test('K3-11 (3): an island the human had open when the question arrived is never folded', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('expanded');
+  assert.equal(revealOnFolded(f), 0, 'an expanded island is only moved to the question view, never re-opened');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, 'it is the human\'s: answering does not fold it');
+});
+test('K3-11 (2): a question that arrives during those 3 s cancels the fold', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(1500);
+  f.asks({ pending: true, foldAfterMs: null }); // something waits again: the batch is not settled
+  f.advance(3000);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, 'the pending fact cancels the scheduled fold');
+});
+test('K3-11 (4): any engagement other than answering the card makes the island the human\'s', () => {
+  for (const engage of ['click', 'typing']) {
+    const f = engagementFixture(false); f.mutate(); f.seed('compact');
+    revealOnFolded(f); f.seed('expanded');
+    if (engage === 'click') f.click(); else f.typing(); // a click elsewhere / typing in the chat
+    f.asks({ pending: false, foldAfterMs: 3000 });
+    f.advance(3000);
+    assert.equal(f.desktopCalls.includes('autoClose'), false, `${engage}: the human did something else in the window`);
+  }
+  const answered = engagementFixture(false); answered.mutate(); answered.seed('compact');
+  revealOnFolded(answered); answered.seed('expanded');
+  answered.answer(); // the answer gesture itself, inside #question, keeps the ask's own reveal
+  answered.asks({ pending: false, foldAfterMs: 3000 });
+  answered.advance(3000);
+  assert.equal(answered.desktopCalls.filter(c => c === 'autoClose').length, 1, 'answering the card is never «engagement»');
+});
+test('K3-11 (5): «Nunca» (auto_close_seconds 0) means do not fold after answering either', () => {
+  const f = engagementFixture(false, { prefs: { autoCloseSeconds: 0 } }); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, 'the human asked Koda never to fold itself');
+  f.advance(60000);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, 'and the inactivity fold is off too, as before');
 });
 
 // ---- live diagnosis: the controller's «why» is published on the capsule so the preview can be READ (human: «no se cumple») -------

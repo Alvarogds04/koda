@@ -1520,7 +1520,9 @@ fn manual_close_verdict(
     );
     let card_pending = card.get("state").and_then(Value::as_str) == Some("pending");
     // Same protected host facts as autoClose, deliberately WITHOUT QP pending.
-    auto_close_verdict(false, card_pending, standing_request, mutation_busy || quitting, expanded)
+    // K3-11: and without the island-agent ask fact either — a manual fold keeps a waiting ask in the compact pill, exactly as it
+    // keeps a waiting QP/1 question; only the AUTOMATIC verdict protects both lanes (`dispatch_auto_close`).
+    auto_close_verdict(false, card_pending, false, standing_request, mutation_busy || quitting, expanded)
 }
 
 /// Close means Expanded → Compact, never Hide, Quit, cancel or expire.
@@ -1583,14 +1585,18 @@ fn dispatch_dismiss(
 /// and a clear compact island is an honest `Ok(false)` no-op — never a
 /// refusal, never a fake success. Manual folding omits only the QP question
 /// fact; this automatic verdict deliberately continues to protect it.
+/// K3-11: `ask_pending` is the island-agent lane's own waiting fact (an
+/// `island-agent/1` ask answered on the same card): it is protected exactly
+/// like the QP/1 slot, because «nothing waits» is decided over ALL lanes.
 fn auto_close_verdict(
     pending: bool,
     card_pending: bool,
+    ask_pending: bool,
     standing_request: bool,
     decision_busy: bool,
     expanded: bool,
 ) -> Result<bool, BridgeError> {
-    if pending || card_pending || standing_request || decision_busy {
+    if pending || card_pending || ask_pending || standing_request || decision_busy {
         return Err(BridgeError::denied(
             "La isla tiene una interacción pendiente.",
         ));
@@ -1637,9 +1643,13 @@ fn dispatch_auto_close(app: &AppHandle, state: &AppState) -> Result<Value, Bridg
                 now,
             );
             let card_pending = card.get("state").and_then(Value::as_str) == Some("pending");
+            // K3-11: the island-agent lane waits for the human too; its fact is an atomic precisely so it is read here without
+            // taking the feed's lock (this closure already holds transport → approval → core → phase).
+            let ask_pending = crate::chathost::ask_pending();
             auto_close_verdict(
                 pending,
                 card_pending,
+                ask_pending,
                 standing_request,
                 mutation_busy,
                 expanded,
@@ -2425,17 +2435,18 @@ mod auto_close_tests {
 
     #[test]
     fn every_protected_fact_refuses_the_new_verb_with_the_one_approved_message() {
-        // question pending / approval card pending / standing request /
+        // question pending / approval card pending / island-agent ask pending / standing request /
         // decision in flight — each ONE fact alone vetoes the close (L8)
         let cases = [
-            (true, false, false, false),
-            (false, true, false, false),
-            (false, false, true, false),
-            (false, false, false, true),
-            (true, true, true, true),
+            (true, false, false, false, false),
+            (false, true, false, false, false),
+            (false, false, true, false, false),
+            (false, false, false, true, false),
+            (false, false, false, false, true),
+            (true, true, true, true, true),
         ];
-        for (pending, card, request, decision) in cases {
-            let err = auto_close_verdict(pending, card, request, decision, true)
+        for (pending, card, ask, request, decision) in cases {
+            let err = auto_close_verdict(pending, card, ask, request, decision, true)
                 .expect_err("a protected fact must refuse the close");
             assert_eq!(err.code, "denied");
             assert_eq!(err.message, APPROVED, "exactly the approved refusal");
@@ -2443,23 +2454,39 @@ mod auto_close_tests {
         // a protected fact still wins over an already-compact island: the
         // refusal is the honest answer, never a silent success
         for expanded in [true, false] {
-            let err = auto_close_verdict(true, false, false, false, expanded)
+            let err = auto_close_verdict(true, false, false, false, false, expanded)
                 .expect_err("pending always refuses");
             assert_eq!(err.message, APPROVED);
         }
     }
 
+    /// K3-11 «Koda se minimiza sola si no queda nada pendiente»: the island-agent lane (`island-agent/1` asks) waits for the human
+    /// exactly like the QP/1 question slot does, so the host refuses the fold while one of its asks is pending — the page's own
+    /// merged fact and this verdict must never disagree, and the verdict is the safety net the page cannot influence.
+    #[test]
+    fn a_pending_island_agent_ask_alone_refuses_the_fold() {
+        for expanded in [true, false] {
+            let err = auto_close_verdict(false, false, true, false, false, expanded)
+                .expect_err("a chat ask still waits for the human");
+            assert_eq!(err.code, "denied");
+            assert_eq!(err.message, APPROVED, "the same one approved sentence, never a second one");
+        }
+        // and with no ask the fold is exactly what it always was (nothing else changed)
+        assert_eq!(auto_close_verdict(false, false, false, false, false, true), Ok(true));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, false), Ok(false));
+    }
+
     #[test]
     fn a_clear_expanded_island_collapses_and_a_compact_one_is_a_no_op() {
-        assert_eq!(auto_close_verdict(false, false, false, false, true), Ok(true));
-        assert_eq!(auto_close_verdict(false, false, false, false, false), Ok(false));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, true), Ok(true));
+        assert_eq!(auto_close_verdict(false, false, false, false, false, false), Ok(false));
     }
 
     /// L15 condition ii: the approved sentence is carried verbatim inside the
     /// existing `denied` shape — code and message pinned byte for byte.
     #[test]
     fn the_refusal_shape_is_the_existing_denied_code_with_the_exact_sentence() {
-        let err = auto_close_verdict(false, false, false, true, true).unwrap_err();
+        let err = auto_close_verdict(false, false, false, false, true, true).unwrap_err();
         assert_eq!(
             serde_json::to_value(&err).unwrap(),
             serde_json::json!({"code": "denied", "message": APPROVED})
