@@ -287,14 +287,9 @@ fn ensure_agent(app: &AppHandle) {
     if conn.view().get("connection").and_then(Value::as_str) == Some("connected") {
         return;
     }
-    if let Some(reason) = app.state::<koda_island::daemonhost::HostSlot>().failure() {
-        conn.startup_failed(reason);
-        return;
-    }
-    let root = koda_island::agentconn::island_root(
-        std::env::var("KODA_ISLAND_DIR").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    );
+    // K3-09 M6a: the phone link follows the ENGINE connection and nothing else. There is no spawn of ours whose failure
+    // would paint this view; an absent engine is the connection's own `no_daemon`, which the phones already render.
+    let root = koda_island::agentconn::island_root_now();
     if let Some(root) = root {
         conn.connect(&root);
     }

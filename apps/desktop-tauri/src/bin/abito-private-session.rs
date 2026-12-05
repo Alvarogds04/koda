@@ -7,9 +7,12 @@
 //! * Input: ONE bounded JSON object on stdin. The token NEVER travels on the
 //!   command line, in the environment or in a log.
 //! * Output path: exactly `<island>/runtime/session.json`, where `<island>` is
-//!   the canonical protected `%LOCALAPPDATA%\Koda` root — or an
-//!   `KODA_ISLAND_DIR` override INSIDE it (`winpolicy::island_root` refuses
-//!   anything else). No path ever comes from the input.
+//!   the canonical protected `%LOCALAPPDATA%\Koda` root — or the override the
+//!   DAEMON passed in `KODA_ISLAND_DIR`, honoured only INSIDE that root
+//!   (`winpolicy::session_helper_island_root`). No path ever comes from the input,
+//!   and an inherited `ABITO_ISLAND_DIR` is CLEARED, never read (K3-09 M-INST6
+//!   finding 5): a launched helper must write the island its own daemon runs on,
+//!   not whichever one the environment happens to name.
 //! * Write: `winipc::ffi::private_file_bytes` — CREATE_NEW temp with an
 //!   explicit protected owner-only DACL AT CREATION (O:<sid>D:P(A;;GA;;;<sid>)),
 //!   then an atomic replace. Node's chmod 0600 is not an ACL; this is.
@@ -222,8 +225,12 @@ fn run_windows(verify: bool) -> i32 {
         return if verify { 1 } else { fail("current user SID unavailable") };
     };
     // Canonical root only: an unsafe override is refused here (never bypasses
-    // the protected LOCALAPPDATA root), matching the Rust reader's policy.
-    let root = match winpolicy::island_root(
+    // the protected LOCALAPPDATA root), matching the Rust reader's policy — and an
+    // inherited `ABITO_ISLAND_DIR` is cleared rather than inherited (K3-09 M-INST6
+    // finding 5): the honoured value is the island the daemon resolved and passed in
+    // `KODA_ISLAND_DIR`, so the helper can never write one island's session into another.
+    let root = match winpolicy::session_helper_island_root(
+        std::env::var("ABITO_ISLAND_DIR").ok().as_deref(),
         std::env::var("KODA_ISLAND_DIR").ok().as_deref(),
         std::env::var("LOCALAPPDATA").ok().as_deref(),
     ) {

@@ -2,7 +2,7 @@
 
 // REAL end-to-end: AgentsManager drives the actual apps/desktop-harness/bin/koda-hook.cjs against a
 // temp HOME (fake .claude/.codex with third-party hooks). The real ~/.claude, ~/.codex and
-// ~/.koda are never written: only their mtimes are READ (stat) before/after to prove it.
+// ~/.abito are never written: only their mtimes are READ (stat) before/after to prove it.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -105,8 +105,11 @@ test('packaged installer: Claude preview in a private HOME never reports install
  const home = path.join(s.base, 'fresh-home');
  fs.mkdirSync(path.join(home, '.claude'), {recursive:true, mode:0o700});
  const packaged = path.join(s.base, 'package', 'desktop-harness');
- const {HARNESS_FILES} = require('../../desktop-tauri/packaging/lib.cjs');
- for (const file of HARNESS_FILES) {
+ // K3-09 M6c-2: the harness tree no longer ships and lib.cjs stopped exporting its per-tree list, so the packaged
+ // layout below is built from the FROZEN retirement list (the 33 desktop-harness paths an update takes away).
+ const packagedFiles = require('../../desktop-tauri/packaging/lib.cjs').RETIRED_LEGACY_FILES
+  .filter(file => file.startsWith('desktop-harness/')).map(file => file.slice('desktop-harness/'.length));
+ for (const file of packagedFiles) {
   const dest = path.join(packaged, file);
   const source = path.join(s.base, 'checkout', file);
   fs.mkdirSync(path.dirname(source), {recursive:true, mode:0o700});

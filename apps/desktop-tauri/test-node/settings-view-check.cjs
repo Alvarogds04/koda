@@ -267,7 +267,7 @@ test('the daemon connection is one icon + one word; a problem is never hidden', 
   assert.equal(S.connectionView({ connection: 'connected' }), null, 'a working connection shows nothing');
   const none = S.connectionView({ connection: 'no_daemon' });
   assert.deepEqual([none.word, none.icon, none.tone], ['Sin motor', 'plug-off', 'faint']);
-  assert.match(none.aria, /no está corriendo/);
+  assert.match(none.aria, /jesscore/, 'K3-09 M5c: the missing engine is named (jesscore), not «Node» or «corriendo»');
   assert.equal(S.connectionView({ connection: 'lost' }).word, 'Motor caído');
   assert.equal(S.connectionView({ connection: 'lost' }).tone, 'red');
   assert.equal(S.connectionView({ connection: 'bad_session' }).word, 'Sesión no válida');
@@ -1028,6 +1028,26 @@ test('Pi row depends on extension installation and always names the default dire
   assert.deepEqual(r.secondary.command,{action:'agent_disconnect',agentId:'pi'});
 });
 
+// AC-08/K-F (S2, S6): Koda stopped installing the Pi extension behind ONE reversible switch, so the row says exactly
+// that: DISABLED, with its own sentence and the name of who manages it now. Never hidden, never «No encontrado», never a
+// button, and neither the order nor the number of rows changes.
+test('K-F: the Pi row is disabled with its own sentence and never offers a button', () => {
+  const ids = (list) => S.agentsView(agentsState(list)).rows.map((r) => r.id);
+  const disabled = [{ id: 'pi', state: 'unavailable', backup: false, detail: 'legacy_pi_extension_off' }];
+  const pi = S.agentsView(agentsState(disabled)).rows.find((r) => r.id === 'pi');
+  assert.equal(pi.state, 'unavailable');
+  assert.equal(pi.word, 'Deshabilitado');
+  assert.equal(pi.note, 'Pi ya no se instala desde Koda: lo gestiona jesscore.');
+  assert.deepEqual([pi.primary, pi.secondary], [null, null]);
+  assert.equal(pi.busy, false);
+  assert.ok(!/PI_CODING_AGENT_DIR/.test(pi.note), 'the retired install advice is not repeated');
+  assert.deepEqual(ids(disabled), ids([{ id: 'pi', state: 'connected', backup: false, detail: null }]), 'row order and count are unchanged');
+  // the same detail in an error state says the same thing, never the generic sentence
+  const err = S.agentsView(agentsState([{ id: 'pi', state: 'error', backup: false, detail: 'legacy_pi_extension_off' }])).rows.find((r) => r.id === 'pi');
+  assert.equal(err.note, 'Pi ya no se instala desde Koda: lo gestiona jesscore.');
+  assert.ok(!/terminal|comando/i.test(JSON.stringify(pi)), 'no word sends the human to a terminal');
+});
+
 test('Windows unavailable installer has an explicit state and help, never an action', () => {
   const r = rowOf(plan({state:'unavailable', detail:'unsupported_platform', plan_hash:null, summary:null}));
   assert.equal(r.word, 'No disponible en esta plataforma todavía');
@@ -1472,55 +1492,22 @@ test('T7.2 controls: theme thumbnails and service actions keep a 44px hit area; 
   assert.match(rule('.switch'), /height: 44px/);
 });
 
-// ---- #390 GD027: the manual restart of the island agent daemon (Ajustes → Conexiones) --------
-test('#390 GD027: the restart control is one closed neutral label with honest outcomes', () => {
-  const idle = S.daemonRestartView();
-  // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is «Motor local» with the
-  // «Último estado conocido» sub line; the button word is the design's own «Reiniciar». Was: 'Reiniciar motor'.
-  assert.equal(idle.title, 'Motor');
-  assert.equal(idle.rowTitle, 'Motor local');
-  assert.equal(idle.rowSub, 'Último estado conocido');
-  assert.equal(idle.action.label, 'Reiniciar');
-  assert.equal(idle.action.disabled, false);
-  assert.ok(idle.title.length > 0, 'the section names itself');
-  assert.ok(!('hint' in idle), 'the design gives the Motor row a sub line, not a hint paragraph');
-  const busy = S.daemonRestartView(true);
-  assert.equal(busy.action.label, 'Reiniciando…');
-  assert.equal(busy.action.disabled, true, 'one restart at a time, from the button itself');
-  const ok = S.daemonRestartOutcome({ action: 'restart', ready: true });
-  assert.deepEqual([ok.tone, ok.icon], ['go', 'check']);
-  assert.match(ok.say, /reiniciado/i);
-  const late = S.daemonRestartOutcome({ action: 'restart', ready: false });
-  assert.equal(late.tone, 'sun');
-  assert.ok(late.say.length > 5, 'a timeout is said out loud, never as success');
-  const failed = S.daemonRestartOutcome(null, { code: 'host_spawn_failed' });
-  assert.equal(failed.tone, 'red');
-  assert.ok(!failed.say.includes('host_spawn_failed'), 'no host text leaks into Ajustes');
-  // Neutral phrasing on purpose: #305's `portal_rejected` wording belongs to that worker,
-  // and neither tokens nor engine text may ever appear in this panel.
-  const all = JSON.stringify([idle, busy, ok, late, failed]);
-  assert.ok(!all.includes('portal'), 'the hotkey portal wording is not ours to write');
-  assert.ok(!all.includes('token') && !all.includes('sk-'));
-});
-
-// ---- #390 fix: the closed `outcome` drives the sentence ----------------------------------------
-test('#390 GD027 fix: outcome drives the sentence — restarted/refused/timeout, closed and ours', () => {
-  const restarted = S.daemonRestartOutcome({ action: 'restart', ready: true, connection: 'connected', outcome: 'restarted' });
-  assert.deepEqual([restarted.tone, restarted.icon, restarted.say], ['go', 'check', 'Motor reiniciado.']);
-  // the coordinator's verbatim sentence, no engine text
-  const refused = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon', outcome: 'refused' });
-  assert.equal(refused.say, 'Hay un motor ajeno en uso; no lo puedo reiniciar desde acá.');
-  const timeout = S.daemonRestartOutcome({ action: 'restart', ready: false, connection: 'no_daemon', outcome: 'timeout' });
-  assert.equal(timeout.say, 'El motor no respondió a tiempo; volvé a probar en un momento.');
-  assert.equal(timeout.tone, 'sun');
-  // refused and timeout are distinct states, never success
-  assert.notEqual(refused.say, restarted.say);
-  assert.ok(refused.tone !== 'go', 'a refused restart never reads as success');
-  // the previous contract (a reply without the closed outcome) keeps its meaning
-  assert.deepEqual([S.daemonRestartOutcome({ action: 'restart', ready: true }).say, S.daemonRestartOutcome({ action: 'restart', ready: false }).tone], ['Motor reiniciado.', 'sun']);
-  assert.equal(S.daemonRestartOutcome(null, { code: 'host_spawn_failed' }).tone, 'red');
-  const all = JSON.stringify([restarted, refused, timeout]);
-  assert.ok(!all.includes('portal') && !all.includes('token') && !all.includes('sk-'), 'no foreign wording');
+// ---- Ajustes → Conexiones: the Motor row is state + «Reintentar» (K3-09 M6a-2) ----------------
+test('K3-09 M6a-2: the restart contract is gone from the view-model AND from every page that drew it', () => {
+  // The native review (lineage review-a2ceee41f20023a8) escalated the retained action: a «Reiniciar» that only reconnects
+  // and then says «Motor conectado.» is a lie. So there is no restart view-model, no restart word and no restart outcome:
+  // the Motor row shows the connection state and the ONE action that exists, «Reintentar».
+  assert.equal(S.daemonRestartView, undefined, 'no restart view-model survives');
+  assert.equal(S.daemonRestartOutcome, undefined, 'no restart outcome words survive');
+  assert.deepEqual(S.retryPayload(), { action: 'refresh' }, 'the one action is the closed connection refresh');
+  const needle = parts => parts.concat('');
+  const files = ['settings.js', 'settings-view.js', 'settings-app.js', 'vendor/coucou/hub/accounts.js', 'vendor/coucou/hub/accounts.ts'];
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(frontend, file), 'utf8').split('\n').filter(l => !l.trimStart().startsWith('//')).join('\n');
+    for (const forbidden of [needle(['daemon', '_action']), needle(['daemon', 'Restart']), needle(['Reiniciar', ' el motor'])]) {
+      assert(!text.includes(forbidden), `${file} still names ${forbidden}`);
+    }
+  }
 });
 
 // ---- #336 F003/F004: island inactivity interaction -------------------------------------------------
@@ -1720,10 +1707,11 @@ test('HU-015: Pi missing never alters another row, whatever the engine connectio
     for (const last_error of [null, { code: 'pi_missing', n: 1 }, { code: 'node_missing', n: 2 }])
       assert.equal(JSON.stringify(S.agentsView({ ...direct(list), connection, last_error })), base, `${connection}/${last_error && last_error.code}`);
 });
-test('HU-015: missing Node.js is said per row (the only runtime message), never as Pi or as a whole-screen engine error', () => {
+test('HU-015 / K3-09: a missing engine (jesscore) is said per row (the only runtime message), never as Node.js, Pi or a whole-screen engine error', () => {
   const v = S.agentsView({ connection: 'no_daemon', agentsRuntime: 'node_missing', directAgents: [], directHooks: [] });
   assert.equal(v.kind, 'ready');
-  assert.ok(v.rows.length >= 6 && v.rows.every(r => r.word === 'Falta Node.js' && !r.primary && !r.secondary));
+  assert.ok(v.rows.length >= 6 && v.rows.every(r => r.word === 'Falta jesscore' && !r.primary && !r.secondary));
+  assert.ok(!/Node/.test(JSON.stringify(v)), 'Koda no longer asks the person to install Node.js: it is jesscore that is missing');
   assert.ok(!/Falta el motor de Koda/.test(JSON.stringify(v))); // the engine-missing word never reaches a row (Pi's bare NAME is a valid independent row).
   const failed = S.agentsView({ agentsRuntime: 'failed' });
   assert.ok(failed.rows.every(r => r.word === 'No se pudo'));
@@ -1743,26 +1731,228 @@ test('HU-015: directOutcome reports only the host answer for THAT agent', () => 
   assert.equal(S.directOutcome(direct([{ id: 'codex', state: 'error', detail: 'plan_changed' }]), 'codex', 'ok').ok, false);
   assert.equal(S.directOutcome(direct([{ id: 'claude-code', state: 'connected' }]), 'codex', 'ok').ok, false);
   assert.equal(S.directOutcome({ agentsRuntime: 'failed' }, 'codex', 'ok').ok, false);
-  assert.match(S.directOutcome({ agentsRuntime: 'node_missing' }, 'codex', 'ok').say, /Node\.js/);
+  const missingEngine = S.directOutcome({ agentsRuntime: 'node_missing' }, 'codex', 'ok');
+  assert.equal(missingEngine.ok, false);
+  assert.match(missingEngine.say, /jesscore/);
+  assert.doesNotMatch(missingEngine.say, /Node/);
   assert.equal(S.directOutcome(null, 'codex', 'ok').ok, false);
 });
 
 // K2-05 boot order = Gentle Dot (ChatSurface: starting/restarting is a wait; the daemon answers first):
 // Ajustes says Koda is starting, never «Sin motor»; «Sin motor» stays for a daemon that is really absent.
-test('K2-05 boot order: a connected daemon whose engine starts or restarts reads «Arrancando…», a wait in Spanish', () => {
-  for (const engine of ['starting', 'restarting']) {
+test('K2-05 boot order: a connected daemon whose engine starts or restarts is a WAIT in Spanish («Arrancando…» / K3-09 M5c «Reiniciando…»)', () => {
+  for (const [engine, word, aria] of [['starting', 'Arrancando…', 'Arrancando…: Koda está arrancando… abriendo tu conversación.'], ['restarting', 'Reiniciando…', 'Reiniciando…: El motor se está reiniciando…']]) {
     const v = S.connectionView({ connection: 'connected', engine });
     assert.ok(v, engine);
     assert.equal(v.starting, true, engine);
-    assert.equal(v.word, 'Arrancando…', engine);
+    assert.equal(v.word, word, engine);
     assert.deepEqual([v.icon, v.tone], ['ring', 'live'], `${engine}: a wait, not an error`);
-    assert.equal(v.aria, 'Arrancando…: Koda está arrancando… abriendo tu conversación.');
+    assert.equal(v.aria, aria);
     assert.notEqual(v.word, 'Sin motor');
     // the vendor Ajustes banner (hub/accounts.js) maps only connecting/no_daemon to a non-error look
     assert.equal(v.kind, 'no_daemon', 'quiet «○» look in the vendor banner, never its red «✗»');
   }
-  for (const engine of ['ready', 'stopped', null, undefined, 'nope']) assert.equal(S.connectionView({ connection: 'connected', engine }), null, String(engine));
+  for (const engine of ['ready', null, undefined, 'nope']) assert.equal(S.connectionView({ connection: 'connected', engine }), null, String(engine));
   assert.equal(S.connectionView({ connection: 'no_daemon' }).word, 'Sin motor', 'a REAL no_daemon still says so');
   assert.equal(S.connectionView({ connection: 'no_daemon', engine: 'starting' }).word, 'Sin motor', 'only a connected daemon can report its engine');
+});
+// ---- K3-09 M6b-2b(ii): the five hook clients get the plan and ONE explicit install/remove click ----------
+const H1 = '1'.repeat(64), H2 = '2'.repeat(64), H3 = '3'.repeat(64);
+const hookClient = (id, state1, extra = {}) => ({ id, state: state1, mechanism: id === 'copilot-cli' || id === 'opencode' ? 'harness' : 'artifact', detail: null, backup: false, ...extra });
+const hookRow = (entry) => S.agentsView(state({ agents: null, hooks: [entry] })).rows.find(r => r.id === entry.id);
+test('hooks: the five hook clients carry summary, a 12-hex hash (complete in aria), backup, reviewable and trust', () => {
+  assert.deepEqual([...S.HOOK_ACTION_IDS], ['gemini-cli', 'amp', 'cursor', 'copilot-cli', 'opencode']);
+  const r = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, backup: true, reviewable: true, trust_review: true, diff: ['+ x'],
+    summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.' }));
+  assert.equal(r.hook, true);
+  assert.equal(r.summary, 'Agrega los hooks de Koda (AfterAgent) a ~/.gemini/settings.json. Antes se hace un respaldo.');
+  assert.equal(r.planHash, H1);
+  assert.equal(r.planHashShort, '111111111111');
+  assert.deepEqual([r.backup, r.backupWord], [true, 'Con respaldo']);
+  assert.deepEqual([r.reviewable, r.reviewWord], [true, 'Cambio completo a la vista']);
+  assert.equal(r.trust, true);
+  assert.match(r.trustNote, /revis.*confianza/i);
+  assert.equal(r.note, '');
+  // ONE button, and it carries the FULL hash the row shows
+  assert.deepEqual(r.primary, { label: 'Instalar', command: { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H1 } });
+  assert.equal(r.secondary, null);
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).primary.label, 'Instalar', 'CV-001: a large change WITH its diff is still one click');
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, diff: ['+ x'] })).primary.label, 'Instalar');
+  assert.equal(hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'] })).reviewWord, 'Es un cambio grande: revisalo en el archivo');
+  const conn = hookRow(hookClient('cursor', 'connected', { plan_hash: H3, backup: true, diff: ['+ x'] }));
+  // the removal keeps the shape every other agent row uses (secondary), so the vendored Settings window reads it too
+  assert.equal(conn.primary, null, 'a connected row offers no install: one action per row');
+  assert.deepEqual(conn.secondary, { label: 'Quitar', command: { action: 'hooks_remove', clientId: 'cursor', plan_hash: H3 } });
+  assert.equal(conn.backupWord, 'Con respaldo');
+  assert.equal(hookRow(hookClient('amp', 'working', { plan_hash: H2, diff: ['+ x'] })).primary, null, 'a working row offers no second click');
+});
+test('hooks: a non-harness row shows the engine diff verbatim; a harness row says «resumen + copia» and never «diff mostrado»', () => {
+  const diff = ['--- a/settings.json', '+++ b/settings.json', '+  "hooks": {', '+    "AfterAgent": []', '', '+  }'];
+  const artifact = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, diff }));
+  assert.deepEqual(artifact.diff, diff, 'plain lines, blank lines kept');
+  assert.equal(artifact.diffWord, 'diff mostrado');
+  for (const id of ['copilot-cli', 'opencode']) {
+    const harness = hookRow(hookClient(id, 'not_connected', { plan_hash: H2, diff }));
+    assert.equal(harness.diff, null, `${id}: a harness row never carries a diff`);
+    assert.equal(harness.diffWord, 'resumen + copia');
+    assert.ok(!JSON.stringify(harness).includes('diff mostrado'), `${id}: never the words «diff mostrado»`);
+    assert.ok(harness.summary, `${id}: the summary is still shown`);
+  }
+  // a diff that is not plain lines is dropped whole, never half-shown
+  assert.equal(hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, diff: ['ok', 7] })).diff, null);
+  assert.equal(hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1 })).diffWord, '');
+});
+test('hooks: no valid plan = no button, the honest «no la envió» message, and the other hook ids stay display-only', () => {
+  for (const bad of [null, undefined, '', 'zz', 'A'.repeat(64), 'a'.repeat(63)]) {
+    const r = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: bad, summary: 'Adds the Abito hooks to ~/.gemini/settings.json. A backup is made first.' }));
+    assert.equal(r.primary, null, `hash ${JSON.stringify(bad)}: no button`);
+    assert.equal(r.summary, '');
+    assert.equal(r.planHash, null);
+    assert.equal(r.note, S.HOOK_NO_PREVIEW);
+    assert.match(r.note, /Sin vista previa del cambio: el motor no la envió/);
+    assert.equal(r.diffWord, '');
+  }
+  // the two hook ids that Koda does NOT install (and the agents frame) are untouched: no hash, no button
+  const others = S.agentsView(state({ agents: null, hooks: [hookClient('claude-code', 'not_connected', { plan_hash: H1 }), hookClient('codex', 'outdated', { plan_hash: H2 })] })).rows;
+  for (const id of ['claude-code', 'codex']) {
+    const r = others.find(x => x.id === id);
+    assert.equal(r.hook, undefined);
+    assert.equal(r.primary, null);
+    assert.equal(r.planHash, undefined);
+  }
+  // an agents-frame row of a hook client keeps the lane that frame owns (agent_connect), untouched by this unit
+  const fromAgents = S.agentsView(state({ agents: [{ id: 'copilot-cli', state: 'not_connected', plan_hash: H1, summary: 'Adds the Abito hooks to ~/.copilot/hooks/abito-island.json. A backup is made first.', reviewable: true }] })).rows.find(r => r.id === 'copilot-cli');
+  assert.equal(fromAgents.primary.command.action, 'agent_connect');
+});
+test('hooks: the two old files of a 0.2 Koda are named on their OWN row only, and Koda touches nothing', () => {
+  const rows = S.agentsView(state({ agents: null, hooks: [hookClient('copilot-cli', 'connected', { plan_hash: H1 }), hookClient('opencode', 'connected', { plan_hash: H2 }), hookClient('gemini-cli', 'connected', { plan_hash: H3 }), hookClient('amp', 'connected', { plan_hash: H1 })] })).rows;
+  const by = id => rows.find(r => r.id === id);
+  assert.equal(by('copilot-cli').oldFiles, 'Si usaste una versión anterior de Koda, quita a mano ~/.copilot/hooks/koda-island.json para no recibir avisos duplicados.');
+  assert.equal(by('opencode').oldFiles, 'Si usaste una versión anterior de Koda, quita a mano ~/.config/opencode/plugins/koda-island.js para no recibir avisos duplicados.');
+  for (const id of ['gemini-cli', 'amp']) assert.equal(by(id).oldFiles, '', `${id}: no note of somebody else's file`);
+  assert.ok(!by('gemini-cli').oldFiles.includes('koda-island'));
+});
+test('hooks: the ONE ask is exactly {action, clientId, plan_hash} with the full hash, and pending remembers the counter', () => {
+  const r = hookRow(hookClient('gemini-cli', 'outdated', { plan_hash: H1 }));
+  assert.deepEqual(S.hookAsk(r), { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H1 });
+  assert.deepEqual(S.hookAsk(hookRow(hookClient('gemini-cli', 'connected', { plan_hash: H1 }))), { action: 'hooks_remove', clientId: 'gemini-cli', plan_hash: H1 });
+  assert.equal(S.hookAsk(hookRow(hookClient('gemini-cli', 'not_connected'))), null, 'no hash = nothing to approve');
+  assert.equal(S.hookAsk({ id: 'claude-code', state: 'not_connected', planHash: H1 }), null, 'not a hook-action client');
+  assert.equal(S.hookAsk({ id: 'gemini-cli', state: 'error', planHash: H1 }), null, 'no ask off the row vocabulary');
+  assert.deepEqual(S.hookPending(r, { hooks_action: { n: 7 } }), { clientId: 'gemini-cli', action: 'install', n: 7, hash: H1 });
+  assert.deepEqual(S.hookPending(hookRow(hookClient('gemini-cli', 'connected', { plan_hash: H1 })), { hooks_action: { n: 2 } }), { clientId: 'gemini-cli', action: 'remove', n: 2, hash: H1 });
+  assert.equal(S.hookPending(r, null).n, 0, 'no verdict yet: the counter starts at zero');
+  assert.ok(Number.isInteger(S.HOOK_WAIT_MS) && S.HOOK_WAIT_MS === 20000, 'the wait is 20 s');
+});
+test('hooks: only OUR verdict is shown — matching client and action, a newer counter; anything else says nothing', () => {
+  const pending = { clientId: 'gemini-cli', action: 'install', n: 4, hash: H1 };
+  assert.deepEqual(S.hookVerdict(null, { clientId: 'gemini-cli', action: 'install', ok: true, n: 9 }), { show: false }, 'no pending request = ignored (a broadcast from somebody else)');
+  assert.deepEqual(S.hookVerdict(pending, null), { show: false });
+  assert.deepEqual(S.hookVerdict(pending, { clientId: 'amp', action: 'install', ok: true, n: 9 }), { show: false }, 'another client');
+  assert.deepEqual(S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'remove', ok: true, n: 9 }), { show: false }, 'another action');
+  assert.deepEqual(S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: true, n: 4 }), { show: false }, 'stale counter');
+  assert.deepEqual(S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: true, n: 3 }), { show: false }, 'older counter');
+  assert.deepEqual(S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: true, n: 5 }), { show: true, ok: true, say: 'Hooks instalados.' });
+  assert.equal(S.hookVerdict({ ...pending, action: 'remove' }, { clientId: 'gemini-cli', action: 'remove', ok: true, n: 5 }).say, 'Hooks quitados.');
+});
+test('hooks: every closed code has its own sentence, an unknown code reads as `failed`, plan_changed brings the NEW plan', () => {
+  const pending = { clientId: 'gemini-cli', action: 'install', n: 1, hash: H1 };
+  const codes = ['bad_request', 'plan_changed', 'foreign_file', 'unsafe_target', 'unexpected_content', 'unsupported_platform', 'write_failed', 'busy', 'unavailable', 'failed'];
+  const says = new Map();
+  for (const code of codes) {
+    const out = S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: false, code, n: 2 });
+    assert.equal(out.show, true, code);
+    assert.equal(out.ok, false, code);
+    assert.equal(out.code, code);
+    assert.ok(out.say && !out.say.includes(code), `${code}: OUR sentence, never the engine token`);
+    says.set(code, out.say);
+  }
+  assert.equal(new Set(says.values()).size, codes.length, 'one sentence per code');
+  assert.match(says.get('plan_changed'), /no se escribió nada/);
+  assert.match(says.get('plan_changed'), /nuevo cambio/);
+  const unknown = S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: false, code: 'stdout_leak', n: 2 });
+  assert.deepEqual([unknown.code, unknown.say], ['failed', says.get('failed')], 'an unknown code reads as failed');
+  const changed = S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: false, code: 'plan_changed', n: 2,
+    plan: { plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.', reviewable: true, trust_review: true, backup: true } });
+  assert.equal(changed.plan.plan_hash, H2);
+  assert.equal(changed.plan.summary, 'Agrega los hooks de Koda (AfterAgent) a ~/.gemini/settings.json. Antes se hace un respaldo.');
+  assert.deepEqual([changed.plan.reviewable, changed.plan.trust_review, changed.plan.backup], [true, true, true]);
+  // the plan goes through the same sanitiser: an unusable hash means no plan at all
+  assert.equal(S.hookVerdict(pending, { clientId: 'gemini-cli', action: 'install', ok: false, code: 'plan_changed', n: 2, plan: { plan_hash: 'zz' } }).plan, null);
+  assert.equal(S.hookPlanView(null), null);
+  assert.equal(S.hookPlanView({ plan_hash: H1, summary: '<script>x</script>' }).summary, 'Se van a agregar los hooks de Koda. Antes se hace un respaldo.', 'engine text never becomes a sentence');
+});
+test('hooks: the NEW plan of a plan_changed is what the row shows and what the next click sends', () => {
+  const base = hookClient('gemini-cli', 'not_connected', { plan_hash: H1, summary: 'Adds the Abito hooks to ~/.gemini/settings.json. A backup is made first.' });
+  const verdict = S.hookVerdict({ clientId: 'gemini-cli', action: 'install', n: 1, hash: H1 }, { clientId: 'gemini-cli', action: 'install', ok: false, code: 'plan_changed', n: 2, plan: { plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent, Stop) to ~/.gemini/settings.json. A backup is made first.', reviewable: false, trust_review: false, backup: false } });
+  const row = S.agentsView(state({ agents: null, hooks: [base] }), { hookPlans: { 'gemini-cli': verdict.plan } }).rows.find(r => r.id === 'gemini-cli');
+  assert.equal(row.planHash, H2);
+  assert.equal(row.planHashShort, '222222222222');
+  assert.match(row.summary, /\(AfterAgent, Stop\)/);
+  assert.deepEqual([row.reviewWord, row.note], ['', 'Este plan no trae diff: el cambio no se puede revisar aquí.'], 'the replacement plan carries no diff: said, not hidden');
+  assert.equal(row.backupWord, 'Sin respaldo');
+  assert.deepEqual(S.hookAsk(row), { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H2 }, 'the next click sends the NEW hash');
+});
+test('hooks: after plan_changed the row never inherits the OLD diff; a plan without a diff is not reviewable, no 1-click', () => {
+  const old = hookClient('gemini-cli', 'not_connected', { plan_hash: H1, summary: 'Adds the Abito hooks to ~/.gemini/settings.json. A backup is made first.', diff: ['+ OLD-PLAN-LINE'] });
+  const plan = S.hookPlanView({ plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.', reviewable: true });
+  const row = S.agentsView(state({ agents: null, hooks: [old] }), { hookPlans: { 'gemini-cli': plan } }).rows.find(r => r.id === 'gemini-cli');
+  assert.equal(row.planHash, H2);
+  assert.equal(row.diff, null, 'the old plan’s diff is never inherited by the new one');
+  assert.ok(!JSON.stringify(row).includes('OLD-PLAN-LINE'));
+  assert.deepEqual([row.reviewable, row.primary], [false, null], 'a change that cannot be reviewed here offers no 1-click');
+  assert.equal(row.note, 'Este plan no trae diff: el cambio no se puede revisar aquí.');
+  assert.deepEqual(S.hookAsk(row), { action: 'hooks_install', clientId: 'gemini-cli', plan_hash: H2 }, 'a click would send the NEW hash');
+  // a harness row never had a diff to lose: «resumen + copia» and its button stay
+  const harnessRow = S.agentsView(state({ agents: null, hooks: [hookClient('copilot-cli', 'not_connected', { plan_hash: H2 })] }), { hookPlans: { 'copilot-cli': plan } }).rows.find(r => r.id === 'copilot-cli');
+  assert.deepEqual([harnessRow.primary.label, harnessRow.diffWord], ['Instalar', 'resumen + copia']);
+});
+test('hooks: a large `reviewable:false` change WITH its diff still offers «Instalar» (CV-001)', () => {
+  // CV-001: a valid hash, the diff on screen and `reviewable:false` only mean «review it in the file»; the row offers
+  // «Instalar» exactly as it did before the plan_changed correction narrowed the rule.
+  const r = hookRow(hookClient('amp', 'outdated', { plan_hash: H2, reviewable: false, diff: ['+ x'], summary: 'Adds the Abito hooks (AfterAgent) to ~/.amp/settings.json. A backup is made first.' }));
+  assert.deepEqual(r.diff, ['+ x']);
+  assert.equal(r.diffWord, 'diff mostrado');
+  assert.equal(r.reviewWord, 'Es un cambio grande: revisalo en el archivo');
+  assert.equal(r.note, '', 'a diff IS on screen: never the «no diff» note');
+  assert.deepEqual(r.primary, { label: 'Instalar', command: { action: 'hooks_install', clientId: 'amp', plan_hash: H2 } });
+  assert.equal(r.secondary, null);
+  assert.deepEqual(S.hookAsk(r), { action: 'hooks_install', clientId: 'amp', plan_hash: H2 }, 'and the click sends the full hash');
+});
+test('hooks: only a non-harness plan with NO diff at all loses the button; a harness row keeps it and «resumen + copia»', () => {
+  const bare = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, summary: 'Adds the Abito hooks to ~/.gemini/settings.json. A backup is made first.' }));
+  assert.equal(bare.primary, null, 'nothing to review here is nothing to one-click');
+  assert.equal(bare.note, 'Este plan no trae diff: el cambio no se puede revisar aquí.');
+  assert.deepEqual([bare.diff, bare.diffWord, bare.reviewable], [null, '', false]);
+  // the two harness clients show no diff by design, so their plan is never «no diff»: button, «resumen + copia», no note
+  for (const id of ['copilot-cli', 'opencode']) {
+    const h = hookRow(hookClient(id, 'not_connected', { plan_hash: H2, diff: ['+ x'], summary: 'Adds the Abito plugin to ~/.copilot/hooks/abito-island.json. A backup is made first.' }));
+    assert.deepEqual([h.primary.label, h.diffWord], ['Instalar', 'resumen + copia'], id);
+    assert.deepEqual([h.diff, h.note], [null, ''], `${id}: no diff block and never the «no diff» note`);
+  }
+});
+test('hooks: a no-diff plan offers NO install and NO remove; a connected harness row keeps «Quitar»', () => {
+  const note = 'Este plan no trae diff: el cambio no se puede revisar aquí.';
+  const art = hookRow(hookClient('gemini-cli', 'connected', { plan_hash: H1, reviewable: true }));
+  assert.deepEqual([art.primary, art.secondary], [null, null], 'connected artifact client, no diff: nothing to click');
+  assert.equal(art.note, note);
+  const plan = S.hookPlanView({ plan_hash: H2, summary: 'Adds the Abito hooks (AfterAgent) to ~/.gemini/settings.json. A backup is made first.', reviewable: true });
+  const replaced = S.agentsView(state({ agents: null, hooks: [hookClient('gemini-cli', 'connected', { plan_hash: H1, diff: ['+ OLD-PLAN-LINE'] })] }), { hookPlans: { 'gemini-cli': plan } }).rows.find(r => r.id === 'gemini-cli');
+  assert.deepEqual([replaced.planHash, replaced.primary, replaced.secondary], [H2, null, null], 'a replacement plan with no diff: still nothing to click');
+  assert.equal(replaced.note, note);
+  const harnessRow = hookRow(hookClient('copilot-cli', 'connected', { plan_hash: H2 }));
+  assert.deepEqual([harnessRow.primary, harnessRow.secondary.command.action], [null, 'hooks_remove'], 'a harness row keeps its remove button');
+});
+test('hooks: an EMPTY diff array is no diff at all; a diff of only blank lines IS a diff (R3-002)', () => {
+  for (const st of ['not_connected', 'connected']) {
+    const r = hookRow(hookClient('gemini-cli', st, { plan_hash: H1, diff: [] }));
+    assert.deepEqual([r.diff, r.diffWord], [null, ''], `${st}: an empty array is no diff, so no block`);
+    assert.deepEqual([r.primary, r.secondary], [null, null], `${st}: and nothing to click`);
+    assert.equal(r.note, 'Este plan no trae diff: el cambio no se puede revisar aquí.');
+  }
+  const blank = hookRow(hookClient('gemini-cli', 'not_connected', { plan_hash: H1, diff: [''] }));
+  assert.deepEqual(blank.diff, [''], 'one blank line is still one line of diff');
+  assert.equal(blank.primary.label, 'Instalar');
+  assert.equal(blank.note, '');
 });
 console.log(`settings-view-check (K2-05 boot order): ${passed} passed`);

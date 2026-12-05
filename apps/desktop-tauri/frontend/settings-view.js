@@ -45,11 +45,17 @@
 
   // ---- connection to the island agent (the daemon) ------------------------------------
   const CONNECTION = Object.freeze({
-    no_daemon: ['Sin motor', 'plug-off', 'faint', 'El motor del agente no está corriendo; las cuentas y los proveedores no están disponibles.'],
-    lost: ['Motor caído', 'triangle', 'red', 'Se perdió la conexión con el motor del agente.'],
+    no_daemon: ['Sin motor', 'plug-off', 'faint', 'Koda no encuentra el motor (jesscore) en marcha; sin él no hay chat, cuentas ni proveedores. Revisá que jesscore esté instalado y arrancado.'],
+    lost: ['Motor caído', 'triangle', 'red', 'Se perdió la conexión con el motor.'],
     bad_session: ['Sesión no válida', 'triangle', 'red', 'El archivo de sesión del motor no es de fiar (permisos o formato); no se usó.'],
     refused: ['Motor no responde', 'triangle', 'red', 'El motor rechazó o no completó la conexión.'],
   });
+  // K3-09 M5c (U1): «Reintentar» is the closed `refresh` of the agent connection (it connects at once when the connection
+  // is down, `settingshost::agent_action`); the keeper keeps its own schedule and sees the connection when it lands.
+  const RETRY = Object.freeze({ label: 'Reintentar', aria: 'Reintentar la conexión con el motor ahora' });
+  const retryPayload = () => ({ action: 'refresh' });
+  // `retry_in` comes from the Rust keeper: the whole seconds to its next attempt. Anything else is not a countdown.
+  const countdown = state => (state && Number.isInteger(state.retry_in) && state.retry_in >= 0 && state.retry_in <= 3600 ? state.retry_in : null);
   const CONNECT_WAIT_MS = 4000; // how long the page may show «Conectando» before it stops waiting for a first state
   function connectionView(state) {
     // No state at all = the engine has not answered yet. That is a WAIT, not «Sin motor»: saying the engine is
@@ -62,8 +68,16 @@
     // a connected daemon whose engine starts or restarts is a WAIT said in Spanish, never «Sin motor».
     // kind `no_daemon` + `starting: true`: the Ajustes banner (vendor hub/accounts.js) gives `no_daemon` its
     // quiet «○» look and the red «✗» to every other kind; `starting` tells this one apart.
-    if (c === 'connected' && (state.engine === 'starting' || state.engine === 'restarting')) {
+    if (c === 'connected' && state.engine === 'starting') {
       return { kind: 'no_daemon', starting: true, word: 'Arrancando…', icon: 'ring', tone: 'live', aria: 'Arrancando…: Koda está arrancando… abriendo tu conversación.' };
+    }
+    // K3-09 M5c (U1): a restart is its own word (the human pressed «Reiniciar», or the engine restarted by itself).
+    if (c === 'connected' && state.engine === 'restarting') {
+      return { kind: 'no_daemon', starting: true, word: 'Reiniciando…', icon: 'ring', tone: 'live', aria: 'Reiniciando…: El motor se está reiniciando…' };
+    }
+    // K3-09 M5c (U1): the engine answered and then stopped (or says it is unavailable): not a wait, so «Reintentar».
+    if (c === 'connected' && (state.engine === 'stopped' || state.engine === 'unavailable')) {
+      return { kind: 'lost', word: 'Motor detenido', icon: 'triangle', tone: 'red', aria: 'Motor detenido: El motor se detuvo; probá reintentar.', retry: RETRY };
     }
     if (c === 'connected') return null;
     const missing = c === 'no_daemon' && state.last_error && state.last_error.code;
@@ -79,50 +93,29 @@
     if (missing === 'bundled_runtime_invalid') {
       return { kind: c, word: 'Instalación dañada', icon: 'plug-off', tone: 'faint', aria: 'Instalación dañada: La instalación de Koda está dañada: volvé a instalar Koda.' };
     }
+    const secs = countdown(state);
+    // K3-09 M5c (U1): a lost connection the keeper is already retrying reads as a wait with its countdown.
+    if (c === 'lost' && secs !== null) {
+      const word = `Reconectando… ${secs} s`;
+      return { kind: 'lost', word, icon: 'ring', tone: 'live', aria: `${word}: Se perdió la conexión con el motor; reintento automático en ${secs} s.`, retry: RETRY };
+    }
     const row = Object.prototype.hasOwnProperty.call(CONNECTION, c) ? CONNECTION[c] : CONNECTION.no_daemon;
-    return { kind: c in CONNECTION ? c : 'no_daemon', word: row[0], icon: row[1], tone: row[2], aria: `${row[0]}: ${row[3]}` };
+    const more = c === 'no_daemon' && secs !== null ? ` Reintento automático en ${secs} s.` : '';
+    return { kind: c in CONNECTION ? c : 'no_daemon', word: row[0], icon: row[1], tone: row[2], aria: `${row[0]}: ${row[3]}${more}`, retry: RETRY };
   }
   // Island status-row deep links (abito:settings-select) -> the section id inside Ajustes -> Conexiones.
   const PI_SECTIONS = Object.freeze({ 'accounts:agentes': 'connections-agents', 'accounts:motor': 'daemon-restart', 'accounts:proveedores': 'provider-list' });
   const connected = state => !!state && state.connection === 'connected';
 
-  // ---- #390 GD027: the manual restart of the island agent daemon (Ajustes → Conexiones) --------
-  // Closed shape and OUR words only: the engine never writes this panel (and #305's
-  // `portal_rejected` wording belongs to that worker — nothing here ever renders it).
-  // T7.2 design (ajustes-ventana-conexiones-*.png): the Motor group is one card row —
-  // «Motor local» with the «Último estado conocido» sub (the honest read: the chip shows the last
-  // known state) — and the design's own «Reiniciar» button word.
-  const DAEMON_RESTART = Object.freeze({
-    title: 'Motor',
-    rowTitle: 'Motor local',
-    rowSub: 'Último estado conocido',
-    label: 'Reiniciar',
-    busyLabel: 'Reiniciando…',
-    ok: 'Motor reiniciado.',
-    refused: 'Hay un motor ajeno en uso; no lo puedo reiniciar desde acá.',
-    late: 'El motor no respondió a tiempo; volvé a probar en un momento.',
-    failed: 'No se pudo reiniciar el motor.',
-  });
-  // `busy` is the page's own in-flight flag: the button disables ITSELF while a restart runs.
-  function daemonRestartView(busy) {
-    return {
-      title: DAEMON_RESTART.title,
-      rowTitle: DAEMON_RESTART.rowTitle,
-      rowSub: DAEMON_RESTART.rowSub,
-      action: { label: busy === true ? DAEMON_RESTART.busyLabel : DAEMON_RESTART.label, disabled: busy === true,
-        aria: 'Reiniciar el motor del agente' },
-    };
-  }
-  // Success only for the closed `outcome` of the restart: `restarted` is the ONLY success,
-  // `refused` names a foreign motor that we never touch (GD029), `timeout` is a timeout —
-  // never a success. A reply without the closed outcome falls back to the connection truth.
-  function daemonRestartOutcome(result, error) {
-    if (!result || error) return { tone: 'red', icon: 'triangle', say: DAEMON_RESTART.failed };
-    if (result.outcome === 'restarted') return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
-    if (result.outcome === 'refused') return { tone: 'sun', icon: 'info', say: DAEMON_RESTART.refused };
-    if (result.outcome === 'timeout') return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
-    if (result.ready === true) return { tone: 'go', icon: 'check', say: DAEMON_RESTART.ok };
-    return { tone: 'sun', icon: 'clock', say: DAEMON_RESTART.late };
+  // ---- Ajustes → Conexiones: the Motor row (closed shape, OUR words only) --------------------
+  // The engine never writes this panel (and #305's `portal_rejected` wording belongs to that worker — nothing here ever
+  // renders it). K3-09 M6a-2 (native review lineage review-a2ceee41f20023a8): Koda does not start, stop or relaunch the
+  // engine — it is a service of its own — so there is NO restart control and NO restart verdict anywhere in this page or
+  // in the vendored hub. What the Motor row owns is its three words; the only action next to it is the one the
+  // connection already has, «Reintentar» (`retryPayload`, the closed `refresh`).
+  const MOTOR_ROW = Object.freeze({ title: 'Motor', rowTitle: 'Motor local', rowSub: 'Último estado conocido' });
+  function motorRowView() {
+    return { title: MOTOR_ROW.title, rowTitle: MOTOR_ROW.rowTitle, rowSub: MOTOR_ROW.rowSub };
   }
 
   // ---- providers / accounts --------------------------------------------------------------
@@ -493,6 +486,27 @@
   });
   const UNKNOWN_HOOK = ['No disponible', 'plug-off', 'faint'];
   const BACKUP_NOTE = 'Con respaldo.';
+  // K3-09 M6b-2b(ii): the FIVE clients Koda may ask the engine to install/remove hooks for (`hooks_install` /
+  // `hooks_remove`); `pi` is not one of them and `claude-code`/`codex`/`statusline` keep `agent_connect`. The engine's
+  // `harness` clients (`copilot-cli`, `opencode`) own their hook surface: their row says «resumen + copia» and NEVER
+  // shows a diff. Ids only; every word below is ours.
+  const HOOK_ACTION_IDS = Object.freeze(['gemini-cli', 'amp', 'cursor', 'copilot-cli', 'opencode']);
+  const HOOK_HARNESS_IDS = Object.freeze(['copilot-cli', 'opencode']);
+  // The row's OWN state vocabulary picks the one ask: connected ⇒ remove, otherwise install. Never on its own.
+  const HOOK_ASKS = Object.freeze({ not_connected: ['hooks_install', 'Instalar'], outdated: ['hooks_install', 'Instalar'], connected: ['hooks_remove', 'Quitar'] });
+  const HOOK_NO_PREVIEW = 'Sin vista previa del cambio: el motor no la envió.';
+  const HOOK_REVIEW_WORDS = Object.freeze({ full: 'Cambio completo a la vista', large: 'Es un cambio grande: revisalo en el archivo' });
+  const HOOK_TRUST_NOTE = 'Revisá la confianza de los hooks en la herramienta después de instalarlos: hasta entonces no se activan.';
+  const HOOK_DIFF_WORD = 'diff mostrado';
+  const HOOK_HARNESS_WORD = 'resumen + copia';
+  const HOOK_DIFF_MAX_LINES = 40;
+  const HOOK_NO_DIFF = 'Este plan no trae diff: el cambio no se puede revisar aquí.';
+  // Koda deletes NOTHING: the two files a 0.2 Koda wrote itself are removed by hand, by the human, and each note only
+  // ever appears on its own row (the engine neither adopts nor retires them yet).
+  const HOOK_OLD_FILES = Object.freeze({
+    'copilot-cli': 'Si usaste una versión anterior de Koda, quita a mano ~/.copilot/hooks/koda-island.json para no recibir avisos duplicados.',
+    opencode: 'Si usaste una versión anterior de Koda, quita a mano ~/.config/opencode/plugins/koda-island.js para no recibir avisos duplicados.',
+  });
   // The `hooks` frame folded once: first entry wins per known id, a row off the closed state
   // vocabulary is dropped (never sanitized into a lie) — the same rules as the Rust fold.
   const hookRows = state => {
@@ -511,23 +525,72 @@
     primary: null, secondary: null, note: note || '', summary: '', reviewable: false, trust: false, busy: st === 'working',
     aria: `${agentName(id)}: ${word}${note ? '. ' + note : ''}`,
   });
-  const hookRowOf = c => {
+  // The five hook-action rows: the plan the engine sent (summary in OUR words, hash shortened for the eye and complete
+  // in `title`/`aria`), whether a backup is made, whether the change is reviewable, a clear note when the engine asks
+  // the human to trust the hooks again, and the engine's bounded diff — plain lines, never for a `harness` client and
+  // never without a valid plan. The ONE button carries the FULL hash the row shows. Every other row (claude-code,
+  // codex, statusline, unknown) keeps the display-only shape it had: no hash, no button, no invented state.
+  const hookRowOf = (c, o) => {
     const [word, icon, tone] = HOOK_STATES[c.state];
-    return displayRow(c.id, c.state, word, icon, tone, c.backup === true ? BACKUP_NOTE : '');
+    if (!HOOK_ACTION_IDS.includes(c.id)) return displayRow(c.id, c.state, word, icon, tone, c.backup === true ? BACKUP_NOTE : '');
+    const plans = (o && o.hookPlans) || {};
+    // a `plan_changed` verdict is the NEWEST plan the engine told us for this client; its text is already OURS
+    const override = Object.prototype.hasOwnProperty.call(plans, c.id) ? plans[c.id] : null;
+    const src = override ? Object.assign({}, c, override) : c;
+    const hash = typeof src.plan_hash === 'string' && PLAN_HASH.test(src.plan_hash) ? src.plan_hash : null;
+    const harness = src.mechanism === 'harness' || HOOK_HARNESS_IDS.includes(c.id);
+    // R1-001/CV-001: an override replaces the WHOLE plan, its diff included — the previous plan's diff is never inherited.
+    // And a plan with NO diff at all cannot be reviewed here: that one is said and offers NO button. A large change WITH
+    // its diff stays installable — the row just tells the human to review it in the file.
+    const lines = override ? override.diff : src.diff;
+    // R3-002: an EMPTY array is truthy but is not a diff; a diff of only blank lines is ('[]' means the engine sent none).
+    const diff = hash && !harness && Array.isArray(lines) && lines.length > 0 && lines.every(l => typeof l === 'string') ? lines.slice(0, HOOK_DIFF_MAX_LINES) : null;
+    const ask = hash && Object.prototype.hasOwnProperty.call(HOOK_ASKS, c.state) ? HOOK_ASKS[c.state] : null;
+    const summaryText = !hash ? '' : (override ? String(src.summary || '') : planSummary(src.summary));
+    // R1-001: a non-harness plan with no diff cannot be reviewed here, and that is the ONE thing that removes BOTH buttons:
+    // no install, and no remove either (a change nobody could review is not one click in any direction).
+    const noDiff = Boolean(hash) && !harness && !diff;
+    const reviewable = !noDiff && src.reviewable !== false;
+    const backupWord = !hash ? '' : (src.backup === true ? 'Con respaldo' : 'Sin respaldo');
+    const reviewWord = !hash || noDiff ? '' : (src.reviewable === false ? HOOK_REVIEW_WORDS.large : HOOK_REVIEW_WORDS.full);
+    const diffWord = !hash ? '' : (harness ? HOOK_HARNESS_WORD : (diff ? HOOK_DIFF_WORD : ''));
+    // ONE action per row, in the shape every other agent row already uses: the install ask is `primary`, the removal is
+    // `secondary` (the vendored Settings window reads exactly those two slots, and both keep the full hash).
+    const btn = ask ? { label: ask[1], command: { action: ask[0], clientId: c.id, plan_hash: hash } } : null;
+    const installAsk = ask && ask[0] !== 'hooks_remove';
+    return {
+      id: c.id, name: agentName(c.id), state: c.state, word, icon, tone, hook: true,
+      primary: installAsk && !noDiff ? btn : null,
+      secondary: btn && !installAsk && !noDiff ? btn : null,
+      summary: summaryText,
+      planHash: hash, planHashShort: hash ? hash.slice(0, 12) : '',
+      backup: hash ? src.backup === true : false, backupWord,
+      reviewable, reviewWord,
+      trust: src.trust_review === true, trustNote: hash && src.trust_review === true ? HOOK_TRUST_NOTE : '',
+      diff, diffWord,
+      oldFiles: HOOK_OLD_FILES[c.id] || '',
+      note: hash ? (noDiff ? HOOK_NO_DIFF : '') : HOOK_NO_PREVIEW,
+      busy: c.state === 'working',
+      aria: `${agentName(c.id)}: ${word}${hash ? '. ' + summaryText : '. ' + HOOK_NO_PREVIEW}`,
+    };
   };
   const unknownRow = id => displayRow(id, 'unknown', UNKNOWN_HOOK[0], UNKNOWN_HOOK[1], UNKNOWN_HOOK[2], '');
   // The six rows in OUR closed order: an engine row wins for its id (the buttons live there),
   // the hooks frame fills the rest with honest state, and what nobody knows stays unknown.
-  const mergeSix = (rows, hooks) => {
+  const mergeSix = (rows, hooks, o) => {
     const byId = new Map(rows.map(r => [r.id, r]));
     const extra = rows.filter(r => r.id === 'statusline' || r.id === 'pi'); // L32e: engine-only integrations, after the six
-    return [...HOOK_IDS, ...extra.map(r => r.id)].map(id => byId.get(id) || (hooks && hooks.get(id) ? hookRowOf(hooks.get(id)) : unknownRow(id)));
+    return [...HOOK_IDS, ...extra.map(r => r.id)].map(id => byId.get(id) || (hooks && hooks.get(id) ? hookRowOf(hooks.get(id), o) : unknownRow(id)));
   };
   const AGENT_STATES = Object.freeze({
     not_connected: ['Sin conectar', 'plug-off', 'faint'], connected: ['Conectado', 'check', 'go'], outdated: ['Desactualizado', 'info', 'sun'],
     working: ['En curso', 'ring', 'live'], unavailable: ['No encontrado', 'plug-off', 'faint'], error: ['No se pudo', 'triangle', 'red'],
   });
+  // AC-08/K-F (S2, S6): Koda stopped installing the Pi extension (one reversible switch, OFF by default). The row says
+  // what is true and who manages it now; it is never hidden and never pretends a click could install it.
+  const PI_LEGACY_OFF = 'Pi ya no se instala desde Koda: lo gestiona jesscore.';
   const AGENT_ERRORS = Object.freeze({
+    legacy_pi_extension_off: PI_LEGACY_OFF,
     config_invalid: 'La configuración actual no es válida; no se tocó nada.',
     not_writable: 'No hay permiso de escritura en la configuración; no se tocó nada.',
     backup_failed: 'No se pudo hacer el respaldo; no se tocó nada.',
@@ -574,18 +637,82 @@
     const withNames = m[3] && m[1] === 'Adds' ? ` ${m[3]}` : '';
     return `${verb}${withNames} ${joiner} ${m[4]}. Antes se hace un respaldo.${m[5] ? ' Koda responde los permisos de Codex desde la isla; Codex espera hasta 120 s tu respuesta. Después de cada instalación o actualización, volvé a confiar en los hooks de Koda desde /hooks en Codex.' : ''}${m[6] ? ' Es un cambio grande: revisalo en el archivo.' : ''}`;
   }
+  // ---- K3-09 M6b-2b(ii): ONE explicit click, and only ITS answer is shown -------------------------------------
+  // The engine's broadcast `hooks{result}` may be caused by anybody in the same uid (accepted limit R1-002), so a
+  // verdict is shown only while OUR ask is pending for that client, only when its `clientId` AND `action` match, and
+  // only when its counter `n` is greater than the one seen at click time. Everything else is ignored, silently: a
+  // broadcast caused by somebody else shows nothing.
+  const HOOK_WAIT_MS = 20000;
+  const HOOK_OK_WORDS = Object.freeze({ install: 'Hooks instalados.', remove: 'Hooks quitados.' });
+  // The closed `hooks.result.code` set, in OUR words: the code picks the sentence, never the engine's text.
+  const HOOK_ERRORS = Object.freeze({
+    plan_changed: 'El plan cambió y no se escribió nada: revisá el nuevo cambio y volvé a intentar.',
+    foreign_file: 'El archivo de hooks ya existía y no lo creó Koda: no se tocó nada.',
+    unsafe_target: 'El archivo o la carpeta no es privado de tu usuario o pasa por un enlace: no se tocó nada.',
+    unexpected_content: 'El archivo de configuración tiene algo que Koda no sabe conservar: no se tocó nada.',
+    unsupported_platform: 'Los hooks todavía no se pueden instalar en esta plataforma; no se tocó nada.',
+    write_failed: 'No se pudo escribir el archivo de hooks; no se tocó nada.',
+    busy: 'El motor está ocupado con otro cambio de hooks; probá de nuevo.',
+    unavailable: 'El motor no está disponible para cambiar los hooks ahora.',
+    failed: 'No se pudo completar; no se tocó nada.',
+    bad_request: 'El pedido no era válido, así que no se tocó nada.',
+  });
+  // Our closed command names are `hooks_install` / `hooks_remove`; the engine's verdict names the same two actions
+  // WITHOUT that prefix. The pending record keeps the bare action, derived — never spelled out a second time here.
+  const HOOKS_CMD_PREFIX = 'hooks_';
+  const hookAskAction = ask => (ask && typeof ask.action === 'string' && ask.action.startsWith(HOOKS_CMD_PREFIX) ? ask.action.slice(HOOKS_CMD_PREFIX.length) : '');
+  // The ONE ask of a row: exactly the three fields the bridge accepts, with the FULL hash the row shows.
+  function hookAsk(row) {
+    if (!row || !HOOK_ACTION_IDS.includes(row.id) || !Object.prototype.hasOwnProperty.call(HOOK_ASKS, row.state)) return null;
+    const hash = typeof row.planHash === 'string' && PLAN_HASH.test(row.planHash) ? row.planHash : null;
+    return hash ? { action: HOOK_ASKS[row.state][0], clientId: row.id, plan_hash: hash } : null;
+  }
+  // What the page remembers at click time: WHO the ask was for, WHICH action it was, and the verdict counter it saw.
+  function hookPending(row, state) {
+    const ask = hookAsk(row);
+    if (!ask) return null;
+    const seen = state && state.hooks_action && Number.isInteger(state.hooks_action.n) ? state.hooks_action.n : 0;
+    return { clientId: ask.clientId, action: hookAskAction(ask), n: seen, hash: ask.plan_hash };
+  }
+  // The NEW plan a `plan_changed` verdict carries, sanitised exactly like a preview (a 64-hex hash and our own one-line
+  // sentence, or nothing at all), and it carries NO diff: the verdict's plan never does.
+  function hookPlanView(plan) {
+    const hash = plan && typeof plan.plan_hash === 'string' && PLAN_HASH.test(plan.plan_hash) ? plan.plan_hash : null;
+    if (!hash) return null;
+    return { plan_hash: hash, summary: planSummary(plan.summary), reviewable: plan.reviewable !== false, trust_review: plan.trust_review === true, backup: plan.backup === true };
+  }
+  // The current `hooks` preview of one client as `<state>|<plan_hash>`. With no preview counter on the wire, a DIFFERENT
+  // signature IS a fresh frame: it supersedes a remembered replacement plan.
+  function hookPreview(state, id) {
+    const row = (state && Array.isArray(state.hooks) ? state.hooks : []).find(c => c && c.id === id) || null;
+    if (!row) return '';
+    const hash = typeof row.plan_hash === 'string' && PLAN_HASH.test(row.plan_hash) ? row.plan_hash : '';
+    return `${row.state}|${hash}`;
+  }
+  function hookVerdict(pending, verdict) {
+    if (!pending || !verdict || typeof verdict !== 'object') return { show: false };
+    if (verdict.clientId !== pending.clientId || verdict.action !== pending.action) return { show: false };
+    if (!Number.isInteger(verdict.n) || verdict.n <= pending.n) return { show: false };
+    if (verdict.ok === true) return { show: true, ok: true, say: HOOK_OK_WORDS[pending.action] || HOOK_OK_WORDS.install };
+    const code = typeof verdict.code === 'string' && Object.prototype.hasOwnProperty.call(HOOK_ERRORS, verdict.code) ? verdict.code : 'failed';
+    const out = { show: true, ok: false, code, say: HOOK_ERRORS[code] };
+    if (code === 'plan_changed') out.plan = hookPlanView(verdict.plan);
+    return out;
+  }
   const AGENTS_WAIT_MS = 4000; // how long the page waits for the engine's `agents` frame before saying so
   const LOGOUT_WORD = 'Cerrar sesión'; // gentle-dot's «Sign out»
   const errorSeqOf = st => (st && st.last_error && Number.isInteger(st.last_error.n) ? st.last_error.n : 0);
   // opts.askedAtError: the engine error counter when `agents_list` was sent; opts.timedOut: the wait ran out.
   // HU-015: Ajustes → Agentes is read and written through the daemon-free host route, whose answer carries
+  // K3-09: `node_missing` now means the ENGINE (jesscore: its runtime/node or its agents-direct entry) is not where Koda looks,
+  // so the rows say «Falta jesscore», never «Falta Node.js». The code keeps its name: it is the host's closed value.
   // `agentsRuntime` ('ok' | 'node_missing' | 'failed') + `directAgents` / `directHooks`. The chat engine's connection
   // (Pi, daemon) plays NO part in these rows: each row's state is its own hooks, never «Falta el motor de Koda» / «Sin motor».
   const directRuntimeRow = (id, word, tone, icon) => displayRow(id, 'unknown', word, icon, tone, '');
   function directAgentsView(state) {
     const kind = state.agentsRuntime;
     if (kind === 'node_missing' || kind === 'failed') {
-      const [word, icon, tone] = kind === 'node_missing' ? ['Falta Node.js', 'plug-off', 'faint'] : ['No se pudo', 'triangle', 'red'];
+      const [word, icon, tone] = kind === 'node_missing' ? ['Falta jesscore', 'plug-off', 'faint'] : ['No se pudo', 'triangle', 'red'];
       return { kind: 'ready', rows: [...HOOK_IDS, 'statusline', 'pi'].map(id => directRuntimeRow(id, word, tone, icon)) };
     }
     const own = { agents: state.directAgents, hooks: state.directHooks };
@@ -606,7 +733,7 @@
     const list = state && state.agents;
     if (!Array.isArray(list)) {
       const hooks = hookRows(state);
-      if (hooks) return { kind: 'ready', rows: mergeSix([], hooks) }; // hooks-only knowledge is enough
+      if (hooks) return { kind: 'ready', rows: mergeSix([], hooks, o) }; // hooks-only knowledge is enough
       // The engine of today may not know `agents_list`: it answers error{bad_request|unavailable}, or nothing.
       // Either way the wait ENDS, in words, with no ring (the same class as the services spinner).
       const code = state && state.last_error && state.last_error.code;
@@ -622,7 +749,9 @@
       const st = Object.prototype.hasOwnProperty.call(AGENT_STATES, a.state) ? a.state : 'error';
       const [defaultWord, icon, tone] = AGENT_STATES[st];
       const platformUnavailable = st === 'unavailable' && a.detail === 'unsupported_platform';
-      const word = platformUnavailable ? 'No disponible en esta plataforma todavía' : a.id === 'pi' && st === 'connected' ? 'Instalado en carpeta predeterminada' : defaultWord;
+      // AC-08/K-F: the Pi install is retired, so its row is DISABLED (its own word, no button) instead of «No encontrado».
+      const legacyPiOff = a.detail === 'legacy_pi_extension_off';
+      const word = platformUnavailable ? 'No disponible en esta plataforma todavía' : st === 'unavailable' && legacyPiOff ? 'Deshabilitado' : a.id === 'pi' && st === 'connected' ? 'Instalado en carpeta predeterminada' : defaultWord;
       const cmd = action => ({ action, agentId: a.id });
       const hash = typeof a.plan_hash === 'string' && PLAN_HASH.test(a.plan_hash) ? a.plan_hash : null;
       const reviewable = a.reviewable !== false;
@@ -642,20 +771,20 @@
         secondary = { label: 'Desconectar', command: cmd('agent_disconnect') };
         if (a.backup === true) note = 'Con respaldo.'; // #436 design: the design's own subtitle
       }
-      if (st === 'unavailable') note = platformUnavailable ? 'La instalación automática todavía no está disponible en Windows.' : 'No está instalado en esta computadora.';
+      if (st === 'unavailable') note = platformUnavailable ? 'La instalación automática todavía no está disponible en Windows.' : legacyPiOff ? PI_LEGACY_OFF : 'No está instalado en esta computadora.';
       if (st === 'error') {
         primary = { label: 'Reintentar', command: hash ? connectCmd() : cmd('agent_connect') };
         note = a.detail === 'unsafe_folder' ? unsafeFolderNote(a.folder, a.folder_reason)
           : Object.prototype.hasOwnProperty.call(AGENT_ERRORS, a.detail) ? AGENT_ERRORS[a.detail] : 'No se pudo completar; no se tocó nada.';
       }
-      if (a.id === 'pi' && !platformUnavailable) note += `${note ? ' ' : ''}Solo ~/.pi/agent. Si usás otro PI_CODING_AGENT_DIR, esa sesión no carga esta instalación. Reiniciá Pi después de cambiar los hooks.`;
+      if (a.id === 'pi' && !platformUnavailable && !legacyPiOff) note += `${note ? ' ' : ''}Solo ~/.pi/agent. Si usás otro PI_CODING_AGENT_DIR, esa sesión no carga esta instalación. Reiniciá Pi después de cambiar los hooks.`;
       const trust = a.trust_review === true;
       if (trust) note = `${note ? note + ' ' : ''}Ahora confiá en los hooks desde /hooks dentro de ${AGENT_NAMES[a.id]}: hasta entonces no se activan.`;
       rows.push({ id: a.id, name: AGENT_NAMES[a.id], state: st, word, icon, tone, primary, secondary, note, summary, reviewable, trust, busy: st === 'working',
         ...(platformUnavailable ? { helpUrl: 'https://github.com/Alvarogds04/abito#windows-limitations' } : {}),
         aria: `${AGENT_NAMES[a.id]}: ${word}${summary ? '. ' + summary : ''}${note ? '. ' + note : ''}` });
     }
-    return { kind: 'ready', rows: mergeSix(rows, hookRows(state)) };
+    return { kind: 'ready', rows: mergeSix(rows, hookRows(state), o) };
   }
 
   // HU-015: what to say after a connect/disconnect that went through the daemon-free route. Only the host's own answer
@@ -663,7 +792,7 @@
   function directOutcome(next, agentId, okSay) {
     const fail = { ok: false, say: agentActionFailure(agentId) };
     if (!next || typeof next !== 'object' || next.agentsRuntime === 'failed') return fail;
-    if (next.agentsRuntime === 'node_missing') return { ok: false, say: 'Falta Node.js para cambiar los hooks.' };
+    if (next.agentsRuntime === 'node_missing') return { ok: false, say: 'Falta jesscore para cambiar los hooks: Koda y jesscore se instalan juntos; volvé a instalar Koda.' };
     const row = Array.isArray(next.directAgents) ? next.directAgents.find(a => a && a.id === agentId) : null;
     if (!row || row.state === 'error' || row.state === 'unavailable') return fail;
     return { ok: true, say: okSay };
@@ -830,6 +959,7 @@
   return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, accountRows, loginMethods, createValidity,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
-    daemonRestartView, daemonRestartOutcome,
+    motorRowView, retryPayload,
+    HOOK_ACTION_IDS, HOOK_NO_PREVIEW, HOOK_WAIT_MS, hookAsk, hookAskAction, hookPending, hookPlanView, hookPreview, hookVerdict,
     THEME_MODES, THEME_LABELS, themeView };
 });

@@ -187,8 +187,9 @@ pub mod ffi {
         ResetEvent, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
 
-    /// Discovery metadata file name (the Windows analogue of the Unix
-    /// `<runtime>/endpoint.json`; this target's `handoff` is unavailable).
+    /// Discovery metadata file name: the Windows notices pipe's own file
+    /// under `%LOCALAPPDATA%\Koda\notices\`, NOT the Unix `<runtime>/endpoint.json`
+    /// socket handoff that Koda stopped publishing in K3-09 M6b-1.
     pub const ENDPOINT_FILE: &str = "endpoint.json";
     const MAX_META_FILE: u64 = 4096;
     const PIPE_BUFFER: u32 = 8192;
@@ -383,7 +384,7 @@ pub mod ffi {
         // Profile ancestors are not ours: their ACLs may contain legitimate
         // domain/capability entries. Only Abito and its descendants use our
         // private policy; every path component still rejects reparse points.
-        let canonical = winpolicy::island_root(None, std::env::var("LOCALAPPDATA").ok().as_deref());
+        let canonical = winpolicy::island_root(None, None, std::env::var("LOCALAPPDATA").ok().as_deref());
         let boundary = canonical.as_deref().filter(|base| root.starts_with(base)).unwrap_or(root);
         if boundary != root { prepare_private_directory(boundary, sid, boundary)?; }
         prepare_private_directory(root, sid, boundary)
@@ -776,7 +777,7 @@ pub mod ffi {
     /// owner, SYSTEM, Administrators). Reusable seam for the daemon session
     /// ACL hardening. `None` when LOCALAPPDATA is missing/relative.
     pub fn prepare_runtime_leaf(leaf: &str, sid: &str) -> Option<std::path::PathBuf> {
-        let root = winpolicy::island_root(None, std::env::var("LOCALAPPDATA").ok().as_deref())?;
+        let root = winpolicy::island_root(None, None, std::env::var("LOCALAPPDATA").ok().as_deref())?;
         let dir = root.join(leaf);
         prepare_runtime(&dir, sid).ok()?;
         Some(dir)

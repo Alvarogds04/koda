@@ -2,7 +2,7 @@
 //! NAMED PIPE. Same contract as `agentconn.rs` (keep in sync), different gate:
 //!
 //! * `session.json` lives under `%LOCALAPPDATA%\Koda\runtime` (or an
-//!   `KODA_ISLAND_DIR` override INSIDE that canonical protected root); before
+//!   `ABITO_ISLAND_DIR`/`KODA_ISLAND_DIR` override INSIDE that canonical protected root); before
 //!   reading it the island root, the runtime directory AND THE FILE ITSELF are
 //!   verified by owner and DACL — the file must be strictly owner-only (as the
 //!   native `abito-private-session` helper writes it), bounded and a plain
@@ -13,8 +13,9 @@
 //!   pipe handle serialises ReadFile and WriteFile, so a blocked read would deadlock
 //!   every command write.
 //! Everything fails closed.
-use crate::agentclient::{parse_ui_command, ClientState, CommandError, FrameBuffer, Reason, Session, UiCommand};
+use crate::agentclient::{parse_ui_command, ClientState, CommandError, FrameBuffer, Reason, Session, UiCommand, CAP_NOTICES};
 use crate::chatclient::{ChatCommand, ChatState, CommandError as ChatCommandError};
+use crate::enginenotices::{self, Hook};
 use crate::winpolicy;
 use serde_json::Value;
 use std::fs::File;
@@ -32,6 +33,11 @@ const HELLO_WAIT: Duration = Duration::from_secs(3);
 /// K2-13 (S20): the ONE `telegram_session` reply of this connection, handed to the host on the reader thread BEFORE the
 /// new view is published so it reaches the OS keychain first (keep in sync with `agentconn.rs`, the unix twin).
 pub type SessionSink = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// K3-09 M3 (S2b-2b-U2): every burst of parsed frames this reader read, handed over BEFORE the state fold — so a frame
+/// the fold consumes (the `telegram_session` reply the sink takes) is still seen by the island's one-time migration. A
+/// no-op by default, so a connection nobody wired behaves exactly as before.
+pub type FrameTap = Arc<dyn Fn(&[Value]) + Send + Sync>;
 const POLL: Duration = Duration::from_millis(10);
 /// Windows FILE_ATTRIBUTE_REPARSE_POINT: any name surrogate (symlink,
 /// junction, mount point) is never a plain session file.
@@ -60,6 +66,8 @@ pub struct AgentConn {
     changed: Arc<dyn Fn(Value) + Send + Sync>,
     /// K2-13 (S20): where a `telegram_session` reply goes (the keychain, through the host).
     session_sink: SessionSink,
+    /// K3-09 M3 (S2b-2b-U2): the migration's ear on the bursts this reader parses (keep in sync with agentconn.rs).
+    frame_tap: FrameTap,
 }
 
 /// `<island>/runtime/session.json` for the configured island root.
@@ -67,11 +75,41 @@ pub fn session_path(island_root: &Path) -> PathBuf {
     island_root.join("runtime").join("session.json")
 }
 
-/// Island root: an `KODA_ISLAND_DIR` override INSIDE the canonical protected
-/// `%LOCALAPPDATA%\Koda` root, or that root itself (`winpolicy::island_root`).
-/// `home` is unused here.
-pub fn island_root(env_dir: Option<&str>, _home: Option<&str>) -> Option<PathBuf> {
-    winpolicy::island_root(env_dir, std::env::var("LOCALAPPDATA").ok().as_deref())
+/// AC-08/K-G: whether an engine already runs on this island root. This target does not read the session file
+/// here, so it never claims one (Koda keeps its previous behaviour on this target).
+pub fn engine_session_pid(_island_root: &Path) -> Option<u32> {
+    None
+}
+
+/// Island root environment variable: the engine's name wins (keep in sync with `agentconn.rs`).
+pub const ISLAND_DIR_ENV: &str = "ABITO_ISLAND_DIR";
+/// The Koda name: still honoured, lower precedence (keep in sync with `agentconn.rs`).
+pub const ISLAND_DIR_LEGACY_ENV: &str = "KODA_ISLAND_DIR";
+
+/// Island root: `ABITO_ISLAND_DIR`, then the honoured `KODA_ISLAND_DIR` — each honoured ONLY as an override INSIDE
+/// the canonical protected `%LOCALAPPDATA%\Koda` root — then that root itself (`winpolicy::island_root`).
+/// `None` keeps the same MEANING as the unix twin `agentconn.rs`: a set override the policy cannot honour (relative,
+/// outside the protected root) refuses the whole answer, never a silent fall-through to the next level (K3-09
+/// M-INST6 finding 3). `home` is unused here: on Windows the island is the profile-guarded app-data root, never
+/// `<home>/.abito`.
+pub fn island_root(abito: Option<&str>, koda: Option<&str>, _home: Option<&str>) -> Option<PathBuf> {
+    winpolicy::island_root(abito, koda, std::env::var("LOCALAPPDATA").ok().as_deref())
+}
+
+/// [`island_root`] with both override variables read from the process environment — the ONE place they are read
+/// (keep in sync with `agentconn.rs`).
+pub fn island_root_from_env(_home: Option<&str>) -> Option<PathBuf> {
+    winpolicy::island_root(
+        std::env::var(ISLAND_DIR_ENV).ok().as_deref(),
+        std::env::var(ISLAND_DIR_LEGACY_ENV).ok().as_deref(),
+        std::env::var("LOCALAPPDATA").ok().as_deref(),
+    )
+}
+
+/// [`island_root_from_env`] with `$HOME` read from the process environment (unused on Windows; parity with
+/// `agentconn.rs` so shared callers compile unchanged).
+pub fn island_root_now() -> Option<PathBuf> {
+    island_root_from_env(std::env::var("HOME").ok().as_deref())
 }
 
 // ---- tokens / SIDs / ACL verdicts: REUSED from `winipc::ffi` (T2) -----------
@@ -190,7 +228,14 @@ impl AgentConn {
             epoch: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(changed),
             session_sink: sink,
+            frame_tap: Arc::new(|_: &[Value]| {}),
         }
+    }
+
+    /// K3-09 M3 (S2b-2b-U2): a connection that also hands every burst to `tap` (see [`FrameTap`]).
+    pub fn with_frame_tap(mut self, tap: FrameTap) -> AgentConn {
+        self.frame_tap = tap;
+        self
     }
 
     pub fn startup_failed(&self, reason: crate::daemonhost::StartupFailure) {
@@ -266,10 +311,13 @@ impl AgentConn {
 
     fn spawn_reader(&self, reader: Arc<Pipe>, mut buf: FrameBuffer, pending: Vec<Value>, stop: Arc<AtomicBool>, epochs: Arc<AtomicU64>, epoch: u64) {
         let (state, changed, writer, sink) = (self.state.clone(), self.changed.clone(), self.writer.clone(), self.session_sink.clone());
+        let tap = self.frame_tap.clone();
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             // the handshake burst: frames that arrived in the same read as `ready`
             if !pending.is_empty() {
+                // K3-09 M3 (S2b-2b-U2): the migration sees the burst BEFORE the fold takes the session out of it.
+                tap(&pending);
                 let (emit, session) = {
                     let mut st = state.lock().expect("agent state lock");
                     let before = serde_json::to_value(&*st).unwrap_or(Value::Null);
@@ -300,6 +348,8 @@ impl AgentConn {
                         if frames.is_empty() {
                             continue;
                         }
+                        // K3-09 M3 (S2b-2b-U2): before the fold, same reason as the handshake burst.
+                        tap(&frames);
                         // emit the view only when at least one complete frame CHANGED the
                         // state — bursts coalesce into one emission, idle reads into none
                         let (emit, session) = {
@@ -367,6 +417,26 @@ impl Drop for AgentConn {
 
 // ---- K2-05 T4 U2: the SECOND connection (the chat) --------------------------------
 
+/// The frames the engine sends on the negotiated notice lane (AC-07d): routed to the island's own fold, and still handed
+/// to the chat fold, which ignores every type it does not know. Keep in sync with the unix `agentconn.rs`.
+fn is_notice_frame(frame: &Value) -> bool {
+    matches!(frame.get("type").and_then(Value::as_str), Some("notice" | "notice_cleared"))
+}
+
+/// K3-09 M5e2: hand this reader's notice frames to the island's lane — but only while this reader is still the
+/// connection's current one (`reader_may_finalize` asks the same question at exit). A superseded reader had already read
+/// its chunk when a newer `connect()` reset the lane, so its frames must never be folded after that reset; the events
+/// also carry the reader's epoch and the fold drops anything older again. Applied to BOTH the handshake burst and every
+/// later read. Keep in sync with the unix `agentconn.rs`.
+fn forward_notices(notices: &Hook, epoch: u64, stop: &AtomicBool, epochs: &AtomicU64, frames: &[Value]) {
+    if !reader_may_finalize(stop, epochs, epoch) {
+        return;
+    }
+    for frame in frames.iter().filter(|frame| is_notice_frame(frame)) {
+        notices(enginenotices::Event::Frame(frame, epoch));
+    }
+}
+
 /// The island's chat connection over the named pipe: a SECOND connection to the
 /// same daemon (the settings window keeps its own through `AgentConn`; the daemon
 /// allows 2 clients, PROTOCOL.md). Same contract as the unix `agentconn.rs`
@@ -382,16 +452,26 @@ pub struct ChatConn {
     /// Monotone connection generation: an old reader can never touch a newer connection.
     epoch: Arc<AtomicU64>,
     changed: Arc<dyn Fn(Value) + Send + Sync>,
+    /// K3-09 M5e: where the engine's non-blocking notices go (the island's own fold). A no-op by default. Keep in sync
+    /// with the unix `agentconn.rs`.
+    notice_hook: Hook,
 }
 
 impl ChatConn {
     pub fn new(changed: impl Fn(Value) + Send + Sync + 'static) -> ChatConn {
+        ChatConn::with_notice_hook(changed, Arc::new(|_| {}))
+    }
+
+    /// K3-09 M5e: the same chat connection, plus the engine's NON-blocking agent notices (`notice` / `notice_cleared`,
+    /// AC-07d). Same reasoning as the unix twin: the lane rides the connection the keeper keeps up.
+    pub fn with_notice_hook(changed: impl Fn(Value) + Send + Sync + 'static, notice_hook: Hook) -> ChatConn {
         ChatConn {
             state: Arc::new(Mutex::new(ChatState::disconnected(Reason::NoDaemon))),
             writer: Arc::new(Mutex::new(None)),
             stop: Mutex::new(Arc::new(AtomicBool::new(false))),
             epoch: Arc::new(AtomicU64::new(0)),
             changed: Arc::new(changed),
+            notice_hook,
         }
     }
 
@@ -419,7 +499,9 @@ impl ChatConn {
             Ok(p) => Arc::new(p),
             Err(reason) => return self.set(ChatState::disconnected(reason)),
         };
-        if pipe.write_all(session.hello().as_bytes()).is_err() {
+        // K3-09 M5e: the chat connection asks for the engine's non-blocking notices (`hello.caps`, AC-07d). An engine
+        // without the feature ignores the key and answers exactly what it always answered.
+        if pipe.write_all(session.hello_with_caps(&[CAP_NOTICES]).as_bytes()).is_err() {
             crate::failure::report("island", "agent-refused", crate::failure::Reason::AgentRefused, None);
             return self.set(ChatState::disconnected(Reason::Refused));
         }
@@ -456,6 +538,11 @@ impl ChatConn {
         *self.stop.lock().expect("chat stop lock") = stop.clone();
         let epoch = self.epoch.fetch_add(1, Ordering::SeqCst) + 1;
         *self.writer.lock().expect("chat writer lock") = Some(pipe.clone());
+        // K3-09 M5e: the negotiation FIRST (`ready.features.notices`), then the new connection, BEFORE the handshake
+        // burst reaches the fold (keep in sync with the unix `agentconn.rs`). Both events carry this connection's
+        // epoch, so a reader of a connection we just superseded can never feed the lane again.
+        (self.notice_hook)(enginenotices::Event::Ready(&after_ready[0], epoch));
+        (self.notice_hook)(enginenotices::Event::Connected(epoch));
         self.set(ChatState::connected());
         self.spawn_reader(pipe, buf, after_ready, stop, self.epoch.clone(), epoch);
         // the late client asks for the newest history page and the agent status once
@@ -465,11 +552,13 @@ impl ChatConn {
     }
 
     fn spawn_reader(&self, reader: Arc<Pipe>, mut buf: FrameBuffer, pending: Vec<Value>, stop: Arc<AtomicBool>, epochs: Arc<AtomicU64>, epoch: u64) {
-        let (state, changed, writer) = (self.state.clone(), self.changed.clone(), self.writer.clone());
+        let (state, changed, writer, notices) = (self.state.clone(), self.changed.clone(), self.writer.clone(), self.notice_hook.clone());
         std::thread::spawn(move || {
             let mut chunk = [0u8; 8192];
             // the handshake burst: frames that arrived in the same read as `ready`
             if !pending.is_empty() {
+                // K3-09 M5e: the Koda-only lane first (an engine notice is the island's, never the chat's)
+                forward_notices(&notices, epoch, &stop, &epochs, &pending);
                 // L3 (U2 re-verify): the fold bumps `ChatState::revision` only when the view
                 // changed, so the emit decision is one integer comparison — the whole chat
                 // state is serialized at most once per read, never twice. Keep in sync with
@@ -500,6 +589,8 @@ impl ChatConn {
                         if frames.is_empty() {
                             continue;
                         }
+                        // K3-09 M5e: the engine's notices go to the island's own lane (the chat fold ignores them)
+                        forward_notices(&notices, epoch, &stop, &epochs, &frames);
                         // emit the view only when at least one complete frame CHANGED the
                         // state — bursts coalesce into one emission, idle reads into none.
                         // L3 (U2 re-verify): the change signal is `ChatState::revision`,

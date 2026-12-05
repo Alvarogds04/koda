@@ -189,22 +189,8 @@ function fakeStage({ crateDir: _crateDir = crate } = {}) {
   fs.writeFileSync(path.join(dir, 'koda-launcher'), L.launcherText(), { mode: 0o755 });
   fs.writeFileSync(path.join(dir, `${L.IDENTIFIER}.desktop`), L.desktopText(), { mode: 0o644 });
   fs.writeFileSync(path.join(dir, 'koda.png'), 'png', { mode: 0o644 });
-  for (const n of L.DAEMON_FILES) {
-    const file = path.join(dir, 'desktop-daemon', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(crate, '..', 'desktop-daemon', n), file);
-    fs.chmodSync(file, 0o644);
-  }
-  for (const n of L.HARNESS_FILES) {
-    const file = path.join(dir, 'desktop-harness', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(crate, '..', 'desktop-harness', n), file);
-    fs.chmodSync(file, 0o644);
-  }
-  for (const name of L.PI_FILES) {
-    const file = path.join(dir, 'desktop-pi', name); fs.mkdirSync(path.dirname(file), {recursive:true,mode:0o755});
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-pi', name), file); fs.chmodSync(file, 0o644);
-  }
+  // K3-09 M6c-1: the daemon/harness/Pi package trees no longer ship (M6a/M6b removed every spawn), so the stage is six
+  // flat files plus the runtime archive and creates NOT ONE directory.
   // K2-02 T2: the runtime archive is a staged file like any other (verifyStage hashes it; only
   // install.sh parses it, which install-check covers with a real tar.gz).
   fs.writeFileSync(path.join(dir, 'koda-runtime-linux-x64.tar.gz'), 'runtime archive bytes (lib-level fixture)\n', { mode: 0o644 });
@@ -213,50 +199,91 @@ function fakeStage({ crateDir: _crateDir = crate } = {}) {
   fs.writeFileSync(path.join(dir, 'receipt.json'), JSON.stringify({ identifier: L.IDENTIFIER, r6_sha256: L.checkR6(crate), provenance: { head: 'a'.repeat(40), clean: true }, files }), { mode: 0o644 });
   return dir;
 }
-test('L42 F1: the package ships the hook installer and everything it requires, and the staged daemon resolves it', () => {
-  assert(Array.isArray(L.HARNESS_FILES) && L.HARNESS_FILES.includes('bin/koda-hook.cjs'), 'the installer is a shipped file');
-  assert(L.HARNESS_FILES.includes('src/installer-platform.cjs'), 'platform guard must ship');
-  assert(L.PI_FILES?.includes('pi-extension.ts'), 'closed Pi runtime payload must ship beside harness');
-  // closed under require(): every relative require of a shipped harness file is shipped too
-  for (const rel of L.HARNESS_FILES.filter(f => f.endsWith('.cjs'))) {
-    const src = fs.readFileSync(path.join(crate, '..', 'desktop-harness', rel), 'utf8');
-    for (const m of src.matchAll(/require\(['"](\.{1,2}\/[^'"]+)['"]\)/g)) {
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1]));
-      const sharedProbe = rel === 'src/installer-platform.cjs' && target === '../desktop-daemon/src/procinfo.cjs' && L.DAEMON_FILES.includes('src/procinfo.cjs');
-      assert(sharedProbe || L.HARNESS_FILES.includes(target), `${rel} requires ${m[1]} (${target}) which is not shipped`);
-    }
-  }
-  assert(L.STAGED.includes('desktop-harness/bin/koda-hook.cjs'));
-  assert(L.STAGED_DIRS.includes('desktop-harness') && L.STAGED_DIRS.includes('desktop-harness/bin') && L.STAGED_DIRS.includes('desktop-harness/src'));
-  const d = fakeStage();
-  const { packagedInstallerBin } = require(path.join(d, 'desktop-daemon/src/cli.cjs'));
-  assert.equal(packagedInstallerBin(path.join(d, 'desktop-daemon/src')), path.join(d, 'desktop-harness/bin/koda-hook.cjs'), 'the staged daemon finds the staged installer');
-  assert.deepEqual(L.verifyStage(d, { sourceCrate: crate }), []);
-  fs.rmSync(path.join(d, 'desktop-harness/src/install-ui.cjs'));
-  assert(L.verifyStage(d, { sourceCrate: crate }).length > 0, 'a missing harness file fails verification');
+test('L42 F1 (retired in M6c-1): the hook installer and the Pi payload no longer ship at all', () => {
+  assert(L.RETIRED_LEGACY_FILES.includes('desktop-harness/bin/koda-hook.cjs'), 'the frozen retired list still names it');
+  assert(L.RETIRED_LEGACY_FILES.includes('desktop-pi/pi-extension.ts') && !L.STAGED.includes('desktop-pi/pi-extension.ts'), 'and it does not ship');
+  assert(!L.STAGED.includes('desktop-harness/bin/koda-hook.cjs'), 'M6c-1: the hook installer no longer ships');
+  assert.deepEqual([...L.STAGED_DIRS], [], 'M6c-1: the stage creates no directory');
 });
-test('HU-015: the daemon-free Agentes entry ships, closed under require(), beside the harness it drives', () => {
-  assert(L.DAEMON_FILES.includes('src/agents-direct.cjs'), 'Ajustes → Agentes runs src/agents-direct.cjs with no daemon: it must be packaged');
-  assert(L.STAGED.includes('desktop-daemon/src/agents-direct.cjs'));
-  // K2-13 T2c-2: the transcription helper ships beside the island, and the daemon modules that spawn it ship too.
-  assert(L.STAGED.includes('koda-transcribe'));
-  assert(L.STAGED.includes('desktop-daemon/src/minikodas/transcribe.cjs') && L.STAGED.includes('desktop-daemon/src/minikodas/transcribe-setting.cjs'));
-  // K2-13 T2c-8 (S19): the daemon module that reads YouTube links ships with it (it spawns the bundled runtime/yt-dlp).
-  assert(L.STAGED.includes('desktop-daemon/src/minikodas/youtube.cjs'), 'the YouTube reader must be packaged');
-  for (const rel of ['src/agents-direct.cjs', 'src/agents.cjs', 'src/agent-hooks.cjs']) {
-    const src = fs.readFileSync(path.join(crate, '..', 'desktop-daemon', rel), 'utf8');
-    for (const m of src.matchAll(/require\(['"](\.{1,2}\/[^'"]+)['"]\)/g)) {
-      const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), m[1]));
-      // HU-047: the daemon reaches the sibling harness package of the same stage (desktop-daemon/ and desktop-harness/
-      // are siblings), so a ../desktop-harness/<file> target is shipped when it is in HARNESS_FILES.
-      const sibling = target.startsWith('../desktop-harness/') && L.HARNESS_FILES.includes(target.slice('../desktop-harness/'.length));
-      assert(L.DAEMON_FILES.includes(target) || sibling, `${rel} requires ${m[1]} (${target}) which is not shipped`);
-    }
+// K3-09 M6c-1: Koda stops shipping the dead JS of desktop-daemon/, desktop-harness/ and desktop-pi/ (M6a/M6b removed
+// every spawn). The three arrays stay as FROZEN LITERAL data — the macOS bundle and the NSIS payload still stage them
+// until M6c-2 — and every one of their 86 paths is a retired path: an update tolerates it and retires it per file.
+const LEGACY_DIRS = ['desktop-daemon', 'desktop-daemon/src', 'desktop-daemon/src/minikodas', 'desktop-harness', 'desktop-harness/bin', 'desktop-harness/src', 'desktop-pi'];
+test('M6c-1: the three package trees no longer ship, and their 86 files are frozen literal retired data', () => {
+  for (const dir of ['desktop-daemon', 'desktop-harness', 'desktop-pi']) {
+    assert.deepEqual(L.STAGED.filter(f => f.startsWith(`${dir}/`)), [], `${dir}/ ships nothing`);
+    assert.deepEqual(L.STAGED_DIRS.filter(d => d === dir || d.startsWith(`${dir}/`)), [], `${dir}/ stages no directory`);
   }
-  const d = fakeStage();
-  assert.deepEqual(L.verifyStage(d, { sourceCrate: crate }), []);
-  fs.rmSync(path.join(d, 'desktop-daemon/src/agents-direct.cjs'));
-  assert(L.verifyStage(d, { sourceCrate: crate }).length > 0, 'a package without the entry fails verification');
+  assert.ok(Object.isFrozen(L.RETIRED_LEGACY_FILES) && Object.isFrozen(L.RETIRED_LEGACY_DIRS), 'both lists are frozen');
+  assert.equal(L.RETIRED_LEGACY_FILES.length, 86, '46 daemon + 33 harness + 7 Pi files');
+  assert.equal(new Set(L.RETIRED_LEGACY_FILES).size, 86, 'no duplicate');
+  for (const rel of L.RETIRED_LEGACY_FILES) {
+    assert.ok(!path.isAbsolute(rel) && !rel.split('/').includes('..') && !rel.endsWith('/'), `${rel} is one exact relative file path`);
+    assert.doesNotMatch(rel, /[*?[]/, `${rel} is a path, never a pattern`);
+    assert.match(rel, /^desktop-(daemon|harness|pi)\//, rel);
+    assert.ok(!L.STAGED.includes(rel), `${rel} does not ship`);
+    assert.ok(!L.RETIRED_FILES.includes(rel), `${rel} is not one of the two named retirements`);
+  }
+  assert.deepEqual([...L.RETIRED_LEGACY_DIRS].sort(), [...LEGACY_DIRS].sort());
+  for (const d of L.RETIRED_LEGACY_DIRS) assert.ok(!L.STAGED_DIRS.includes(d) && !L.RETIRED_LEGACY_FILES.includes(d), d);
+  // deepest first, so --uninstall can rmdir them in this order, and every retired file names a retired directory
+  L.RETIRED_LEGACY_DIRS.forEach((dir, i) => {
+    for (const child of L.RETIRED_LEGACY_DIRS) if (child.startsWith(`${dir}/`)) assert.ok(L.RETIRED_LEGACY_DIRS.indexOf(child) < i, `${child} goes before ${dir}`);
+    for (const file of L.RETIRED_LEGACY_FILES) if (file.startsWith(`${dir}/`) && path.posix.dirname(file) !== dir) assert.ok(L.RETIRED_LEGACY_DIRS.includes(path.posix.dirname(file)), `the directory of ${file} is retired too`);
+  });
+  // ONE source of truth: the 86 paths exist exactly once, in the frozen list, and no packaging/test module imports a
+  // per-tree name any more (K3-09 M6c-2 moved every consumer to RETIRED_LEGACY_FILES / L.STAGED).
+  assert.equal(L.RETIRED_LEGACY_FILES.length, 86);
+  // and what an update or --uninstall retires is the two named retirements plus those 86, never a pattern
+  assert.deepEqual([...L.RETIRED_ALL_FILES], [...L.RETIRED_FILES, ...L.RETIRED_LEGACY_FILES]);
+  assert.equal(L.RETIRED_ALL_FILES.length, 88);
+});
+test('M6c-1: build.cjs stages exactly lib.cjs STAGED: no second list and no copy loop of its own', () => {
+  const src = fs.readFileSync(path.join(crate, 'packaging/build.cjs'), 'utf8');
+  assert.doesNotMatch(src, /DAEMON_FILES|HARNESS_FILES|PI_FILES/, 'the build copies L.STAGED, never a package tree of its own');
+  assert.doesNotMatch(src, /desktop-(daemon|harness|pi)'/, 'and it no longer reaches into those directories');
+});
+// K3-09 M6c-2: the three trees are FROZEN DATA (RETIRED_LEGACY_FILES), never payload. The macOS .app resources, the NSIS
+// payload and the validator/preview private directories were the last packagers staging them; this guard reads CODE, so a
+// future edit cannot re-add a tree to a packager (a comment may still name it and explain why it is gone).
+const codeOnly = (rel) => fs.readFileSync(path.join(crate, rel), 'utf8')
+  .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+test('M6c-2: no platform packager stages or imports the three retired trees; lib.cjs is their only owner', () => {
+  for (const rel of ['packaging/build.cjs', 'packaging/macos-config.cjs', 'packaging/windows/stage-runtime.cjs', 'packaging/validate.cjs', 'packaging/preview.cjs']) {
+    for (const dir of ['desktop-daemon', 'desktop-harness', 'desktop-pi']) assert.ok(!codeOnly(rel).includes(dir), `${rel} stages no ${dir}/ (retired by K3-09 M6c-1)`);
+    assert.doesNotMatch(codeOnly(rel), /DAEMON_FILES|HARNESS_FILES|PI_FILES/, `${rel} uses L.STAGED / L.RETIRED_LEGACY_FILES, never a tree list`);
+  }
+  // grep-style over every packaging/test-node module: nobody but packaging/lib.cjs names the three frozen literals. The
+  // guard file itself is skipped: it carries the search regexes, it is not a consumer of them.
+  const walk = (dir) => fs.readdirSync(path.join(crate, dir), { withFileTypes: true })
+    .flatMap(e => {
+      if (e.isDirectory()) return walk(`${dir}/${e.name}`);
+      return e.name.endsWith('.cjs') ? [`${dir}/${e.name}`] : [];
+    });
+  const owners = ['packaging/lib.cjs', 'test-node/packaging-check.cjs'];
+  const named = [...walk('packaging'), ...walk('test-node')].filter(rel => !owners.includes(rel) && /DAEMON_FILES|HARNESS_FILES|PI_FILES/.test(codeOnly(rel)));
+  assert.deepEqual(named, [], 'only packaging/lib.cjs owns the three frozen lists');
+  // ...and owning them means keeping them MODULE-PRIVATE: exporting a per-tree list again is exactly the shape that let a
+  // platform packager stage a whole tree, so it is a red test even though lib.cjs is allowed to name them.
+  const exported = fs.readFileSync(path.join(crate, 'packaging/lib.cjs'), 'utf8').match(/^module\.exports = \{[\s\S]*?\};$/m);
+  assert.ok(exported, 'lib.cjs still has one module.exports');
+  assert.doesNotMatch(exported[0], /DAEMON_FILES|HARNESS_FILES|PI_FILES/, 'the three per-tree names are not exported');
+  assert.ok(!fs.existsSync(path.join(crate, 'packaging/host-smoke.cjs')), 'the pre-install host smoke is gone: it ran the repo daemon CLI, which no longer ships');
+});
+test('K3-09 M1: Ajustes → Agentes runs the ENGINE entry, so no duplicate of it ships in the daemon stage', () => {
+  // K3-09 M1 (S1): the route runs `<lib>/engine/src/agents-direct.cjs`, located by ABITO_ENGINE_DIR or the documented
+  // prefix (engine/docs/PROTOCOL.md, «Engine locator and island directory»). A Koda copy staged here would be a SECOND
+  // owner of the same install path, so it must neither exist nor ship (M6c-1: nothing of the daemon ships any more).
+  assert(!L.RETIRED_LEGACY_FILES.includes('desktop-daemon/src/agents-direct.cjs'), 'K3-09 M1: the daemon-free agent entry lives in the engine, it is not a Koda file');
+  assert(!L.STAGED.includes('desktop-daemon/src/agents-direct.cjs'));
+  assert(!fs.existsSync(path.join(crate, '..', 'desktop-daemon', 'src', 'agents-direct.cjs')), 'the duplicate is DELETED, not only unstaged');
+  // K2-13 T2c-2: the transcription helper still ships beside the island; the daemon modules that spawn it are retired.
+  assert(L.STAGED.includes('koda-transcribe'));
+  for (const rel of ['desktop-daemon/src/minikodas/transcribe.cjs', 'desktop-daemon/src/minikodas/transcribe-setting.cjs', 'desktop-daemon/src/minikodas/youtube.cjs']) {
+    assert.ok(!L.STAGED.includes(rel), `${rel} no longer ships`);
+    assert.ok(L.RETIRED_LEGACY_FILES.includes(rel), `${rel} is retired from the next install`);
+  }
+  assert.deepEqual(L.verifyStage(fakeStage(), { sourceCrate: crate }), []);
 });
 test('verify: a pristine stage passes; tampering is caught without launching anything', () => {
   const d = fakeStage();
@@ -288,6 +315,18 @@ function asWindows(fn) {
   Object.defineProperty(process, 'platform', { value: 'win32' });
   try { return fn(); } finally { fs.lstatSync = real.lstat; fs.statSync = real.stat; Object.defineProperty(process, 'platform', real.platform); }
 }
+test('M-INST (lib, platform independent): checkInstalledLayout tolerates a retired REGULAR file and nothing else, symlinks stay flagged', () => {
+  const d = fakeStage();
+  fs.rmSync(path.join(d, L.RUNTIME_ARCHIVE));
+  fs.mkdirSync(path.join(d, 'runtime'), { mode: 0o700 });
+  const retired = path.join(d, 'desktop-pi', 'ask-tool.cjs');
+  fs.mkdirSync(path.dirname(retired), { recursive: true });
+  fs.writeFileSync(retired, 'x', { mode: 0o644 }); fs.chmodSync(retired, 0o644); fs.chmodSync(path.dirname(retired), 0o755);
+  assert.deepEqual(L.checkInstalledLayout(d).filter((p) => /ask-tool/.test(p)), [], 'a retired regular file is not an unexpected one');
+  assert.deepEqual(asWindows(() => L.checkInstalledLayout(d).filter((p) => /ask-tool/.test(p))), [], 'same on the Windows rules');
+  fs.rmSync(retired); fs.symlinkSync('/etc/passwd', retired);
+  assert.match(L.checkInstalledLayout(d).join(), /ask-tool\.cjs is a symlink/);
+});
 test('Windows (NTFS modes 0o666, no exec bits): a valid stage verifies and its installed layout is accepted', () => {
   const d = fakeStage();
   assert.deepEqual(asWindows(() => L.verifyStage(d, { sourceCrate: crate })), []);

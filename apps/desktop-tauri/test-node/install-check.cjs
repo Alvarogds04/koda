@@ -98,22 +98,8 @@ function stage() {
   fs.writeFileSync(path.join(dir, 'koda-launcher'), L.launcherText(), { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'koda.png'), 'png-bytes', { mode: 0o644 });
   fs.writeFileSync(path.join(dir, `${L.IDENTIFIER}.desktop`), L.desktopText(), { mode: 0o644 });
-  for (const n of L.DAEMON_FILES) {
-    const file = path.join(dir, 'desktop-daemon', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-daemon', n), file);
-    fs.chmodSync(file, 0o644);
-  }
-  for (const n of L.HARNESS_FILES) {
-    const file = path.join(dir, 'desktop-harness', n);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-harness', n), file);
-    fs.chmodSync(file, 0o644);
-  }
-  for (const name of L.PI_FILES) {
-    const file = path.join(dir, 'desktop-pi', name); fs.mkdirSync(path.dirname(file), {recursive:true,mode:0o755});
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'desktop-pi', name), file); fs.chmodSync(file, 0o644);
-  }
+  // K3-09 M6c-1: the daemon, harness and Pi trees no longer ship: the stage is six flat files plus the runtime archive
+  // (stage() of a 0.2.x build staged 92 more, now RETIRED_LEGACY_FILES).
   runtimeArchive(dir); // the bundled runtime archive is a staged file like any other (K2-02 T2)
   const files = {};
   for (const n of new Set([...L.STAGED, ARCHIVE])) files[n] = sha(fs.readFileSync(path.join(dir, n)));
@@ -380,12 +366,12 @@ test('the generated .desktop is valid for desktop-file-validate (when available)
 
 test('VERIFY FIRST: any mismatch / missing / extra / bad receipt aborts and touches NOTHING', () => {
   const mutations = {
-    'tampered daemon': st => fs.appendFileSync(path.join(st, 'desktop-daemon/src/cli.cjs'), '\n// tamper'),
-    'extra daemon file': st => fs.writeFileSync(path.join(st, 'desktop-daemon/src/extra.cjs'), 'x'),
-    'missing daemon file': st => fs.rmSync(path.join(st, 'desktop-daemon/src/cli.cjs')),
-    'symlink daemon file': st => { fs.rmSync(path.join(st, 'desktop-daemon/src/cli.cjs')); fs.symlinkSync('/bin/true', path.join(st, 'desktop-daemon/src/cli.cjs')); },
-    'symlink daemon directory': st => { fs.renameSync(path.join(st, 'desktop-daemon/src'), path.join(st, 'moved')); fs.symlinkSync('../moved', path.join(st, 'desktop-daemon/src')); },
-    'extra empty directory': st => fs.mkdirSync(path.join(st, 'desktop-daemon/extra')),
+    'tampered file': st => fs.appendFileSync(path.join(st, L.TRANSCRIBE_BIN), '\n// tamper'),
+    'extra nested file': st => { fs.mkdirSync(path.join(st, 'unexpected')); fs.writeFileSync(path.join(st, 'unexpected', 'x'), 'x'); },
+    'missing transcriber': st => fs.rmSync(path.join(st, L.TRANSCRIBE_BIN)),
+    'symlink file': st => { fs.rmSync(path.join(st, L.TRANSCRIBE_BIN)); fs.symlinkSync('/bin/true', path.join(st, L.TRANSCRIBE_BIN)); },
+    'symlink inside an unexpected directory': st => { fs.mkdirSync(path.join(st, 'unexpected')); fs.symlinkSync('/bin/true', path.join(st, 'unexpected', 'link')); },
+    'extra empty directory': st => fs.mkdirSync(path.join(st, 'unexpected')),
     'extra receipt key': st => { const r = receipt(st); r.files['desktop-daemon/extra'] = 'a'.repeat(64); fs.writeFileSync(path.join(st, 'receipt.json'), JSON.stringify(r, null, 2)); },
     'tampered binary': st => fs.appendFileSync(path.join(st, 'koda'), 'x'),
     'tampered launcher': st => fs.writeFileSync(path.join(st, 'koda-launcher'), '#!/bin/sh\nexec "$@"\n'),
@@ -415,15 +401,16 @@ test('installed directory symlink and extra files are refused without writing th
   const st = stage(), e = env();
   assert.equal(install(st, e).status, 0);
   const external = tmp();
-  fs.rmSync(path.join(e.prefix, 'desktop-daemon/src'), { recursive: true });
-  fs.symlinkSync(external, path.join(e.prefix, 'desktop-daemon/src'));
+  // M6c-1: desktop-daemon/ is a RETIRED directory now, tolerated only as a real directory (a real 0.2.x install has it).
+  // A symlink sitting at that path is still refused, and nothing is written through it.
+  fs.symlinkSync(external, path.join(e.prefix, 'desktop-daemon'));
   const r = install(st, e);
   assert.equal(r.status, 1, r.stderr);
   assert.deepEqual(fs.readdirSync(external), []);
   assert.equal(r.stdout, 'Stage verified against receipt.json (' + st + ').\n');
   assert.match(r.stderr, /symlink/);
   const other = env(); assert.equal(install(st, other).status, 0);
-  fs.writeFileSync(path.join(other.prefix, 'desktop-daemon/extra'), 'keep');
+  fs.writeFileSync(path.join(other.prefix, 'desktop-daemon-notes.txt'), 'keep');
   const before = fs.readFileSync(path.join(other.prefix, 'receipt.json'));
   const extra = install(st, other);
   assert.equal(extra.status, 1); assert.match(extra.stderr, /unexpected/);
@@ -518,6 +505,558 @@ test('an audit/ that is not a plain private folder of regular files is still ref
     const r = install(st, e);
     assert.equal(r.status, 1, `${name}: ${r.stderr}`); assert.match(r.stderr, /unsafe installed layout/, name);
     assert.deepEqual(fs.readFileSync(path.join(e.prefix, 'receipt.json')), before, name);
+  }
+});
+
+// K3-09 M-INST: an install laid down by Koda 0.2.0-0.2.2 still holds files that later releases retired
+// (`desktop-daemon/src/agents-direct.cjs`, `desktop-pi/ask-tool.cjs`). Updating over it used to abort with
+// «unsafe installed layout: nothing was installed». The installer now removes exactly the closed list `L.RETIRED_ALL_FILES`
+// (M6c-1 added the 0.2.x package trees to it; the 86 files and their directories are what upgrade-check.cjs covers).
+const planted = (e, rel, body = '// retired by an earlier release\n') => {
+  const file = path.join(e.prefix, ...rel.split('/'));
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+  // The package directories of a real 0.2.x install are 0755 (install.sh runs with umask 022); this test process may run
+  // with another umask, and a 0775 directory is (rightly) refused by the layout check.
+  for (let d = path.dirname(file); d.startsWith(`${e.prefix}/`); d = path.dirname(d)) fs.chmodSync(d, 0o755);
+  fs.writeFileSync(file, body, { mode: 0o644 });
+  return file;
+};
+test('M-INST: the retired files are a closed, relative, regular-file list that the current release no longer stages', () => {
+  assert.deepEqual([...L.RETIRED_FILES].sort(), ['desktop-daemon/src/agents-direct.cjs', 'desktop-pi/ask-tool.cjs']);
+  for (const rel of L.RETIRED_FILES) assert.ok(!path.isAbsolute(rel) && !rel.split('/').includes('..') && !L.STAGED.includes(rel), rel);
+});
+test('M-INST: updating over a real 0.2.x install (retired files present) succeeds, removes exactly them and leaves a verifying layout', () => {
+  const st = stage(), e = env();
+  assert.equal(install(st, e).status, 0);
+  const files = L.RETIRED_FILES.map(rel => planted(e, rel));
+  const keep = path.join(e.prefix, 'koda');
+  const keepBytes = fs.readFileSync(keep);
+  for (const f of files) assert.ok(fs.statSync(f).isFile(), 'precondition: the retired file is on disk before the update');
+  const r = install(st, e);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  for (const f of files) assert.equal(fs.existsSync(f), false, `${f} removed`);
+  assert.deepEqual(fs.readFileSync(keep), keepBytes, 'the current files are untouched by the cleanup');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
+  assert.match(r.stdout + r.stderr, /agents-direct\.cjs/, 'the update says what it removed');
+});
+test('M-INST: a retired path that is a symlink or a directory is refused, nothing is installed and the link target is never touched', () => {
+  const outside = tmp(); const target = path.join(outside, 'precious'); fs.writeFileSync(target, 'keep');
+  const cases = {
+    'symlink': p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.symlinkSync(target, p); },
+    'directory': p => { fs.mkdirSync(p, { recursive: true }); },
+  };
+  for (const [name, plant] of Object.entries(cases)) {
+    const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+    plant(path.join(e.prefix, 'desktop-pi', 'ask-tool.cjs'));
+    const before = fs.readFileSync(path.join(e.prefix, 'receipt.json'));
+    const r = install(st, e);
+    assert.equal(r.status, 1, `${name}: ${r.stderr}`); assert.match(r.stderr, /unsafe installed layout/, name);
+    assert.deepEqual(fs.readFileSync(path.join(e.prefix, 'receipt.json')), before, name);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'keep', `${name}: the link target is never touched`);
+  }
+});
+test('M-INST: only the closed list is tolerated — a lookalike or an unknown file is still an unsafe layout and stays', () => {
+  for (const rel of ['desktop-daemon/src/agents-direct.cjs.bak', 'desktop-daemon/src/other.cjs', 'desktop-pi/ask-tool.js']) {
+    const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+    const f = planted(e, rel);
+    const r = install(st, e);
+    assert.equal(r.status, 1, `${rel}: ${r.stderr}`); assert.match(r.stderr, /unsafe installed layout/, rel);
+    assert.equal(fs.existsSync(f), true, `${rel} is never deleted generically`);
+  }
+});
+test('M-INST: --uninstall also takes the retired files away', () => {
+  const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+  const files = L.RETIRED_FILES.map(rel => planted(e, rel));
+  assert.equal(run(['--uninstall', '--prefix', e.prefix, '--applications-dir', e.apps], e).status, 0);
+  for (const f of files) assert.equal(fs.existsSync(f), false, `${f} removed on uninstall`);
+});
+
+// K3-09 M-INST2 (verifier FAIL on de5b4d7): --uninstall used to look only at the LAST path component, so a directory INSIDE
+// the prefix that is a symlink to an outside folder (desktop-pi -> /elsewhere) made it delete the OUTSIDE file. Now every
+// directory component between the prefix and each file it would remove is lstat-checked first, and a link anywhere aborts
+// before anything is touched (both the retired and the STAGED loops).
+const treeBytes = d => { // every path + bytes + link target under d, sorted: «byte-identical» means this string is equal
+  const out = [];
+  const walk = (dir, rel) => { for (const n of fs.readdirSync(dir).sort()) {
+    const f = path.join(dir, n), r = rel + '/' + n, st = fs.lstatSync(f);
+    if (st.isSymbolicLink()) out.push(`${r} -> ${fs.readlinkSync(f)}`);
+    else if (st.isDirectory()) { out.push(r + '/'); walk(f, r); }
+    else out.push(`${r} ${sha(fs.readFileSync(f))}`);
+  } };
+  walk(d, ''); return out.join('\n');
+};
+test('M-INST2: --uninstall refuses a symlinked directory inside the prefix: the outside file is NOT touched and nothing is deleted', () => {
+  for (const dirName of ['desktop-pi', 'desktop-daemon/src']) {   // a STAGED-only dir and a dir that holds a retired file
+    const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+    for (const rel of L.RETIRED_FILES) planted(e, rel);
+    const outside = tmp();
+    const real = path.join(e.prefix, ...dirName.split('/'));
+    fs.cpSync(real, outside, { recursive: true });              // the outside folder holds the same file names
+    fs.rmSync(real, { recursive: true }); fs.symlinkSync(outside, real);
+    const beforeOutside = treeBytes(outside), beforePrefix = treeBytes(e.prefix), beforeApps = treeBytes(e.apps);
+    const r = run(['--uninstall', '--prefix', e.prefix, '--applications-dir', e.apps], e);
+    assert.equal(r.status, 1, `${dirName}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /unsafe installed layout/, dirName);
+    assert.equal(treeBytes(outside), beforeOutside, `${dirName}: the outside files are untouched`);
+    assert.equal(treeBytes(e.prefix), beforePrefix, `${dirName}: nothing inside the prefix was deleted`);
+    assert.equal(treeBytes(e.apps), beforeApps, `${dirName}: the menu entry stays`);
+  }
+});
+test('M-INST2: an unreadable retired list refuses the update and leaves prefix and applications byte-identical', () => {
+  const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+  planted(e, L.RETIRED_FILES[0]);
+  // a copy of the installer whose lib.cjs does not export RETIRED_ALL_FILES (the list «cannot be read»)
+  const pk = tmp();
+  fs.copyFileSync(SCRIPT, path.join(pk, 'install.sh'));
+  fs.writeFileSync(path.join(pk, 'lib.cjs'), fs.readFileSync(path.join(path.dirname(SCRIPT), 'lib.cjs'), 'utf8').replace('RETIRED_ALL_FILES, sha256', 'sha256'));
+  const before = [treeBytes(e.prefix), treeBytes(e.apps)];
+  const r = cp.spawnSync('sh', [path.join(pk, 'install.sh'), st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: e.home } });
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /cannot read the retired file list/);
+  assert.deepEqual([treeBytes(e.prefix), treeBytes(e.apps)], before, 'nothing was touched');
+  assert.deepEqual(runtimeTempLeftovers(e), [], 'no temp leftovers');
+});
+test('M-INST2: a failing rm of a retired file warns and the update still completes (no mixed state)', () => {
+  const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+  const files = L.RETIRED_FILES.map(rel => planted(e, rel));
+  // a PATH shim whose rm fails for the retired files only (the real rm for everything else)
+  const bin = tmp(); const realRm = fs.existsSync('/usr/bin/rm') ? '/usr/bin/rm' : '/bin/rm';
+  fs.writeFileSync(path.join(bin, 'rm'), `#!/bin/sh\ncase "$*" in *agents-direct.cjs*|*ask-tool.cjs*) echo "rm: cannot remove: Permission denied" >&2; exit 1;; esac\nexec ${realRm} "$@"\n`, { mode: 0o755 });
+  const r = cp.spawnSync('sh', [SCRIPT, st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: e.home } });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.match(r.stdout + r.stderr, /could not remove the retired file/, 'the failure is reported');
+  for (const f of files) assert.ok(fs.existsSync(f), 'the file that could not be removed is still there (tolerated by the layout check)');
+  assert.ok(fs.existsSync(path.join(e.apps, `${L.IDENTIFIER}.desktop`)), 'the menu entry was installed: the update ran to its end');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
+  // and the next update (a working rm) removes them
+  assert.equal(install(st, e).status, 0);
+  for (const f of files) assert.equal(fs.existsSync(f), false);
+});
+test('M-INST2: remove_retired itself only unlinks plain regular files (the layout check cannot mask a mutation of its guard)', () => {
+  const src = fs.readFileSync(SCRIPT, 'utf8');
+  const m = /^remove_retired\(\) \{\n[\s\S]*?^\}\n/m.exec(src);
+  assert.ok(m, 'remove_retired is defined at the top level of install.sh');
+  const base = tmp(); const prefix = path.join(base, 'p'); const outside = path.join(base, 'outside.txt');
+  fs.mkdirSync(path.join(prefix, 'd'), { recursive: true });
+  fs.writeFileSync(outside, 'keep');
+  fs.symlinkSync(outside, path.join(prefix, 'd', 'link.cjs'));      // a symlink at a retired path
+  fs.mkdirSync(path.join(prefix, 'd', 'dir.cjs'));                  // a directory at a retired path
+  fs.writeFileSync(path.join(prefix, 'd', 'plain.cjs'), 'x');       // a plain file
+  const script = `set -eu\nPREFIX=${JSON.stringify(prefix)}\nRETIRED="d/link.cjs d/dir.cjs d/plain.cjs d/absent.cjs"\nnote() { printf '%s\\n' "$*"; }\n${m[0]}\nremove_retired\n`;
+  const r = cp.spawnSync('sh', ['-c', script], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.ok(fs.lstatSync(path.join(prefix, 'd', 'link.cjs')).isSymbolicLink(), 'the symlink is left alone (guard `[ ! -L ]`)');
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'keep');
+  assert.ok(fs.statSync(path.join(prefix, 'd', 'dir.cjs')).isDirectory(), 'the directory is left alone (guard `[ -f ]`)');
+  assert.equal(fs.existsSync(path.join(prefix, 'd', 'plain.cjs')), false, 'the plain file is removed');
+});
+
+// K3-09 M-INST3 (verifier: three guard mutants survived the 40 tests). They pin the three guards that delete files.
+test('M-INST3: a tampered receipt.json naming «..» paths aborts --uninstall and the file OUTSIDE the prefix survives', () => {
+  for (const evil of ['../victim.txt', 'desktop-pi/../../victim.txt']) {
+    const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+    fs.rmSync(path.join(e.prefix, 'runtime'), { recursive: true }); // no runtime: the list comes from the RECEIPT
+    const victim = path.join(path.dirname(e.prefix), 'victim.txt');   // what `<prefix>/<evil>` resolves to
+    fs.writeFileSync(victim, 'precious');
+    const rp = path.join(e.prefix, 'receipt.json');
+    const rec = JSON.parse(fs.readFileSync(rp, 'utf8'));
+    rec.files[evil] = 'a'.repeat(64);
+    fs.writeFileSync(rp, JSON.stringify(rec, null, 2) + '\n', { mode: 0o644 });
+    const beforePrefix = treeBytes(e.prefix), beforeApps = treeBytes(e.apps);
+    const r = run(['--uninstall', '--prefix', e.prefix, '--applications-dir', e.apps], e);
+    assert.equal(r.status, 1, `${evil}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /unsafe installed layout/, evil);
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'precious', `${evil}: the file outside the prefix is untouched`);
+    assert.equal(treeBytes(e.prefix), beforePrefix, `${evil}: nothing inside the prefix was deleted`);
+    assert.equal(treeBytes(e.apps), beforeApps, `${evil}: the menu entry stays`);
+  }
+});
+test('M-INST3: --uninstall leaves a symlink and a non-empty directory sitting at retired paths, and never touches what the link points to', () => {
+  const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+  const outside = path.join(tmp(), 'external.txt'); fs.writeFileSync(outside, 'precious');
+  const linkAt = path.join(e.prefix, 'desktop-pi', 'ask-tool.cjs');           // a retired path that is a symlink to an external FILE
+  fs.mkdirSync(path.dirname(linkAt), { recursive: true });
+  fs.symlinkSync(outside, linkAt);
+  const dirAt = path.join(e.prefix, 'desktop-daemon', 'src', 'agents-direct.cjs'); // a retired path that is a directory WITH content
+  fs.mkdirSync(dirAt, { recursive: true }); fs.writeFileSync(path.join(dirAt, 'keep.txt'), 'user data');
+  const r = run(['--uninstall', '--prefix', e.prefix, '--applications-dir', e.apps], e);
+  assert.equal(r.status, 0, `the uninstall finishes (it removes what is ours and leaves the rest): ${r.stderr}${r.stdout}`);
+  assert.ok(fs.lstatSync(linkAt).isSymbolicLink(), 'the symlink at a retired path is kept (guard «! -L»)');
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'precious', 'the external file is untouched');
+  assert.equal(fs.readFileSync(path.join(dirAt, 'keep.txt'), 'utf8'), 'user data', 'the directory with content is kept (guard «-f», never rm on a directory)');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'koda')), false, 'what IS ours is gone');
+  assert.equal(fs.existsSync(path.join(e.apps, `${L.IDENTIFIER}.desktop`)), false, 'and so is the menu entry');
+  assert.match(r.stdout, /Kept .* it still holds files that are not ours/);
+});
+
+// K3-09 M-INST4 (human «dale»): --uninstall refuses the SAME ancestor chain the install refuses (checkInstalledLayout /
+// the install-time walk): a PREFIX that is a symlink, or any parent of it, is never followed. Before any removal.
+test('M-INST4: --uninstall refuses a PREFIX that is a symlink, or whose parent is one, and the target is byte-identical', () => {
+  for (const mode of ['prefix', 'parent', 'apps', 'apps-parent']) {
+    const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+    const real = path.join(e.home, 'elsewhere'); fs.mkdirSync(real);
+    let prefix = e.prefix, apps = e.apps, moved;
+    if (mode === 'prefix') { moved = path.join(real, 'koda'); fs.renameSync(e.prefix, moved); fs.symlinkSync(moved, e.prefix); }
+    if (mode === 'parent') { moved = path.join(real, 'share'); fs.renameSync(path.dirname(e.prefix), moved); fs.symlinkSync(moved, path.dirname(e.prefix)); apps = path.join(path.dirname(e.prefix), 'applications'); }
+    if (mode === 'apps') { moved = path.join(real, 'applications'); fs.renameSync(e.apps, moved); fs.symlinkSync(moved, e.apps); }
+    if (mode === 'apps-parent') { moved = path.join(real, 'sharedapps'); fs.mkdirSync(path.join(moved, 'applications'), { recursive: true });
+      fs.renameSync(path.join(e.apps, `${L.IDENTIFIER}.desktop`), path.join(moved, 'applications', `${L.IDENTIFIER}.desktop`));
+      fs.rmSync(e.apps, { recursive: true }); fs.symlinkSync(moved, path.join(e.home, 'appslink')); apps = path.join(e.home, 'appslink', 'applications'); }
+    const before = treeBytes(real);
+    const r = run(['--uninstall', '--prefix', prefix, '--applications-dir', apps], e);
+    assert.equal(r.status, 1, `${mode}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /unsafe installed layout.*nothing was removed/, mode);
+    assert.equal(treeBytes(real), before, `${mode}: the external destination is byte-identical`);
+  }
+});
+test('M-INST4: a plain --uninstall (no link anywhere in the chain) still removes the install', () => {
+  const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+  const r = run(['--uninstall', '--prefix', e.prefix, '--applications-dir', e.apps], e);
+  assert.equal(r.status, 0, `${r.stderr}${r.stdout}`);
+  assert.equal(fs.existsSync(e.prefix), false);
+  assert.equal(fs.existsSync(path.join(e.apps, `${L.IDENTIFIER}.desktop`)), false);
+});
+
+// K3-09 M-INST5 (verifier F1 on M-INST4): install.sh arms its EXIT/INT/TERM trap long BEFORE the layout checks run, so a
+// run that the symlink chain refuses still had its pid-named temp files unlinked THROUGH the link — receipt.json.new.$$,
+// .new.$$.com.abitog.Koda.desktop and <staged>.new.$$ — inside the very folder the run just refused to touch: «nothing was
+// removed» / «nothing was installed» were not strictly true. The cleanup is now armed only once the chain has passed.
+const probePid = () => Number(cp.spawnSync('sh', ['-c', 'printf "%s\\n" $$'], { encoding: 'utf8' }).stdout.trim());
+/* The staged-file temp names, planted for a few pids after a probe (insurance: at either refusal INSTALL_FILES is still
+   empty, so the trap names only receipt.json and the .desktop — and those two use the EXACT pid, planted by the wrapper). */
+function plantStagedTempDecoys(dir, base) {
+  const names = [];
+  for (let n = base; n <= base + 2; n += 1) for (const f of L.STAGED) if (f !== ARCHIVE) names.push(`${f}.new.${n}`);
+  for (const name of names) {
+    const p = path.join(dir, name);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, `decoy ${name}\n`, { mode: 0o644 });
+  }
+  return names.length;
+}
+/* `sh -c 'printf %s $$ > pidfile; plant the two temp names the trap uses for $$; exec sh install.sh …'`: exec keeps the
+   pid, so the decoys carry the exact name the refused run will reach for (no pid window, nothing planted is guessed). */
+function runWithPid(args, e, plantDirs = []) {
+  const pidFile = path.join(e.home, 'installer.pid');
+  const script = 'pidfile=$1; dirs=$2; shift 2\n'
+    + 'printf "%s\\n" $$ > "$pidfile" || exit 1\n'
+    + 'IFS=,\n'
+    + 'for d in $dirs; do\n'
+    + `  for n in receipt.json.new.$$ .new.$$.${L.IDENTIFIER}.desktop; do\n`
+    + '    printf "decoy %s\\n" "$n" > "$d/$n" || exit 1\n'
+    + '  done\n'
+    + 'done\n'
+    + 'unset IFS\n'
+    + 'exec sh "$@"\n';
+  const r = cp.spawnSync('sh', ['-c', script, 'sh', pidFile, plantDirs.join(','), SCRIPT, ...args], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: e.home } });
+  let pid = null;
+  try { pid = Number(fs.readFileSync(pidFile, 'utf8').trim()); } catch { pid = null; }
+  const planted = pid === null ? [] : [`/.new.${pid}.${L.IDENTIFIER}.desktop`, `/receipt.json.new.${pid}`]
+    .map(line => `${line} ${sha(Buffer.from(`decoy ${line.slice(1)}\n`))}`);
+  return { r, pid, planted };
+}
+/* treeBytes before/after reported as the lines that changed: the run may only ADD the decoys the wrapper planted. */
+function assertOnlyPlanted(before, after, planted, msg) {
+  const a = new Set(before.split('\n')), b = new Set(after.split('\n'));
+  const removed = [...a].filter(x => !b.has(x)), added = [...b].filter(x => !a.has(x));
+  assert.deepEqual({ removed, added: added.sort() }, { removed: [], added: [...planted].sort() }, msg);
+}
+const tempsLeftIn = d => { // every «<name>.new.<pid>» still sitting under d (runtime/ skipped: it never holds temps)
+  const out = [];
+  const walk = dir => { for (const n of fs.readdirSync(dir).sort()) {
+    const f = path.join(dir, n), st = fs.lstatSync(f);
+    if (st.isDirectory() && !st.isSymbolicLink()) { if (n !== 'runtime') walk(f); } else if (/\.new\.\d+(\.|$)/.test(n)) out.push(path.relative(d, f));
+  } };
+  if (fs.existsSync(d)) walk(d);
+  return out;
+};
+
+test('M-INST5: a --uninstall refused by the symlink chain unlinks no temp name through the link (or anywhere else)', () => {
+  for (const mode of ['prefix', 'apps']) {
+    const st = stage(), e = env(); assert.equal(install(st, e).status, 0);
+    const real = path.join(e.home, 'elsewhere'); fs.mkdirSync(real);
+    let prefix = e.prefix, apps = e.apps;
+    if (mode === 'prefix') { fs.renameSync(e.prefix, path.join(real, 'koda')); fs.symlinkSync(path.join(real, 'koda'), e.prefix); }
+    else { fs.renameSync(e.apps, path.join(real, 'applications')); fs.symlinkSync(path.join(real, 'applications'), e.apps); }
+    const realPrefix = mode === 'prefix' ? path.join(real, 'koda') : e.prefix;
+    const realApps = mode === 'apps' ? path.join(real, 'applications') : e.apps;
+    const base = probePid();
+    plantStagedTempDecoys(realPrefix, base); plantStagedTempDecoys(realApps, base); // both sides of the refused chain
+    const before = [treeBytes(realPrefix), treeBytes(realApps)];
+    const { r, pid, planted } = runWithPid(['--uninstall', '--prefix', prefix, '--applications-dir', apps], e, [realPrefix, realApps]);
+    assert.equal(r.status, 1, `${mode}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /unsafe installed layout.*nothing was removed/, mode);
+    assert.equal(planted.length, 2, `${mode}: the wrapper planted both temp names for pid ${pid}`);
+    assertOnlyPlanted(before[0], treeBytes(realPrefix), planted, `${mode}: no temp name under the prefix was unlinked (pid ${pid})`);
+    assertOnlyPlanted(before[1], treeBytes(realApps), planted, `${mode}: no temp name under the applications dir was unlinked (pid ${pid})`);
+  }
+});
+
+test('M-INST5: an INSTALL refused by the layout check unlinks no temp name through the link either', () => {
+  for (const mode of ['prefix', 'apps']) {   // the two dies that refuse the chain: checkInstalledLayout and the applications walk
+    const st = stage(), e = env();
+    const real = path.join(e.home, 'elsewhere'); fs.mkdirSync(real);
+    fs.mkdirSync(path.dirname(e.apps), { recursive: true }); // nothing is installed yet: the share dir must exist for the link
+    let prefix = e.prefix, apps = e.apps;
+    if (mode === 'prefix') { fs.mkdirSync(path.join(real, 'koda')); fs.symlinkSync(path.join(real, 'koda'), e.prefix); }
+    else { fs.mkdirSync(path.join(real, 'applications')); fs.symlinkSync(path.join(real, 'applications'), e.apps); }
+    const dest = path.join(real, mode === 'prefix' ? 'koda' : 'applications');
+    // only the link target (and, for a linked prefix, the real applications dir): decoys inside a REAL prefix would trip
+    // the «unexpected installed file» complaint instead of the symlink refusal this test is about
+    const dirs = mode === 'prefix' ? [dest, e.apps] : [dest];
+    if (mode === 'prefix') fs.mkdirSync(e.apps, { recursive: true });
+    const base = probePid();
+    for (const d of dirs) plantStagedTempDecoys(d, base);
+    const before = dirs.map(treeBytes);
+    const { r, pid, planted } = runWithPid([st, '--prefix', prefix, '--applications-dir', apps, '--project-root', e.root], e, dirs);
+    assert.equal(r.status, 1, `${mode}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /unsafe installed layout: nothing was installed/, mode);
+    dirs.forEach((d, i) => assertOnlyPlanted(before[i], treeBytes(d), planted, `${mode}: no temp name under ${d} was unlinked (pid ${pid})`));
+    // the temp dir the run made BESIDE the prefix (never through it) is still swept: no litter, no half-run
+    assert.deepEqual(runtimeTempLeftovers({ prefix }), [], `${mode}: the private runtime temp dir is swept`);
+  }
+});
+
+test('M-INST5: a legitimate mid-install failure, after the chain passed, still sweeps its own temp files', () => {
+  const st = stage(), e = env();
+  // a PATH shim whose mv fails on ONE staged rename: every temp copy already exists when the script aborts (set -eu)
+  const bin = tmp(); const realMv = fs.existsSync('/usr/bin/mv') ? '/usr/bin/mv' : '/bin/mv';
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\ncase "$*" in *koda-launcher.new.*) echo "mv: cannot move: Permission denied" >&2; exit 1;; esac\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  const r = cp.spawnSync('sh', [SCRIPT, st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root], { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: e.home } });
+  assert.equal(r.status, 1, r.stderr + r.stdout);
+  assert.match(r.stderr, /Permission denied/, 'the run aborted inside the staging loop');
+  assert.deepEqual(tempsLeftIn(e.prefix), [], 'no <file>.new.<pid> is left under the prefix');
+  assert.deepEqual(tempsLeftIn(e.apps), [], 'the generated .desktop temp is swept too');
+  assert.deepEqual(runtimeTempLeftovers(e), [], 'and the private runtime temp dir');
+  // what was already renamed stays (a real failed install, not a rollback), and the install is still installable
+  assert.ok(fs.existsSync(path.join(e.prefix, 'koda')), 'the file renamed before the failure stays');
+  assert.equal(install(st, e).status, 0, 'a plain run afterwards succeeds');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
+});
+
+// K3-09 M-INST6 (verifier finding 1 on M-INST5, L41): install.sh armed `trap cleanup EXIT INT TERM` in ONE shot. Under
+// dash (this host's /bin/sh), bash and busybox ash a trap installed for INT/TERM runs its handler and the script then
+// CONTINUES after the interrupted command — so a Ctrl-C/SIGTERM landing between «the old runtime is moved aside» and
+// «the new one is renamed into place» let the run go on, re-creating PREFIX/runtime from the restored old one and then
+// nesting the new runtime INSIDE it (runtime/runtime), still exiting 0. The INT/TERM handlers now clean up AND exit
+// non-zero (cleanup runs exactly once, the old runtime goes back as it was). The signal is delivered the way a user
+// does it: a PATH `mv` shim whose ONLY matching call does its rename and then signals the installer (kill -INT/-TERM
+// $PPID) — the interrupt lands on the command boundary install.sh is stuck on, not inside the rename.
+const realMv = fs.existsSync('/usr/bin/mv') ? '/usr/bin/mv' : '/bin/mv';
+/* A PATH `mv` shim: every other call goes to the real mv untouched, and the ONE call whose arguments match `match` runs
+   `body` with $@ still the original arguments (so a body performs the rename itself or deliberately does not). */
+function mvShim(match, body) {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\ncase "$*" in\n  ${match})\n${body}\n    ;;\nesac\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+const shq = s => `'${s.split("'").join(`'\\''`)}'`;
+/* K3-09 M-INST7: a glob over "$*" cannot tell the two moves apart that both carry a «.runtime.old.<pid>» argument —
+   `mv $PREFIX/runtime <about>/.runtime.old.<pid>` (the move-aside) and cleanup's `mv <about>/.runtime.old.<pid>
+   $PREFIX/runtime` (the restore). keying on "$*" also hit cleanup's own restore, so the «aside» case was ambiguous.
+   This shim matches the exact source install.sh passes for the move-aside plus a .runtime.old.<pid> destination, nothing
+   else. */
+function asideShim(prefix, body) {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\nisold=0\ncase "$2" in\n  */.runtime.old.*) isold=1 ;;\nesac\n` +
+    `if [ "$1" = ${shq(`${prefix}/runtime`)} ] && [ "$isold" = 1 ]; then\n${body}\nfi\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/* The generated menu entry is renamed with `mv -f <apps>/.new.<pid>.com.abitog.Koda.desktop
+   <apps>/com.abitog.Koda.desktop`. That basename ALSO travels through the install-files loop as
+   `<prefix>/com.abitog.Koda.desktop.new.<pid>` (the staged template), so a bare glob on "$*" hits the wrong move: this
+   shim keys on the source argument living in the applications dir. */
+function desktopRenameShim(apps, body) {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'mv'), `#!/bin/sh\ncase "$2" in\n  ${shq(`${apps}/.new.`)}*${shq('.com.abitog.Koda.desktop')})\n${body}\n    ;;\nesac\nexec ${realMv} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+/* The user's Ctrl-C/SIGTERM arrives on the command boundary install.sh is stuck on: the rename is already done when the
+   trap runs, so the state under test does not depend on the moment dash/bash choose to run a deferred handler, and no
+   child of the shim can touch the tree after the installer has exited. */
+const signAfterRename = signo => `    ${realMv} "$@"; rc=$?\n    kill -${signo} "$PPID" 2>/dev/null\n    sleep 0.3\n    exit $rc`;
+// The swap can stop in two places: the rename does not happen, or it happens and the shell is told it failed (the new
+// runtime is then already in place and the restore has to REPLACE it instead of nesting itself inside it).
+const FAIL_BEFORE_RENAME = '    echo "mv: cannot move: Permission denied" >&2\n    exit 1';
+const FAIL_AFTER_RENAME = `    ${realMv} "$@"\n    echo "mv: cannot move: Permission denied" >&2\n    exit 1`;
+const runSh = (sh, st, e, bin) => cp.spawnSync(sh, [SCRIPT, st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root],
+  { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: e.home } });
+/* Every case needs an install whose PREFIX/runtime is the OLD runtime that must come back. One real install seeds them
+   all (a full run per case would cost ~1.5 s each and this check has a wall-clock cap in run-node-checks.cjs) and the
+   marker makes «the old runtime» distinguishable from the new one, which comes from the same stage and would otherwise
+   be byte-identical (runtime/ is the one unenumerated dir). */
+let SEED = null;
+function seededInstall() {
+  if (!SEED) {
+    const st = stage(), e = env();
+    assert.equal(install(st, e).status, 0);
+    fs.writeFileSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER'), 'the previous runtime\n', { mode: 0o600 });
+    SEED = { st, prefix: e.prefix, apps: e.apps };
+  }
+  return SEED;
+}
+function copyInstall(seed) {
+  const e = env();
+  fs.mkdirSync(path.dirname(e.prefix), { recursive: true });
+  for (const [from, to] of [[seed.prefix, e.prefix], [seed.apps, e.apps]]) {
+    fs.cpSync(from, to, { recursive: true });
+    // cpSync creates the directories with the PROCESS umask, not the source mode (this host: 0002 -> group writable),
+    // so the copy would fail checkInstalledLayout. Give every copied path the mode its source has.
+    const sameModes = (a, b) => {
+      const st = fs.statSync(a);
+      fs.chmodSync(b, st.mode & 0o777);
+      if (!st.isDirectory()) return;
+      for (const n of fs.readdirSync(a)) sameModes(path.join(a, n), path.join(b, n));
+    };
+    sameModes(from, to);
+  }
+  return e;
+}
+function assertRuntimeRolledBack(e, before, label) {
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'runtime')), false, `${label}: the new runtime is never nested inside runtime/`);
+  assert.deepEqual(runtimeTempLeftovers(e), [], `${label}: no .runtime.new.<pid>/.runtime.old.<pid> left beside the prefix`);
+  assert.equal(treeBytes(path.join(e.prefix, 'runtime')), before, `${label}: the OLD runtime/ is back byte-identical (marker and all)`);
+}
+
+// K3-09 M-INST6 finding 2 (verifier L41): the restore path of cleanup had no test at all. A failure AFTER the
+// old runtime was moved aside and BEFORE the new one is in place must put the OLD runtime back (not leave runtime/
+// missing, not leave the dotted temp dirs behind), and the prefix must stay installable. It comes first because it
+// exercises the primitive the signal test below builds on.
+test('M-INST6: a failure after the old runtime was moved aside and before the new one was in place puts the OLD runtime back', () => {
+  const seed = seededInstall();
+  const e = copyInstall(seed);
+  const before = treeBytes(path.join(e.prefix, 'runtime'));
+  for (const [variant, body] of Object.entries({ 'the rename never happens': FAIL_BEFORE_RENAME, 'the rename happens and the shell is told it failed': FAIL_AFTER_RENAME })) {
+    const env = variant === 'the rename never happens' ? e : copyInstall(seed);
+    const bytes = variant === 'the rename never happens' ? before : treeBytes(path.join(env.prefix, 'runtime'));
+    const r = runSh('sh', seed.st, env, mvShim('*.runtime.new.*', body));
+    assert.equal(r.status, 1, `${variant}: ${r.stderr}${r.stdout}`);
+    assert.match(r.stderr, /cannot move the extracted runtime into/, `${variant}: the run aborted at exactly that rename`);
+    assertRuntimeRolledBack(env, bytes, variant);
+    assert.deepEqual(L.checkInstalledLayout(env.prefix), [], `${variant}: the restored install still verifies`);
+  }
+  // and a plain install afterwards still works, replacing the restored old runtime with the new one
+  const again = install(seed.st, e);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), []);
+  assert.ok(fs.existsSync(path.join(e.prefix, 'runtime', 'node')), 'the new runtime is installed');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER')), false, 'the old runtime was replaced, not merged');
+  assert.deepEqual(runtimeTempLeftovers(e), []);
+});
+
+// K3-09 M-INST6 finding 1: under dash the handler runs and the script CONTINUES; the run must abort and leave the old
+// runtime untouched instead.
+test('M-INST6: a SIGINT/SIGTERM delivered mid-install (sh = dash) aborts non-zero and never nests the new runtime inside runtime/', () => {
+  const seed = seededInstall();
+  const probe = cp.spawnSync('sh', ['-c', 'command -v dash'], { encoding: 'utf8' });
+  const dashPresent = probe.status === 0 && probe.stdout.trim() !== '';
+  // K3-09 M-INST7: the exit code is part of the contract (128+signal), not just «non-zero»: a trap that cleans up and
+  // then lets the script go on can still end non-zero for an unrelated reason.
+  const runs = [
+    { sh: 'sh', signo: 'INT', phase: 'aside', code: 130 },    // the documented window: right after the old runtime was moved aside
+    { sh: 'sh', signo: 'TERM', phase: 'move-in', code: 143 },  // the new runtime already in place: the restore must replace it
+  ];
+  // and the `dash` binary invoked by name, explicitly (on macOS /bin/sh is bash and there is no dash: the two runs above
+  // are then bash's own semantics). One case each, not the full matrix: every case is a full install run and this check
+  // has a wall-clock cap in run-node-checks.cjs.
+  if (dashPresent) runs.push({ sh: 'dash', signo: 'INT', phase: 'move-in', code: 130 });
+  for (const { sh, signo, phase, code } of runs) {
+    const label = `${sh}: SIG${signo} on the ${phase} rename`;
+    const e = copyInstall(seed);
+    const before = treeBytes(path.join(e.prefix, 'runtime'));
+    const bin = phase === 'aside' ? asideShim(e.prefix, signAfterRename(signo)) : mvShim('*.runtime.new.*', signAfterRename(signo));
+    const r = runSh(sh, seed.st, e, bin);
+    assert.equal(r.status, code, `${label}: the interrupted install must clean up and exit ${code} = 128+SIG${signo}, not go on installing: ${r.stdout}${r.stderr}`);
+    assertRuntimeRolledBack(e, before, label);
+    assert.deepEqual(L.checkInstalledLayout(e.prefix), [], `${label}: the prefix is still a verifying layout`);
+  }
+});
+
+// K3-09 M-INST7 (verifier FAIL on M-INST6): cleanup restored with `if [ -d "$RUNTIME_OLD" ]`, so ANY directory named
+// «.runtime.old.<pid>» counted as the one THIS run had moved aside. A run killed by SIGHUP/SIGQUIT/SIGKILL (there was no
+// trap for HUP/QUIT, so closing the terminal killed it without cleanup) leaves that name behind; a later run that gets the
+// SAME pid (pid reuse) and then fails BETWEEN «the chain passed» and the swap — here the .desktop rename fails — deleted
+// the WORKING PREFIX/runtime and put the stale directory in its place. The other, older half of the same defect: the
+// move-aside `mv "$PREFIX/runtime" "$RUNTIME_OLD"` also NESTS when that name already exists, so an interrupt on the
+// move-in left runtime/{STALE, runtime/}. Ownership is now explicit (only the mv this run performed arms the restore) and
+// the swap refuses to start when the name a killed run left behind is already there.
+const STALE_BODY = 'stale from a killed run\n';
+/* What a stale «.runtime.old.<pid>» holds when nothing touched it: its one file and no nested runtime/. */
+const STALE_TREE = `/STALE ${sha(Buffer.from(STALE_BODY))}`;
+/* Runs install.sh with the stale directory ALREADY in place under the pid the installer is about to have: the wrapper
+   creates it under $$ and then `exec`s the installer, so the pid never changes (this is what pid reuse reaches). */
+function runWithStaleOld(sh, st, e, bin) {
+  const dir = `${path.dirname(e.prefix)}/.runtime.old.$$`;
+  const wrapper = `mkdir -p "${dir}" || exit 9\nprintf '%s' ${shq(STALE_BODY)} > "${dir}/STALE" || exit 9\nexec "$0" "$@"`;
+  return cp.spawnSync('sh', ['-c', wrapper, sh, SCRIPT, st, '--prefix', e.prefix, '--applications-dir', e.apps, '--project-root', e.root],
+    { encoding: 'utf8', env: { PATH: `${bin}:${process.env.PATH}`, HOME: e.home } });
+}
+/* The stale directory is not ours: it must come out exactly as the killed run left it (never restored into the prefix,
+   never nested into, never removed). It is also the only dotted temp name allowed to stay beside the prefix here. */
+function assertStaleLeftAlone(e, label) {
+  const left = runtimeTempLeftovers(e);
+  assert.equal(left.length, 1, `${label}: only the stale dir a killed run left is beside the prefix (got ${left.join(', ') || 'nothing'})`);
+  assert.match(left[0], /^\.runtime\.old\.\d+$/, `${label}: the stale name is still the stale one (${left[0]})`);
+  assert.equal(treeBytes(path.join(path.dirname(e.prefix), left[0])), STALE_TREE, `${label}: the stale dir is untouched (no nested runtime/)`);
+}
+
+// M-INST7 case (a): exactly the verifier's repro (stale same-pid name + a failing .desktop rename, i.e. a failure after
+// CLEAN_OK=1 and before the swap). The ownership flag alone decides this one: the swap is never reached.
+test('M-INST7: a failure after the chain passed but before the swap never replaces the WORKING runtime with a stale «.runtime.old.<pid>» left by a killed run', () => {
+  const seed = seededInstall();
+  const e = copyInstall(seed);
+  const before = treeBytes(path.join(e.prefix, 'runtime'));
+  const r = runWithStaleOld('sh', seed.st, e, desktopRenameShim(e.apps, FAIL_BEFORE_RENAME));
+  assert.equal(r.status, 1, `the run aborted at the .desktop rename: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /cannot move: Permission denied/, 'it is the .desktop rename that failed, after the chain passed and before the swap');
+  assert.equal(treeBytes(path.join(e.prefix, 'runtime')), before, 'the working runtime/ is byte-identical: not deleted, not replaced by the stale dir');
+  assert.ok(fs.existsSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER')), 'the marker of the old runtime is still there');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'STALE')), false, 'the stale dir did not land inside runtime/');
+  assertStaleLeftAlone(e, 'stale + .desktop failure');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), [], 'the prefix still holds a verifying install');
+  // a stale name carrying ANOTHER pid is never ours: a plain run installs normally and leaves it exactly where it is
+  const again = install(seed.st, e);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'OLD-RUNTIME-MARKER')), false, 'the new runtime is installed');
+  assertStaleLeftAlone(e, 'stale (another pid) + a plain run');
+});
+
+// M-INST7 case (b): the nesting half. Before the fix this run moved PREFIX/runtime INTO the existing stale dir and, with
+// the interrupt on the move-in, restored the two of them over the prefix (runtime/{STALE, runtime/}).
+test('M-INST7: with the stale name in place the swap refuses to start, so an interrupt on the move-in rename can never nest a runtime inside runtime/', () => {
+  const seed = seededInstall();
+  const e = copyInstall(seed);
+  const before = treeBytes(path.join(e.prefix, 'runtime'));
+  const r = runWithStaleOld('sh', seed.st, e, mvShim('*.runtime.new.*', signAfterRename('INT')));
+  assert.equal(r.status, 1, `refused before anything was moved: ${r.stdout}${r.stderr}`);
+  assert.match(r.stderr, /already exists/, 'the refusal names the stale directory');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'runtime')), false, 'no runtime nested inside runtime/');
+  assert.equal(fs.existsSync(path.join(e.prefix, 'runtime', 'STALE')), false, 'the stale dir was not restored over the working runtime');
+  assert.equal(treeBytes(path.join(e.prefix, 'runtime')), before, 'the working runtime/ is byte-identical');
+  assertStaleLeftAlone(e, 'stale + SIGINT on the move-in');
+  assert.deepEqual(L.checkInstalledLayout(e.prefix), [], 'the prefix still holds a verifying install');
+});
+
+// M-INST7 case (c): closing the terminal (SIGHUP) or SIGHUP's cousin SIGQUIT killed the installer without cleanup — that
+// is exactly how a stale «.runtime.old.<pid>» appears. Both signals now clean up and exit 128+signal.
+test('M-INST7: SIGHUP and SIGQUIT mid-swap (dash) clean up and exit 129/131, putting the old runtime back', () => {
+  const seed = seededInstall();
+  const probe = cp.spawnSync('sh', ['-c', 'command -v dash'], { encoding: 'utf8' });
+  const dashPresent = probe.status === 0 && probe.stdout.trim() !== '';
+  const sh = dashPresent ? 'dash' : 'sh'; // on macOS /bin/sh is bash and there is no dash: bash's own semantics then
+  const runs = [
+    { signo: 'HUP', phase: 'aside', code: 129 },
+    { signo: 'QUIT', phase: 'move-in', code: 131 },
+  ];
+  for (const { signo, phase, code } of runs) {
+    const label = `${sh}: SIG${signo} on the ${phase} rename`;
+    const e = copyInstall(seed);
+    const before = treeBytes(path.join(e.prefix, 'runtime'));
+    const bin = phase === 'aside' ? asideShim(e.prefix, signAfterRename(signo)) : mvShim('*.runtime.new.*', signAfterRename(signo));
+    const r = runSh(sh, seed.st, e, bin);
+    assert.equal(r.status, code, `${label}: must clean up and exit ${code} = 128+SIG${signo}: ${r.stdout}${r.stderr}`);
+    assertRuntimeRolledBack(e, before, label);
+    assert.deepEqual(L.checkInstalledLayout(e.prefix), [], `${label}: the prefix is still a verifying layout`);
   }
 });
 

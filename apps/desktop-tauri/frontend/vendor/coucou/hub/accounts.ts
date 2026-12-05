@@ -22,7 +22,7 @@ export async function renderAccounts({ invoke, V, listen, timers, page = 'all', 
   if (chat) root.style.setProperty('display', 'contents');
   const agent = (p: any) => call('agent_action', p);
   let state: any = null, owned: any = null, form: HTMLElement | null = null, generation = 0;
-  let saving = false, busy = false, daemonBusy = false, login: any = null, pendingLogin: any = null;
+  let saving = false, busy = false, retrying = false, login: any = null, pendingLogin: any = null;
   let filter = '', flow: HTMLElement | null = null, flowKey = '', waiting: any = null, lastKey = '';
   let keyPresence: any = null, keyBusy = '', keyError = '';
   const keys = h('section', {});
@@ -141,28 +141,27 @@ export async function renderAccounts({ invoke, V, listen, timers, page = 'all', 
     if (keyError) keys.append(note(keyError));
   }
   function paint() {
-    const key = JSON.stringify([state,owned,!!form,generation,saving,daemonBusy,login,pendingLogin,filter]);
+    const key = JSON.stringify([state,owned,!!form,generation,saving,retrying,login,pendingLogin,filter]);
     if (key === lastKey) return; lastKey = key;
     const restores = [root, ...slots].map(preserveFocus);
     clear(root); for (const target of slots) clear(target);
-    const conn = V.connectionView(state), d = V.daemonRestartView(daemonBusy);
-    const restart = action(d.action.label, () => {
-      if (daemonBusy) return; daemonBusy = true; paint();
-      work(() => call('daemon_action', { action: 'restart' }), result => { message.textContent = V.daemonRestartOutcome(result).say; work(() => agent({ action: 'view' }), apply); }).finally(() => { daemonBusy = false; if (s.alive()) paint(); });
-    }, daemonBusy);
-    // #503 S26 (Opción A): the engine's state comes FIRST, as icon + word, with «Reintentar» on a failure. Same closed
-    // restart command; the manual restart row stays below for a healthy engine.
-    const failing = !!conn && ['lost', 'refused', 'bad_session'].includes(conn.kind);
+    const conn = V.connectionView(state), d = V.motorRowView();
+    // #503 S26 (Opción A) · K3-09 M6a-2: the engine's state comes FIRST, as icon + word, with «Reintentar» on a failure.
+    // There is NO restart control: Koda does not start, stop or relaunch the engine (it is a service of its own), so the
+    // one action that exists is the closed `refresh` of the connection.
+    // K3-09 M6a-3 (native review R1-001/R3-001): the view-model owns WHICH states can be retried, so «Sin motor»
+    // (`no_daemon`) gets «Reintentar» too — a person with no engine has exactly one thing to do. A wait never does.
+    const retryView = conn?.retry || null;
     const engineWord = !conn ? ['on', '●', 'Motor corriendo'] : conn.kind === 'connecting' ? ['busy', '…', 'Conectando'] : conn.kind === 'no_daemon' ? ['off', '○', conn.word] : ['error', '✗', conn.word];
-    const retry = failing ? action('Reintentar', () => {
-      if (daemonBusy) return; daemonBusy = true; paint();
-      work(() => call('daemon_action', { action: 'restart' }), result => { message.textContent = V.daemonRestartOutcome(result).say; work(() => agent({ action: 'view' }), apply); }).finally(() => { daemonBusy = false; if (s.alive()) paint(); });
-    }, daemonBusy) : null;
+    const retry = retryView ? action(retryView.label, () => {
+      if (retrying) return; retrying = true; paint();
+      work(() => agent(V.retryPayload()), next => { apply(next); const c = V.connectionView(next); message.textContent = c ? c.word : 'Motor conectado.'; }).finally(() => { retrying = false; if (s.alive()) paint(); });
+    }, retrying) : null;
     const engine = h('div', { id: 'engine-status', class: `engine-status ${engineWord[0]}`, role: 'status', 'aria-live': 'polite' },
       h('span', { class: 'state-ico', 'aria-hidden': 'true', text: engineWord[1] }), h('span', { class: 'state-word', text: engineWord[2] }),
-      ...(conn?.aria && conn.kind !== 'connecting' ? [h('span', { class: 'hint', text: conn.aria.replace(/^[^:]+: /, '') })] : []), ...(retry ? [retry] : chat ? [restart] : []));
+      ...(conn?.aria && conn.kind !== 'connecting' ? [h('span', { class: 'hint', text: conn.aria.replace(/^[^:]+: /, '') })] : []), ...(retry ? [retry] : []));
     if (page !== 'integrations') root.append(engine);
-    if (!chat && page !== 'integrations') root.append(section('Motor', row(d.rowTitle, conn?.aria || d.rowSub, restart)));
+    if (!chat && page !== 'integrations') root.append(section('Motor', row(d.rowTitle, conn?.aria || d.rowSub, retry)));
     const ownedSec = chat ? notchCard('Otros endpoints') : section('Configuración de proveedores');
     if (form) ownedSec.append(card(form));
     else if (!owned) ownedSec.append(note('El almacén de cuentas no está disponible. No se modificó ninguna cuenta.'));

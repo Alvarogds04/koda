@@ -10,10 +10,11 @@ only there (it removes the runner's Node; nothing is restored):
       then fail in a fresh login-free shell;
   (i) install: the .app is copied from the read-only mounted .dmg with ditto (what a person does);
   (s) start: the INSTALLED binary with a Finder-minimal environment (PATH=/usr/bin:/bin:/usr/sbin:/sbin, a
-      private HOME) reaches «koda-daemon: running»: the daemon only says that after Koda's own Pi answered
-      its first RPC get_state (a model-free round-trip). The daemon process's executable must be
-      <App>.app/Contents/Resources/runtime/node (`ps -o comm=`);
-  (t) status: the installed `daemon status`, run by that bundled node, reports running:true.
+      private HOME) starts and STAYS UP on a machine with no Node and no Pi anywhere. K3-09 M6c-2: the
+      «koda-daemon: running» line and its `ps -o comm=` proof are REMOVED with the retired daemon tree
+      (the gap they leave in the K2-02 proof is DEUDA-0.3);
+  (t) status: REMOVED (K3-09 M6c-2): it ran the retired daemon CLI. What replaces it is the packaging
+      assertion that the installed .app carries no retired daemon CLI at all.
 S3 (no pi.dev) is proven for macOS by apps/desktop-daemon/test/pi-offline.test.cjs in the node-suites job (real
 Pi 1.4.0 launched with Koda's environment and a network recorder); macOS has no free connect() tracer usable here.
 """
@@ -30,15 +31,6 @@ def report(part, ok, detail):
     print(f"{'PASS' if ok else 'FAIL'} ({part}) {detail}", flush=True)
     if not ok:
         sys.exit(1)
-
-
-def wait_for(predicate, seconds):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.5)
-    return predicate()
 
 
 def main():
@@ -116,20 +108,23 @@ def main():
         process = subprocess.Popen([str(app / "Contents/MacOS/koda")], cwd="/", env=env, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        ready = wait_for(lambda: "koda-daemon: running (pid " in log_path.read_text(), 180)
+        # K3-09 M6c-2: REMOVED — the «koda-daemon: running (pid …)» ready line, the pid and its `ps comm` proof that it
+        # ran on <app>/Contents/Resources/runtime/node. Koda no longer ships or spawns desktop-daemon/src/cli.cjs
+        # (M6a/M6b removed every spawn, M6c-1 stopped staging the tree), so there is no app-owned daemon to point at;
+        # the gap this leaves in the K2-02 «no Node, no Pi» proof is recorded in DEUDA-0.3. What this smoke still proves
+        # is that the app installs from the dmg and RUNS on a machine with no Node and no Pi anywhere.
+        time.sleep(20)
         text = log_path.read_text()
-        report("s", ready and "island host: no_daemon" not in text,
-               "the daemon reported running" if ready else f"no daemon ready line; log tail: {text[-1500:]}")
-        pid = text.split("koda-daemon: running (pid ", 1)[1].split(")", 1)[0]
-        comm = subprocess.run(["/bin/ps", "-o", "comm=", "-p", pid], capture_output=True, text=True).stdout.strip()
-        report("s", os.path.realpath(comm) == os.path.realpath(str(runtime_node)),
-               f"the app-owned daemon (pid {pid}) runs on {comm}, expected {runtime_node}")
+        alive = process.poll() is None
+        report("s", alive, "the installed app ran for 20 s with no Node and no Pi on the machine (its daemon ready line is REMOVED — DEUDA-0.3)"
+               if alive else f"the installed app exited with no Node on the machine: {text[-1500:]}")
 
-        # (t) status through the bundled node
-        status = subprocess.run([str(runtime_node), str(app / "Contents/Resources/desktop-daemon/src/cli.cjs"), "status"],
-                                env=env, capture_output=True, text=True, timeout=60)
-        report("t", status.returncode == 0 and '"running":true' in status.stdout,
-               "installed daemon status: running:true" if status.returncode == 0 else f"status exit {status.returncode}: {status.stderr[-500:]}")
+        # (t) K3-09 M6c-2: REMOVED — `<app>/Contents/Resources/runtime/node …/desktop-daemon/src/cli.cjs status`. That CLI
+        # is not shipped any more, so there is no installed daemon status to ask; the bundled runtime is proven by (i)
+        # here and by ci/public/smoke-macos.py. What replaces the removed proof is the packaging assertion: the installed
+        # .app carries no retired daemon CLI at all.
+        report("t", not (app / "Contents/Resources/desktop-daemon/src/cli.cjs").exists(),
+               "the installed .app carries no retired daemon CLI (its status proof is REMOVED — DEUDA-0.3)")
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, 15)

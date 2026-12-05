@@ -88,31 +88,25 @@ try {
     $island = Start-Process -FilePath (Join-Path $install 'koda.exe') -WorkingDirectory $privateHome -PassThru `
         -RedirectStandardOutput (Join-Path $root 'no-node.stdout.log') -RedirectStandardError $islandErr
     try {
-        $deadline = [DateTime]::UtcNow.AddSeconds(180)
-        $daemonPid = $null
+        # K3-09 M6c-2: REMOVED — «koda-daemon: running (pid …)», the daemon exe check ($runtimeNode) and the installed
+        # `daemon status` run by the bundled node.exe. Koda no longer ships or spawns desktop-daemon/src/cli.cjs (M6a/M6b
+        # removed every spawn, M6c-1 stopped staging the tree), so there is no app-owned daemon to start; the gap this
+        # leaves in the K2-02 «no Node, no Pi» proof is recorded in DEUDA-0.3. What this smoke still proves with the
+        # machine's Node and Pi quarantined is that the installed app RUNS on its own bundled runtime (the node/ffmpeg/
+        # yt-dlp pin above, and the process staying up below) and that the retired daemon CLI is not installed at all.
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
         do {
             Start-Sleep -Milliseconds 500
             $text = if (Test-Path -LiteralPath $islandErr) { Get-Content -Raw -LiteralPath $islandErr } else { '' }
-            if ($text -match 'koda-daemon: running \(pid (\d+)\)') { $daemonPid = [int]$Matches[1]; break }
             if ($island.HasExited) { break }
         } while ([DateTime]::UtcNow -lt $deadline)
-        if ($null -eq $daemonPid) { throw "Installed island did not start its daemon with no Node on the machine:`n$text" }
-        if ($text -match 'island host: no_daemon') { throw 'Installed island reported no_daemon' }
-        $daemonExe = (Get-Process -Id $daemonPid).Path
-        if ($daemonExe -ne $runtimeNode) { throw "Daemon runs on '$daemonExe', expected $runtimeNode" }
-        Write-Host "PASS the installed daemon (pid $daemonPid) runs on $daemonExe with no Node and no Pi on the machine"
-        $status = & $runtimeNode (Join-Path $install 'desktop-daemon/src/cli.cjs') status
-        if ($LASTEXITCODE -ne 0 -or -not ($status -match '"running":true')) { throw "Installed daemon status failed: $status" }
-        Write-Host 'PASS installed daemon status (run by the bundled node.exe): running:true'
+        if ($island.HasExited) { throw "Installed island exited with no Node on the machine:`n$text" }
+        Write-Host 'PASS the installed island ran with no Node and no Pi on the machine (its daemon ready line is REMOVED — DEUDA-0.3)'
+        if (Test-Path -LiteralPath (Join-Path $install 'desktop-daemon/src/cli.cjs')) { throw 'Installed app carries the retired daemon CLI' }
+        Write-Host 'PASS the retired daemon CLI is not installed (its status proof is REMOVED — DEUDA-0.3)'
     } finally {
         if (-not $island.HasExited) { $island.Kill($true) }
         [void]$island.WaitForExit(15000)
-        # The uninstaller must not race a daemon that still holds runtime\node.exe open.
-        if ($null -ne $daemonPid) {
-            $gone = [DateTime]::UtcNow.AddSeconds(30)
-            while ((Get-Process -Id $daemonPid -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $gone) { Start-Sleep -Milliseconds 250 }
-            if (Get-Process -Id $daemonPid -ErrorAction SilentlyContinue) { Stop-Process -Id $daemonPid -Force }
-        }
     }
     # Preserving uninstall: the guarded recursive removal takes $INSTDIR\runtime with it.
     $uninstaller = Start-Process -FilePath (Join-Path $install 'uninstall.exe') -ArgumentList '/S' -PassThru -Wait

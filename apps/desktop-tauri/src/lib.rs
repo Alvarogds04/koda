@@ -13,8 +13,54 @@
 //! headless); `main.rs` is the Tauri wiring and `probe.rs` its read-back
 //! script.
 
+/// AC-08/K-C (S2, S6): the switch for the OLD engine path of agent requests — the QP/1 question lane
+/// inside the receiver. The human decided (21 Nov) that this path is DISABLED, not deleted: nothing is
+/// removed and nothing is uninstalled, so setting this to exactly `1` restores every part of it.
+///
+/// K3-09 M6b-1: the `<runtime>/endpoint.json` handoff this switch also gated is GONE — Koda publishes no
+/// agent-notice endpoint any more (the engine is the only publisher). The question lane stays behind this
+/// switch until M7 removes it, so the switch keeps its name, its exact-`1` rule and this crate-root home.
+pub const LEGACY_AGENT_REQUESTS_ENV: &str = "KODA_LEGACY_AGENT_REQUESTS";
+
+/// The switch as a pure function of one value: unit-testable without touching the process environment.
+/// Only the exact value `1` turns the legacy path on; unset, empty, `0` and `true` are off.
+pub fn legacy_agent_requests_switch(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Is the legacy agent-request path enabled on this run? OFF by default: Koda answers agent requests
+/// through jesscore, and the old path is disabled (not deleted) behind this one reversible switch.
+pub fn legacy_agent_requests_enabled() -> bool {
+    legacy_agent_requests_switch(std::env::var(LEGACY_AGENT_REQUESTS_ENV).ok().as_deref())
+}
+
+/// AC-08/K-F (S2, S6; human decision, 22 Nov, carried from jesscore): the switch for the OLD Pi extension install — the
+/// `~/.pi/agent/extensions/koda-island` folder (and a 0.1 `abito-island` beside it) that the harness installer owns.
+/// Koda stopped installing and managing it, and it is retired REVERSIBLY, exactly like [`LEGACY_AGENT_REQUESTS_ENV`]:
+/// no code is deleted and the folder on disk is never touched, so setting this to exactly `1` restores the installer.
+///
+/// The installer itself (`apps/desktop-harness/src/install-claude.cjs`) and the daemon (`src/agents.cjs`) read the
+/// same variable; here it only has to reach the node child that Settings spawns (`agents_direct::runtime`).
+pub const LEGACY_PI_EXTENSION_ENV: &str = "KODA_LEGACY_PI_EXTENSION";
+
+/// The switch as a pure function of one value: only the exact value `1` turns the legacy Pi install on; unset, empty,
+/// `0`, `true` and every near-miss are off. Same rule as [`legacy_agent_requests_switch`].
+pub fn legacy_pi_extension_switch(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
+/// Is the legacy Pi extension install enabled on this run? OFF by default: Koda no longer installs that extension.
+pub fn legacy_pi_extension_enabled() -> bool {
+    legacy_pi_extension_switch(std::env::var(LEGACY_PI_EXTENSION_ENV).ok().as_deref())
+}
+
 pub mod agentclient;
 pub mod agents_direct;
+pub mod agentkeeper;
+/// K3-09 M5e: the engine's NON-blocking agent notices (AC-07d). The pure fold the chat connection feeds with
+/// `notice` / `notice_cleared`, negotiated through `hello.caps ["notices"]` and `ready.features.notices`; without
+/// that answer the island behaves exactly as it did before this unit.
+pub mod enginenotices;
 /// K2-05 T4 U2: the island chat client (closed chat commands + the allowlisted
 /// chat view) — separate from agentclient by design; its transport is
 /// `agentconn::ChatConn`, a second connection with its own fold callback.
@@ -42,7 +88,6 @@ pub mod card;
 pub mod characterwin;
 pub mod chat;
 pub mod chatlane;
-pub mod chatsnapshot;
 pub mod core;
 pub mod desktop;
 pub mod failure;
@@ -67,12 +112,6 @@ pub mod fakemodel;
 pub mod flow;
 pub mod dictation_cmd;
 pub mod geometry;
-// HU-068: macOS publishes the same Unix-socket handoff as Linux (it has a receiver since M-T1); only Windows has none.
-#[cfg(unix)]
-pub mod handoff;
-#[cfg(not(unix))]
-#[path = "handoff_unavailable.rs"]
-pub mod handoff;
 pub mod hotkey;
 pub mod http;
 pub mod identity;
@@ -95,6 +134,17 @@ pub mod legacy_conversations;
 pub mod legacy_identity;
 pub mod legacy_recap;
 pub mod secrets;
+/// K3-09 M3 (S1): the ONE-TIME move of the island's keychain Telegram triple to the engine's SecretStore
+/// (presence-only `secret_status`, one `telegram_session_restore`, deletions only after the engine proved it kept the
+/// session). Pure decision, no I/O: the host executes the actions (S2).
+pub mod telegrammigration;
+/// K3-09 M3 (S2b-2a): the HOST EXECUTOR that drives the pure migration against injected ports (keychain, engine,
+/// journal), with the per-island state file `<island>/telegram-migration.json`. Fixtures only in this slice: nothing is
+/// wired into `main.rs`/`settingshost.rs` yet (S2b-2b).
+pub mod telegrammigration_host;
+/// K3-09 M3 (S2b-2b-U1): the WIRE module — the settings view mapped to the executor's inputs (no guessed engine or
+/// Telegram state), the closed notice the page shows, and the `Engine` adapter over a real connection. Pure; U2 calls it.
+pub mod telegrammigration_wire;
 pub mod provider_oauth;
 pub mod gmail_oauth;
 pub mod gmail_api;

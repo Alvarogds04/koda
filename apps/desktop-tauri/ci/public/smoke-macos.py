@@ -5,6 +5,7 @@ Usage: python3 ci/public/smoke-macos.py /path/to/Koda.app /path/to/isolated-home
 Install Pi under <isolated-home>/.npm-global first and link Node in its bin/.
 Only disposable GitHub runner homes are supported; never run on a user's app.
 """
+import json
 import os
 import pathlib
 import subprocess
@@ -19,8 +20,22 @@ home = pathlib.Path(sys.argv[2]).resolve()
 binary = app / "Contents/MacOS/koda"
 pi = home / ".npm-global/bin/pi"
 assert binary.is_file() and pi.is_file()
-assert (app / "Contents/Resources/desktop-daemon/src/cli.cjs").is_file()
-assert (app / "Contents/Resources/desktop-harness/bin/koda-hook.cjs").is_file()
+# K3-09 M6c-2: the .app carries the island binary and the bundled runtime folder, and NONE of the 86 retired legacy
+# paths (the daemon, harness and Pi trees no longer ship). Those two files used to be asserted present here; the
+# assertion is now the opposite one, and the list comes from packaging/lib.cjs through the app's own bundled node
+# (one source of truth, never a second copy of the 88 paths in this script).
+_lib = pathlib.Path(__file__).resolve().parents[2] / "packaging" / "lib.cjs"
+_retired = subprocess.run(
+    [str(app / "Contents/Resources/runtime/node"), "-e",
+     f"require({json.dumps(str(_lib))}).RETIRED_ALL_FILES.forEach(f => console.log(f))"],
+    capture_output=True, text=True, timeout=60, check=True).stdout.split()
+_strays = [rel for rel in _retired if (app / "Contents/Resources" / rel).exists()]
+assert len(_retired) == 88, f"the frozen retirement list must hold every 0.2.x package file (88), got {len(_retired)}"
+assert not _strays, f"the .app still ships retired legacy paths: {_strays[:5]}"
+_resources = app / "Contents/Resources"
+_extra = [p.name for p in sorted(_resources.iterdir()) if p.name != "runtime" and not p.name.endswith(".icns")]
+assert not _extra, f"Contents/Resources holds {_extra}: only the bundled runtime/ (and the bundle icon) may be there"
+print(f"no retired legacy path in the .app ({len(_retired)} checked); Contents/Resources holds runtime/ only", flush=True)
 # Standard OS environment only: no project, socket, dev, agent or probe overrides.
 env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 for key in ("USER", "LOGNAME", "TMPDIR"):
@@ -51,41 +66,37 @@ def launch(name, while_running=None):
     return text
 
 
-def endpoint_published(pid):
-    # HU-068: the stable handoff Pi and the hooks read to find the island (it used to be a «no receiver» stub here)
-    import json
+def endpoint_not_published(pid):
+    # K3-09 M6b-1: Koda stopped publishing the legacy `<runtime>/endpoint.json` handoff, so the engine is the only
+    # publisher of agent-notice endpoints. Twenty seconds in, with the daemon ready, that file must NOT exist:
+    # this is the smoke half of the unit pin (`chathost_m6b_the_host_never_writes_the_legacy_endpoint_file`).
     runtime = pathlib.Path(env.get("TMPDIR") or tempfile.gettempdir()) / "koda"
     handoff = runtime / "endpoint.json"
-    assert handoff.is_file(), f"no endpoint.json in {runtime}: {sorted(p.name for p in runtime.iterdir())}"
-    assert handoff.stat().st_mode & 0o777 == 0o600, oct(handoff.stat().st_mode)
-    data = json.loads(handoff.read_text())
-    assert set(data) == {"v", "endpoint", "pid", "procStart"}, data
-    assert data["v"] == 1 and data["pid"] == pid, data
-    assert pathlib.Path(data["endpoint"]).is_socket(), data
-    assert data["procStart"].isdigit(), data
-    print("endpoint.json published:", data, flush=True)
+    names = sorted(p.name for p in runtime.iterdir()) if runtime.is_dir() else []
+    assert not handoff.exists(), f"Koda still publishes the retired handoff {handoff}: {names}"
+    print("endpoint.json not published (the engine owns agent-notice endpoints):", names, flush=True)
 
 
-healthy = launch("runtime-present", endpoint_published)
-assert "endpoint handoff not published" not in healthy, "the handoff must be published on macOS"
-assert "koda-daemon: running (pid " in healthy, "daemon never became ready"
+healthy = launch("runtime-present", endpoint_not_published)
+assert "endpoint handoff" not in healthy, "the retired handoff publication is gone from the binary"
+# K3-09 M6c-2 (F1): «koda-daemon: running (pid …)» is printed by nothing since M6a removed the app-owned daemon (only
+# apps/desktop-daemon/src/cli.cjs ever wrote it, and that CLI is not installed), so asserting it could never pass. What is
+# still provable — and cheap — is that the island stays up across the 20 s window `launch` holds it for and logs no panic.
 assert "KODA_DESKTOP_SOCKET=" in healthy, "notice transport never started"
 assert "no_daemon" not in healthy and "transport unavailable" not in healthy
-# K2-02: an installed Koda ships its own Node and Pi (Contents/Resources/runtime), so hiding the runner's Pi no longer
-# makes it «missing»: the daemon starts on the bundled one (smoke-macos-no-node.py proves that with both quarantined).
-# Its failure path is a BROKEN bundled runtime: discovery fails closed with bundled_runtime_invalid and the reinstall
-# sentence, never falls back to the runner's Node or Pi, and notices keep working (the transport starts apart from the
-# daemon). Twin of the Windows broken-runtime case (smoke-windows.ps1, f94afcd).
+assert not any(m in healthy.lower() for m in ("thread 'main' panicked", "panicked at", "fatal:")), "the island logged a panic"
+# K3-09 M6c-2 (F1): the island printed «island host: no_daemon (bundled_runtime_invalid)» and the reinstall sentence
+# until M6a removed the app-owned daemon; `src/` prints BOTH nowhere now, so an expectation on them can never pass. What is
+# still true and worth pinning: a missing bundled-runtime manifest must not take the app down, and notices keep working.
+# The diagnosis those lines used to prove is DEUDA-0.3.
 manifest = app / "Contents/Resources/runtime/koda-runtime.json"
 assert manifest.is_file(), f"no bundled runtime manifest at {manifest}"
 moved = manifest.with_name("koda-runtime.json.k2-02-smoke-moved")
 manifest.rename(moved)
 try:
     broken = launch("broken-runtime")
-    assert "island host: no_daemon (bundled_runtime_invalid)" in broken, "broken runtime was not identified"
-    assert "La instalación de Koda está dañada: volvé a instalar Koda." in broken
-    assert "KODA_DESKTOP_SOCKET=" in broken, "notices must work on a broken runtime"
-    assert "koda-daemon: running" not in broken, "daemon unexpectedly started on a broken bundled runtime"
+    assert "KODA_DESKTOP_SOCKET=" in broken, "notices must keep working without the bundled runtime manifest"
+    assert not any(m in broken.lower() for m in ("thread 'main' panicked", "panicked at", "fatal:")), "panic on a broken runtime"
 finally:
     moved.rename(manifest)
-print("macOS smoke: bundled daemon + notice transport ready; broken-runtime advice verified")
+print("macOS smoke: island runs on its bundled runtime, and survives a missing runtime manifest (diagnosis: DEUDA-0.3)")

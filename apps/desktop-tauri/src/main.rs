@@ -77,7 +77,7 @@ use koda_island::hotkey;
 use koda_island::geometry::{self, Edge, Rect};
 #[cfg(any(debug_assertions, feature = "probe"))]
 use koda_island::fakebridge;
-use koda_island::{approval, protocol, transport, workarea};
+use koda_island::{approval, enginenotices, protocol, transport, workarea};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
@@ -169,7 +169,6 @@ fn quit_clean(app: &AppHandle) {
     hotkeyhost::stop(app); // release the X11 grab before leaving
     settingshost::stop(app);
     close_transport(app);
-    app.state::<koda_island::daemonhost::HostSlot>().stop();
     app.exit(0);
 }
 
@@ -201,13 +200,11 @@ fn spawn_shutdown_watcher(app: AppHandle) {
         if QUITTING.swap(true, Ordering::SeqCst) {
             // A normal quit is already running: give it a moment, then leave.
             std::thread::sleep(Duration::from_millis(500));
-            app.state::<koda_island::daemonhost::HostSlot>().stop();
             std::process::exit(0);
         }
         approval::abort_lane(&app.state::<AppState>().approval);
         characterhost::shutdown(&app);
         close_transport(&app);
-        app.state::<koda_island::daemonhost::HostSlot>().stop();
         // Release the single-instance name before a hard exit (probe does the
         // same), so a later launch is never mistaken for a live one.
         tauri_plugin_single_instance::destroy(&app);
@@ -229,8 +226,6 @@ fn close_transport(app: &AppHandle) {
     };
     if let Err(error) = transport.close() {
         eprintln!("Private socket cleanup refused; inspect the local runtime directory.");
-    // P2: the stable pointer goes first, and only if it still names OUR socket.
-    koda_island::handoff::clear(transport.runtime(), transport.endpoint());
         eprintln!("transport cleanup: {error}");
     }
 }
@@ -277,7 +272,16 @@ fn start_transport(app: &AppHandle) {
     let connections_app = app.clone();
     let failure_app = app.clone();
     let question_app = app.clone();
+    // AC-08/K-C (S2, S6): the OLD engine path for agent requests is DISABLED, not deleted (human decision,
+    // 21 Nov). The one reversible switch at the crate root decides the QP/1 QUESTION lane inside the receiver;
+    // KODA_LEGACY_AGENT_REQUESTS=1 brings it back. K3-09 M6b-1: the `<runtime>/endpoint.json` handoff this
+    // switch used to gate is gone — Koda publishes no agent-notice endpoint any more, the engine does.
+    let legacy_agent_requests = koda_island::legacy_agent_requests_enabled();
+    if !legacy_agent_requests {
+        eprintln!("Agent requests are answered through jesscore; the legacy agent-request path is OFF (set KODA_LEGACY_AGENT_REQUESTS=1 to re-enable it).");
+    }
     let options = transport::TransportOptions::new(runtime, state.project.clone())
+        .legacy_questions(legacy_agent_requests)
         .on_notice(move |message| {
             if QUITTING.load(Ordering::SeqCst) {
                 return; // main.cjs: `if (!quitting)`
@@ -324,10 +328,6 @@ fn start_transport(app: &AppHandle) {
         Ok(transport) => {
             // Local address only; no received payloads or labels are logged.
             println!("KODA_DESKTOP_SOCKET={}", transport.endpoint().display());
-            // P2: a stable `<runtime>/endpoint.json` so local hooks need no exported env.
-            if let Err(error) = koda_island::handoff::publish(transport.runtime(), transport.endpoint()) {
-                eprintln!("endpoint handoff not published: {error}");
-            }
             *state.transport.lock().expect("transport lock") = Some(transport);
         }
         Err(error) => fail(error.to_string()),
@@ -398,6 +398,9 @@ struct AppState {
     facade: Mutex<Option<Value>>,
     /// M2: received notices (single store behind `snapshot().notices`).
     notices: Mutex<protocol::NoticeStore>,
+    /// K3-09 M5e: the engine's NON-blocking agent notices (`notice` / `notice_cleared`, AC-07d), fed by the chat
+    /// connection and appended to the island's own notice list.
+    engine_notices: Mutex<enginenotices::EngineNotices>,
     /// M2: handshaked Pi connections (transport `on_connections`).
     connections: AtomicU32,
     /// M2: `unavailable` flips true ONLY when the receiver could not start
@@ -770,6 +773,14 @@ fn build_snapshot(app: &AppHandle, state: &AppState) -> Value {
         }
         notices.into_iter().map(|notice| serde_json::to_value(notice).unwrap_or(Value::Null)).collect()
     };
+    // K3-09 M5e: the engine's own non-blocking notices, appended to the SAME island list (oldest first, its own replay
+    // order). Empty unless the engine negotiated `features.notices`, so an engine without the feature — and every
+    // island of today — publishes exactly the snapshot it published before. The merge adds no cross-lane suppression:
+    // M5f's session rule was rolled back by review (R4-001), so one agent event fed to both lanes can show twice (L49-1).
+    let notices = {
+        let mut engine = state.engine_notices.lock().expect("engine notices lock");
+        enginenotices::merge(notices, engine.view(now_ms() as u64))
+    };
     let ctx = host_ctx(app, state);
     let (bridge_status, card, request) = approval::snapshot_fields(&state.approval, &ctx);
     serde_json::to_value(desktop::Snapshot::new(
@@ -785,6 +796,23 @@ fn build_snapshot(app: &AppHandle, state: &AppState) -> Value {
         request,
     ))
     .unwrap_or(Value::Null)
+}
+
+/// K3-09 M5e: one event from the chat connection's notice lane, folded with the injected clock and published when the
+/// island's own list changed. Called from the reader thread (never the main thread), exactly like the legacy transport's
+/// own callbacks.
+pub(crate) fn apply_engine_notice_event(app: &AppHandle, event: enginenotices::Event<'_>) {
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let changed = {
+        let mut store = state.engine_notices.lock().expect("engine notices lock");
+        enginenotices::fold(&mut store, event, now_ms() as u64)
+    };
+    if changed {
+        publish(app, &state);
+    }
 }
 
 /// Publish on `desktop:state` with main.cjs `publish()` semantics: identical
@@ -1539,7 +1567,10 @@ fn dispatch_dismiss(
         return dispatch_verb(app, state, Action::Dismiss, None);
     };
     let now = now_ms() as u64;
-    let removed = state.notices.lock().expect("notices lock").dismiss_exact(&id, now);
+    let removed = state.notices.lock().expect("notices lock").dismiss_exact(&id, now)
+        // K3-09 M5e: an engine notice carries its own id (the engine's 64-hex sha256) and is dismissed through the same
+        // display-only verb; an id neither lane holds is still refused with zero mutation.
+        || state.engine_notices.lock().expect("engine notices lock").dismiss(&id);
     if !removed {
         return Err(BridgeError::denied("unknown notice id"));
     }
@@ -1785,12 +1816,18 @@ fn dispatch_action(
                 .snapshot(now)
                 .into_iter()
                 .next();
-            if let Some(notice) = first {
-                state.notices.lock().expect("notices lock").dismiss(
+            match first {
+                Some(notice) => state.notices.lock().expect("notices lock").dismiss(
                     &notice.id,
                     &notice.session_id,
                     now,
-                );
+                ),
+                // K3-09 M5e: the legacy lane has nothing to drop, so the × reaches the engine's own oldest notice —
+                // the row the human is actually looking at. With neither lane holding anything this is a no-op, as it
+                // always was.
+                None => {
+                    state.engine_notices.lock().expect("engine notices lock").dismiss_head(now);
+                }
             }
             publish(app, state);
             Ok(build_snapshot(app, state))
@@ -1946,14 +1983,6 @@ fn build_hooks(app: AppHandle) -> approval::SharedHooks {
 }
 
 fn main() {
-    // macOS S1: the same executable doubles as the host-lifetime sentinel (no GUI, no Tauri).
-    #[cfg(target_os = "macos")]
-    {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if args.first().map(String::as_str) == Some(koda_island::daemonhost::SENTINEL_FLAG) {
-            koda_island::daemonhost::sentinel_main(&args[1..]);
-        }
-    }
     // Heavy constraint (HANDOFF): GTK/Tao under Wayland cannot position a window
     // absolutely nor keep it always-on-top, so the island must run on
     // X11/XWayland. Force the GDK backend before GTK initialises, but only when
@@ -2030,6 +2059,7 @@ fn main() {
         rate: Mutex::new(bridge::RateLimiter::new()),
         facade: Mutex::new(None),
         notices: Mutex::new(protocol::NoticeStore::new(project.clone())),
+        engine_notices: Mutex::new(enginenotices::EngineNotices::new()),
         connections: AtomicU32::new(0),
         unavailable: AtomicBool::new(false),
         transport: Mutex::new(None),
@@ -2083,7 +2113,6 @@ fn main() {
         }))
         .plugin(navigation_lock())
         .manage(state)
-        .manage(koda_island::daemonhost::HostSlot::default())
         .invoke_handler(tauri::generate_handler![
             drag_press,
             drag_move,
@@ -2128,7 +2157,6 @@ fn main() {
             dictationhost::dictation_action,
             voicehost::voice_action,
             settingshost::settings_view,
-            settingshost::daemon_action,
             phonehost::phone_link_action,
             settingswindow::settings_window_action,
             specialistshost::specialists_action,
@@ -2305,6 +2333,8 @@ fn main() {
             // K2-05 T4 U3: the island chat talks to the daemon engine through ONE reconnecting
             // chat connection (the settings window keeps its own AgentConn).
             chathost::start_conn(&handle);
+            // K3-09 M5a: the settings/agents connection gets its own keeper too (it used to reconnect only on a page action).
+            settingshost::start_agent_keeper(&handle);
             // K2-03 T3 (S2, S4): delete the removed weekly Recap's data (exact files only), off the startup path.
             // K2-04 T6: that 0.1 file lives under the OLD identifier's folder, next to the new one.
             let data_dir = handle.path().app_local_data_dir().ok()
@@ -2323,19 +2353,26 @@ fn main() {
             install_shutdown_handlers();
             // Only the first instance reaches setup. Failure is optional and
             // never tears down the island; runtime errors reach agent:state.
-            // K2-06: the «screenshot my window» endpoint must exist before the daemon child reads its environment.
-            // `windowCapture` (off by default) is read on every call, so turning it off stops captures at once.
+            // K2-06: the «screenshot my window» endpoint (loopback URL + bearer). `windowCapture` (off by default) is
+            // read on every call, so turning it off stops captures at once.
+            // K3-09 M6a-3: the engine is a service now, so it is told where to listen through `<isla>/window-mcp.json`
+            // (0600, `{"url","token"}`), read by the engine ONCE at ITS start; published here, and again when capture is
+            // turned on at runtime (`settingshost::prefs_action`). A change or a moved port needs the engine restarted.
             {
                 let enabled_app = handle.clone();
-                koda_island::windowcapture::host::start(
+                // R1-002: a refused publication is NOT success — the closed code is said out loud, never the token.
+                if let Some(koda_island::windowcapture::host::Published::Refused(code)) = koda_island::windowcapture::host::start(
                     koda_island::windowcapture::host::system_desktop(),
                     std::sync::Arc::new(koda_island::windowcapture::host::AppDialogs(handle.clone())),
                     std::sync::Arc::new(move || settingshost::window_capture(&enabled_app.state::<AppState>().settings)),
-                );
+                ) {
+                    eprintln!("window-capture: window-mcp.json refused ({})", code.as_str());
+                }
             }
-            handle.state::<koda_island::daemonhost::HostSlot>().start();
+            // K3-09 M6a: nothing is spawned here any more. The engine (jesscore) is a service; Koda only connects to
+            // whoever owns the island's `session.json`, and with no engine it says «Sin motor» + «Reintentar».
             // K2 (S2/S3/S5): the phone link starts OFF and only opens its LAN port when the human turned it
-            // on; it hangs the phone off the daemon connection started just above, never a second one.
+            // on; it hangs the phone off the ONE agent connection (M6a: to the engine, never a child of ours).
             #[cfg(target_os = "linux")]
             phonehost::start(&handle);
             spawn_shutdown_watcher(handle.clone());
@@ -2367,7 +2404,6 @@ fn main() {
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 chathost::stop_conn(app);
-                app.state::<koda_island::daemonhost::HostSlot>().stop();
                 // The phone link's port closes with the app: nothing of ours outlives this process.
                 #[cfg(target_os = "linux")]
                 phonehost::stop(app);

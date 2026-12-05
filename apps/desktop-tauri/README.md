@@ -19,6 +19,14 @@ Focused check: `node test-node/character-states-check.cjs`. Debug-only browser p
 `tests/character-preview.html` (not shipped); use its manual next-frame control or each static pose.
 Node tests are not native clipping, motion/CPU or real producer-roundtrip proof.
 
+Every check at once, from the repo root: `node run-node-checks.cjs` — `--jobs N` runs N checks at once (default 1, in the
+selected order; each check keeps its own process, wall-clock cap and process-tree kill), and `--shard i/N` splits the set
+for CI. Exit code = number of failed checks. `--balanced` (with `--shard`) splits it by MEASURED time instead of position,
+over `test-node/check-timings.json` (check → seconds, 5 s for a check the table does not know), so the CI shards finish
+together: refresh the table with `node run-node-checks.cjs --jobs 1` on a 32-core Linux machine and turn each
+`ok   test-node/<file> (<secs>s)` line into `<file>: <ceil(secs)>`. `--no-browser` drops the checks that drive a real
+browser (except the platform-specific ones) — CI runs those on Linux only (human decision, 20-nov-2026).
+
 Unit **M1b** adds the host/bridge layer on top of the M1a skeleton: the
 `window.desktop.*` facade over Tauri invoke/events, the Electron validation
 gate ported to Rust with unit tests, lifecycle (single instance, work-area
@@ -229,13 +237,22 @@ Pi and the daemon are not involved: with no Pi (or no daemon) Claude Code and Co
 - `agent_action` takes `agents_list`, `hooks_preview`, `agent_connect`, `agent_disconnect` in `src/agents_direct.rs`
   (the page never asks the daemon for these; one owner, no daemon/direct race). Validation is the existing closed grammar
   (`agentclient::parse_ui_command`: allowlisted id, 64-hex plan hash).
-- Rust runs the bundled `desktop-daemon/src/agents-direct.cjs` with node (`daemonhost::discover("node")`; script beside the
-  installed daemon; never PATH/CWD/page paths; no shell; cleared environment). It drives the same `AgentsManager`
-  (preview → human confirm → plan-hash check → backup → apply → audit) and prints two closed frames, folded by
-  `agentclient::fold_direct` into `directAgents` / `directHooks` / `agentsRuntime`.
+- Rust runs the ENGINE's entry (`jesscore`), never a Koda copy: `<lib>/engine/src/agents-direct.cjs` with the node the
+  engine ships, `<lib>/runtime/node` (K3-09 M1). `<lib>` is `ABITO_ENGINE_DIR` when it is an absolute path, else the
+  documented prefix `~/.local/lib/abito-core` (`engine/docs/PROTOCOL.md`, «Engine locator and island directory»); a relative
+  or empty override is ignored rather than resolved against the CWD. Nothing here is a path from PATH, the CWD or the page,
+  and the engine derives its own hooks installer, so Koda passes none. No shell; cleared environment.
+  It drives the engine's `AgentsManager` (preview → human confirm → plan-hash check → backup → apply → audit) and prints two
+  closed frames, folded by `agentclient::fold_direct` into `directAgents` / `directHooks` / `agentsRuntime`.
 - Bounds: 60 s, 512 KiB of stdout, whole process tree killed on timeout, oversize, or a descendant keeping stdout open.
-- Missing Node.js reads «Falta Node.js» on each row (hooks are Node scripts); a failed run reads «No se pudo». Never «Falta Pi»
-  on this screen. The chat/engine diagnostics (`connectionView`) are unchanged.
+- Missing engine reads a closed `agentsRuntime` value the page already renders: `node_missing` when `<lib>/runtime/node` is not
+  there, `failed` when it is but the entry is not. `node_missing` reads «Falta jesscore» on every Agentes row (and «Falta jesscore para
+  cambiar los hooks…» after an action): Koda and jesscore ship together, so the person is never sent to install Node.js. A failed
+  run reads «No se pudo». Never «Falta Pi» on this screen. The chat/engine diagnostics (`connectionView`, which still speak of
+  Koda's own daemon) are unchanged.
+- AC-08/K-F stays Koda's: the engine has no Pi policy (`PROTOCOL.md`, «Pi policy»), so while `KODA_LEGACY_PI_EXTENSION` is off
+  (the default) a `pi` connect/disconnect runs NOTHING and the Pi row always reads `unavailable` / `legacy_pi_extension_off`.
+  That shim is retired with AC-08b (`abito-island` → `abito-pi`).
 
 ## Run
 
@@ -560,6 +577,94 @@ becomes exactly one notice. `pi-extension.ts` and `adapter.cjs` are
 unmodified. (The adapter's own opt-in loader would only accept the legacy
 `.runtime` or the Preview's root; the harness passes the runtime explicitly,
 which is what a Pi session wiring would do through `KODA_DESKTOP_SOCKET`.)
+
+### AC-08 — the legacy QP/1 question lane is OFF by default (one reversible switch)
+
+AC-08 (S2, S6; human decision, 21 Nov): Koda answers agent requests through
+**jesscore**, so the OLD engine path is **disabled, not deleted**. The switch
+`KODA_LEGACY_AGENT_REQUESTS` decides the QP/1 question lane inside the receiver
+(`TransportOptions::legacy_questions`, default `false`):
+
+- **Off (default).** A `questions_hello` is never decoded and is refused
+exactly like an unsubscribed question — no `questions_ready`, connection
+closed. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on the
+same socket is untouched, so notices keep working. The frontend needs no switch
+of its own: with no question ever admitted there is no pending card, no toast
+and no tray indicator to change.
+- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The QP/1 handshake and question admission
+come back exactly as they were. Only the exact value `1` turns them on; unset,
+empty, `0` or `true` are off. At startup the binary prints one line saying the
+legacy path is off and how to re-enable it.
+
+**K3-09 M6b-1 — Koda no longer publishes `<runtime>/endpoint.json`.** The
+legacy handoff that installed hooks and producers read to discover the island's
+socket is **gone** (`handoff.rs`, the non-Unix stub `handoff_unavailable.rs` and
+its 28 tests were deleted, and nothing in the startup path writes or clears
+that file):
+
+- **The engine is the only publisher** of agent-notice endpoints now, so Koda
+never competes for `endpoint.json` and there is no standby watcher any more
+(the publication that produced a `Standby` outcome no longer exists).
+- **Hooks that are already installed keep behaving exactly as they do today:**
+with the legacy switch off — the shipped state — they find no endpoint and exit
+`0` silently, leaving the agent on its own terminal prompt. Nothing is
+uninstalled and nothing on disk is touched.
+- **Honest next step:** reinstalling those hooks through the engine is a later
+unit (M6b-2), and the QP/1 question lane itself is removed in M7. Until then
+the lane above keeps working behind its switch.
+- The Windows only `%LOCALAPPDATA%\Koda\notices\endpoint.json` is a **different**
+file (pipe discovery for the Windows notices transport) and is untouched by
+this change.
+
+### AC-08b (K-F) — Koda no longer installs the Pi extension (same reversible shape)
+
+Human decision (22 Nov, carried from jesscore): Koda stops installing and
+managing `~/.pi/agent/extensions/koda-island` (and retiring a 0.1
+`abito-island`). **Retired, not deleted**, exactly like the switch above — one
+variable, `KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1`:
+
+- **Off (default).** `koda-hook install pi` answers the closed code
+  `legacy_pi_extension_off` and produces **no plan**, so no plan hash exists and
+  nothing can be applied; install **and** `--remove` are refused, which means
+  nothing writes, restores, updates or **removes** that folder and nothing
+  creates `~/.pi/agent/abito-backups`. The folder on disk is left byte-identical
+  (jesscore removes it after its live test). The daemon reports the Pi row as
+  `unavailable` with `detail: "legacy_pi_extension_off"` and refuses connect and
+  disconnect before spawning anything; Settings shows the row **disabled**
+  («Deshabilitado», «Pi ya no se instala desde Koda: lo gestiona jesscore.»), never
+  hidden and never with a button, in the same position and count as before. Since
+  K3-09 M1 the Settings rows come from the ENGINE's entry, which has no Pi policy
+  at all, so the same rule is enforced in Rust on that route: a `pi`
+  connect/disconnect spawns nothing and the Pi row is published disabled whatever
+  the engine says (`agents_direct::perform_with`).
+- **`KODA_LEGACY_PI_EXTENSION=1`.** The installer, its Windows twin and the
+  daemon-free route behave exactly as before. The daemon forwards the variable
+  into the installer's allowlisted environment, and
+  `agents_direct::runtime` forwards it into the daemon-free node child, both
+  only while it is on — off is the absence of the variable, so the child
+  environment never grows a value somebody could flip.
+- **Nothing is removed.** No code, payload or packaging changes; the shipped
+  `desktop-pi/` payload stays as it is, and `KODA_LEGACY_PI_EXTENSION=1`
+  restores the whole install path.
+
+Tests: `apps/desktop-harness/test/legacy-pi-extension.test.cjs` (the exact-value
+switch, the default refusal with a byte-identical folder and no plan hash, and
+the opt-in end to end), the `legacy Pi extension` cases in
+`apps/desktop-daemon/test/agents.test.cjs`, and `src/agents_direct_tests.rs` for
+the forwarding AND for the Rust-side rule the engine does not have (switch off:
+a `pi` mutation runs nothing and the row reads disabled), plus
+`tests/agents_direct_engine.rs`, which spawns the real engine entry and proves
+the retired folder is untouched. The legacy suites
+(`test/install-pi.test.cjs`, `test/win-install-fake.test.cjs`,
+`apps/desktop-daemon/test/agents.test.cjs`) opt in explicitly instead of being
+weakened. The Windows smoke step still exercises the installer with the switch
+set to `1`; that step is UNVERIFIED on Windows from here.
+
+Tests: `tests/transport_receiver.rs` covers the default refusal, the untouched
+notice lane and the explicit opt-in; `src/handoff_tests.rs` covers the switch
+values and the publish decision. The QP/1 suites (`question_receiver`,
+`question_producer`, the QP cases in `transport_receiver`) opt in with
+`.legacy_questions(true)` so the legacy lane keeps its own coverage.
 
 ## What M3 proves (and what it does not)
 
@@ -1162,7 +1267,7 @@ cargo test --manifest-path apps/desktop-tauri/Cargo.toml --bin koda specialists
 #   concurrent update/event ordering, stale model rejection, coherent frozen role,
 #   maximum Unicode+IDs+models roundtrip, escaped JSON and exact/over-limit bytes,
 #   corrupt/oversized startup mutation block, original bytes preserved, absence
-cargo test --manifest-path apps/desktop-tauri/Cargo.toml --test frontend_specialists
+cargo test --manifest-path apps/desktop-tauri/Cargo.toml --test node_checks specialists_view
 node apps/desktop-tauri/test-node/specialists-view-check.cjs   # 21 checks
 # Previous visual probe produced neither settings_section evidence nor PNGs.
 # It was stopped; visual acceptance belongs to the frontend review.
@@ -1231,7 +1336,7 @@ cd apps/desktop-tauri
 node test-node/hoy-view-check.cjs           # the pure model: tabs, counts, rows, text safety, decisions, refusals
 node test-node/island-hoy-check.cjs         # structure, wiring, tokens (no browser)
 node test-node/island-hoy-visual-check.cjs  # the REAL island in headless Chromium (skips loudly without Playwright)
-cargo test --test hoy_client                # the closed command set and the fold
+cargo test --test agentclient_frames hoy_client   # the closed command set and the fold
 cargo test --lib agentclient                # the client state the page is given
 ```
 
@@ -1588,7 +1693,6 @@ apps/desktop-tauri/
 │   ├── chat.rs           # PURE: the closed chat_action verb set, draft/answer validators, typed safe errors (K2-05 removed the turn machine)
 │   ├── chatclient.rs     # K2-05 PURE: the island's chat client of the daemon protocol: closed command set + ChatState view
 │   ├── chathost.rs       # K2-05: chat_action / chat_attach / chat_attach_data, the reconnecting daemon connection, chat:state, drop set
-│   ├── chatsnapshot.rs   # pure bounded snapshot of live state (see its header; predates K2-05)
 │   ├── uploads.rs        # K2-05: only the native DropSet and raw-body helpers (the island upload store is gone)
 │   ├── legacy_conversations.rs # K2-05: deletes the 0.1 conversation files on upgrade
 │   ├── windowcapture/    # K2-06: ask Koda about my window (see docs/desktop/window-capture.md)
@@ -1664,6 +1768,31 @@ running binary can be replaced), and writes
 `--project-root DIR` (the folder your agent sessions run in). Idempotent; `--uninstall`
 removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
 (11, toy stage in temp dirs). Never touches `com.abitog.Abito*` roots.
+
+### Packaging after K3-09 M6c-1 — the dead JS no longer ships
+
+- **No longer staged:** the 86 files of `desktop-daemon/` (46), `desktop-harness/` (33) and `desktop-pi/` (7), and the
+  seven directories that held them. M6a/M6b removed every spawn, so a stage is now six flat files — `koda`,
+  `koda-launcher`, `koda-transcribe`, `koda.png`, `com.abitog.Koda.desktop`, `receipt.json` — plus
+  `koda-runtime-linux-x64.tar.gz`, and it creates no directory at all. `packaging/build.cjs` copies `lib.cjs` `STAGED`
+  and nothing else; the old lists stay in `lib.cjs` as frozen data (`RETIRED_LEGACY_FILES` / `RETIRED_LEGACY_DIRS`).
+- **Upgrading an installed 0.2.x:** `checkInstalledLayout` tolerates those 88 paths (the 86 tree files plus the two
+  `RETIRED_FILES` of a real 0.2.x payload: a regular file at exactly that relative path) and their seven directories (a
+  real directory at exactly that path, never a link), so an update over a
+  0.2.0-0.2.2 prefix installs instead of refusing. The update then retires the 88 files one by one
+  (`RETIRED_ALL_FILES`, regular files only: a symlink or a directory at such a path is left alone with a warning) and
+  KEEPS the seven now-empty directories. `--uninstall` is the only place they are taken away: `rmdir`, deepest first,
+  real and empty only, never `rm -r`, and silently — only a KEPT directory prints a note, and a file somebody else put in
+  one keeps the directory. The retry after that still finds them: `install.sh` carries an independent literal copy of the
+  list (pinned to `RETIRED_LEGACY_DIRS` by `upgrade-check.cjs`), because by then the installed runtime — today the only
+  other source — is already removed.
+- **The runtime archive stays:** `install.sh` needs the `node` inside `koda-runtime-linux-x64.tar.gz` to run the
+  closed-set verification (a user machine has no system Node), and `PREFIX/runtime` is what hosts the engine, so the
+  archive is still staged, hashed and extracted on install. Tests: `test-node/packaging-check.cjs` (the shrink) and
+  `test-node/upgrade-check.cjs` (a frozen full 0.2.2 prefix upgraded by the real `install.sh` in a temp HOME).
+- **Not fixed here (M6c-2):** the macOS bundler (`packaging/macos-config.cjs`), the Windows NSIS payload
+  (`packaging/windows/stage-runtime.cjs`) and the CI public smokes still reference and stage those same directories;
+  they are untouched by this step. UNVERIFIED there: cargo/node only, on Linux.
 
 ## #408 — Unified Ajustes with sub-tabs and an island that grows to fit
 
@@ -1750,3 +1879,763 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
 - **No new command.** It reuses the closed `prefs_action` commands (`sound_on/off`, `set_theme` through the same `chooseTheme` sender, `set_island_interaction` with the full typed pair). The saved projection is the truth; a failed save keeps the previous value and says so. Auto-close is validated by `autoCloseProblem` before any IPC.
 - **View-model.** `quickPanelView` (`settings-view.js`) reuses `themeView` and `islandInteractionView`, so the quick panel and the full panel cannot disagree. Escape, an outside click or a view change closes it. It is not built inside the settings window.
 - **Tests.** `test-node/settings-view-check.cjs` (`F094`, plus a source contract). No index.html change: the panel is built from DOM nodes.
+
+## K3-09 M3 (S1/S2a) — the Telegram session moves to the engine's SecretStore
+
+Abito-core JC-14 gave the engine its own SecretStore and made it the owner of the Telegram credentials:
+`<island>/keystore/telegram/session` (`{apiId, apiHash, session}`, 0600) is written by the engine, restored by the
+engine at boot with no login and no frame from the island, replaced when Telegram rotates the session, and deleted on
+`telegram_logout` or when Telegram reports the session dead. Until then Koda was the only owner: `src/secrets.rs`
+keeps the triple in the OS keychain and hands the session over with `telegram_session_restore` at every start. Two
+owners of one account is the bug this unit removes. This section is the contract; the DECISION is pure
+(`src/telegrammigration.rs`), the frames are `src/agentclient.rs`, and the host wiring is S2b — nothing here touches a
+keychain, a socket or a real account.
+
+### The frames this unit speaks (PROTOCOL.md «Secret frames», «Telegram frames»)
+
+- **Presence only.** `secret_put{scope,name,value}`, `secret_status{scope,name}` → `secret_status{scope,name,present}`,
+  `secret_delete{scope,name}` (idempotent). No verb READS a value back. Ids are `[a-z0-9][a-z0-9._-]{0,63}`, values
+  are 1–16384 UTF-8 **bytes**; anything else is refused locally before a byte is written (`SecretId::new`,
+  `SecretValue::new`, `restore_line`).
+- **A reply answers ONE question.** `secret_put`, `secret_status` and `secret_delete` all answer with a
+  `secret_status` frame carrying THEIR id, so `parse_secret_status(frame, expected)` refuses a reply whose
+  scope/name differ from the id we asked about: another secret's `present:true` (or a `secret_delete` reply turning it
+  into `present:false`) can never stand in for the Telegram proof.
+- **Every ask is mapped totally** (`secret_status_answer`): the expected id's reply is `Present`/`Absent`; a timeout,
+  any closed error but `bad_request`, an unknown code, a malformed frame or a reply about another secret is
+  `Unknown` — never `Absent`, because `Absent` is a claim about the engine's store and a lost answer says nothing
+  about it. `bad_request` is `NotNegotiated`: the peer does not speak the secret lane at all.
+- **Closed errors.** `bad_request`, `store_not_private`, `unavailable`, `failed`, `rate_limited` (more than 30 secret
+  frames per minute per connection). A refusal is a code and nothing else: no value, no free text
+  (`secret_error_code`, `parse_restore_refusal`).
+- **`telegram_session_restore{apiId, apiHash, session}`** is answered by ONE frame to the requester:
+  `telegram_status{state:"connected"}` when Telegram did not rotate the session, `telegram_session{session}` when it
+  did — plus the closed error set. A BROADCAST `telegram_status{connected}` caused by another client can arrive
+  earlier and is NOT the answer. `restore_outcome` maps only those frames and is total: a timeout, an unknown frame, a
+  session off-contract or a status that is not `connected` is a REFUSAL, never `Ok`, so a restore nobody understood
+  keeps the keychain. (A non-`connected` status is never fed to it: the answer gate below does not name one, which is
+  what keeps a broadcast `disconnected` from becoming a recorded `failed`.) **An `error` whose code is outside the
+  closed set is `unavailable`** (retryable, never recorded): a code we do not know must never be able to disable the
+  migration for ever.
+- **R4-001 — the answer is matched to ITS request by the host.** The wire carries no request id, so `restore_outcome`
+  cannot tell a broadcast `telegram_status{connected}` (another client, another account) from the answer to our own
+  restore. `RestoreAnswerGate` is the pure half of that match: arm it AFTER the restore line was written, offer it the
+  frames of each read burst, and only the frame it names may become `Event::RestoreAnswered`. A frame read before the
+  send never answers, the first answer closes the gate until the next arm, and within one burst `telegram_session` or
+  an `error` wins over a `connected` status. A `telegram_status` whose state is NOT `connected` (`disconnected`,
+  `awaiting_code`, `awaiting_password`, no state at all) never answers at all: PROTOCOL.md makes `connected` the one
+  status a restore is answered with, so any other state is an observation — the gate stays armed and a following
+  `connected`, `telegram_session` or closed-code `error` is still the answer (in a burst `[disconnected, connected]`
+  the answer is the `connected`, index 1). Left out, that rule would let the engine's own `disconnected` broadcast
+  close the question and be classified as `Refused(failed)` — the one refusal the machine RECORDS. Honest limit: a
+  `connected` broadcast that lands after the send in a DIFFERENT read than the real answer is still indistinguishable,
+  and the gate takes it.
+- **`secret_put` is not needed by this unit's logic** (presence-only reads) and is built anyway: it is ~15 lines, it
+  is the only frame a value ever travels in, and it is what S3 will use.
+- **Minikodas / «Hoy» / transcription need no routing change.** The host talks to whichever daemon owns the island
+  (`session.json`), and those verbs are the same closed frames on both. What the host CANNOT do is tell the engine
+  from Koda's own daemon: `hello` has no identity field, `ready` needs only `type`, and there is no
+  `ready.features.secrets` (nor a version in `welcome`) yet. A peer without the secret lane is therefore detected by
+  its ANSWER — `bad_request` to a secret frame — and reported as `Surface(unavailable)` with the keychain untouched.
+  A future `features.secrets` flag only changes how the HOST fills `EngineState`/`StatusAnswer`; no transition of the
+  machine changes.
+
+### The ownership journal (the fact that changed the machine)
+
+Jesscore confirmed (1-dic, against `release/0.2` `c771c73`) that `telegram_session_restore` writes
+`<island>/keystore/telegram/session` with `{apiId, apiHash, session: rotated ?? session}` ONLY when the store is empty
+or already holds EXACTLY that session. A DIFFERENT stored session is never overwritten: the restore connects, and the
+engine's own (newer, possibly other-account) session stays in the store.
+
+So `present:true` proves «the engine holds A session», not «the engine holds OURS», and there is no frame that reads a
+value back to compare. Deleting the keychain on presence alone would therefore throw away the only durable copy of our
+session while it stays authorised on Telegram — with no way to log it out. The machine needs a second, DURABLE fact:
+
+- **The ownership journal** — «a restore of OUR triple was sent into an empty store, the engine answered it, and the
+  host wrote that down before asking for the final presence» — is the machine's second fact, and **the copy-only host
+  does not keep one**: `Action::RecordRestoreAcknowledged` is answered `Event::JournalWritten(true)` WITHOUT
+  persisting anything (nothing consumes ownership without a deletion), so every run starts ownerless. It comes back
+  WITH the retirement slice (R28 + a serialization story for keychain writers).
+- `present:true` + ownership + **an engine proof of ownership** would retire the keychain copy
+  (`DeleteKeychainEntries`, then the marker). That proof does not exist yet (R28 is not shipped) and the OS keychain has
+  no compare-and-swap, so a retirement cannot be made safe against another writer from here: the machine keeps the
+  capability and the host executor never reaches it (see «S2b-2a»). `present:true` with no ownership ⇒
+  `Surface(session_conflict)`: no restore, no deletion, NO marker, so a later run (and the person) can still decide.
+  The island never invents UI for it: `session_conflict` is a closed code with no sentence in this slice.
+- **R1-001 — a fresh presence does NOT prove the session is ours.** A broadcast `connected` of another client, read in a
+  DIFFERENT burst than our real answer, can be taken as that answer (the gate's honest limit), so the journal itself
+  may describe a session we never put there; presence then proves «the engine holds A session», the other client's.
+- **`StatusAnswer::Present { proved }` is the machine's third fact, and the copy-only host always sends
+  `proved:false`.** The fingerprint helpers (`session_fingerprint`, `entry_digest`, `parse_stored_fingerprint` in
+  `agentclient.rs`, with their known-answer tests) are the contract for the later R28 slice; nothing in the executor
+  uses them yet.
+- **Copy-only is the behaviour, not a fallback.** `present:true` after our restore answers `Nothing` (phase `done`):
+  the keychain is KEPT, the keychain is never written, deleted or replaced, and no marker is written. Retiring that copy
+  needs the engine's proof AND a serialization story for keychain writers; both are later slices.
+
+### The invariants (each has a test and a mutation)
+
+1. **Delete only after proof AND ownership — and never from this host.** A deletion needs a fresh `present:true` for
+   `{telegram,session}`, the ownership journal AND `StatusAnswer::Present { proved:true }` in that very answer. Never on a failed
+   restore, never on `unknown`, never on an ownerless presence, never on a cached/earlier/broadcast fingerprint: a
+   fresh presence proves a session exists, not that it is ours (R1-001). The copy-only executor always feeds
+   `proved:false`, so no production run reaches the deletion at all.
+2. **A rotated session is the engine's.** Telegram re-authorises on restore and the engine answers with a NEW session
+   (already in its own store). The host writes NOTHING: the keychain copy stays as it is (deprecated, untouched) and
+   the reply is answered `RotatedSessionStored(true)` because it was a well-formed `telegram_session`.
+3. **A partial triple is never a restore.** A partial set asks presence once, `present` without the journal is a
+   `session_conflict`, `absent` sends nothing.
+4. **The engine's session is only ours when we journalled it.** A `present:true` we cannot claim is a
+   `session_conflict`, never a silent deletion and never a marker.
+5. **Idempotent.** A «migrated» marker answers `Nothing` even when the keychain cannot be read. Retirement of the
+   keychain copy (and the journal that would make a crash converge) is a later slice.
+6. **Every failure keeps the triple and surfaces only a closed code** — never a value, never free text. A refusal no
+   later run can fix (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`,
+   `telegram_failed`, `telegram_already_connected`, `bad_request` — everything `Code::engine_sent` that is not
+   `Code::retryable`) is also `RecordRefused(code)`d so the host does not re-send the same restore on every start. The
+   page mirrors exactly that split: only `rate_limited`, `paused`, `telegram_flood_wait` and `telegram_unavailable`
+   borrow the «next time Koda starts» sentence (C7: `telegram_failed` used to, and must not). Only a code the ENGINE can send is ever recorded: an error outside the closed set is `unavailable`
+   (retryable), and `session_conflict`/`session_lost` are the island's own readings, so no foreign code can disable
+   the migration for ever.
+7. **No secret in any `Debug`/`Display`/error.** `SecretValue` prints `<redacted>`, `Triple` redacts both credentials,
+   and both the dedicated test and the brute force grep the fixture values out of every `Debug` line.
+8. **No marker in this slice.** A marker would claim a retirement that did not happen: `migrated` is never written,
+   and a run that is somehow asked for one surfaces `failed`.
+9. **The retry budget is bounded, and the HOST owns the counter.** `Context::retry_budget` is the number of attempts
+   the run still has — the host persists it between attempts and hands it back on the next `plan`, which only caps it
+   at `RETRY_BUDGET` (3); `Migration::retries_left()` is the number to store after the run. So an unreachable engine, an
+   `unknown` presence and a retryable refusal all spend the same budget, and each path ends with exactly ONE closed
+   code when the budget is spent: `Surface(unavailable)` for an unreachable engine and for an `unknown` presence, the
+   REFUSAL's OWN code (`rate_limited`, `paused`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) for a
+   retryable restore refusal — one decision never reports two codes, and a rate-limited restore never ends as a
+   generic `unavailable`. The engine allows 30 secret frames per minute per connection and a normal run spends exactly
+   2 `secret_status` frames (before and after the restore); the worst case with a full budget is 8, still inside the
+   limit.
+10. **The restore is answered by ONE frame, and only that frame counts.** `Event::RestoreAnswered` carries the answer
+    to our own request, matched to it by the host (`RestoreAnswerGate`: armed after the send, one answer, nothing
+    before the send, and a status counts only when it is `connected`); every other `telegram_status` arrives as
+    `Event::TelegramState`, which may only refine the read-only state (a `connected` observed while the presence
+    question is open stops a restore the engine would refuse) and NEVER advances a phase, journals or deletes
+    anything.
+11. **The acknowledgement is answered, never persisted.** A successful restore emits ONLY
+    `RecordRestoreAcknowledged`; the copy-only host answers `Event::JournalWritten(true)` without writing anything (the
+    next action is the presence question), and `false` would end the run with `Surface(failed)`, keychain kept, no
+    marker. An ack in any other phase answers nothing.
+12. **A journalled ownership with an empty store is a lost session** (`Surface(session_lost)`, nothing re-sent, nothing
+    deleted, no marker). The copy-only host never reaches it — it keeps no journal — and it is not a recorded refusal.
+
+### Failure matrix
+
+| situation | actions | keychain |
+|---|---|---|
+| engine unreachable | `RetryLater` (≤ `RETRY_BUDGET`); the unit that spends the last of it surfaces `retry_budget_spent`, and a start that begins with 0 sends NOTHING | kept |
+| peer without the secret lane (`EngineState::NotNegotiated`, or `bad_request` to the status ask) | `Surface(unavailable)` | kept |
+| the retry budget of the attempt is already 0 (unreachable, `unknown` presence, retryable refusal) | ONE `Surface` + `Done`: `unavailable` for the first two, the refusal's own code for the third | kept |
+| no keychain entry, engine holds a session (the host keeps no journal) | `AskSecretStatus` → `Surface(session_conflict)`: a session we cannot claim is never ours | empty, untouched |
+| the engine holds a REPLACEMENT session (another account, a re-authorisation) | `AskSecretStatus` → `Surface(session_conflict)`: the keychain is never compared and never touched | untouched, no marker |
+| no keychain entry, engine has nothing | `AskSecretStatus` → `Nothing` (no marker: nothing was migrated) | empty |
+| partial triple, presence `absent` | `AskSecretStatus` → `Nothing` | kept (partial) |
+| partial triple, presence `present` | `AskSecretStatus` → `Surface(session_conflict)` | kept (partial) |
+| **the machine asks `DeleteKeychainEntries`/`WriteMarker`** (unreachable: the host always sends `proved:false`) | answered `KeychainDeleted(all false)` / `MarkerWritten(false)` ⇒ `Surface(failed)` | untouched, no marker |
+| engine holds a DIFFERENT session (no journal) | `AskSecretStatus` → `Surface(session_conflict)`, no marker | kept |
+| restore answered `Ok` | `RecordRestoreAcknowledged` (answered, not written) → `AskSecretStatus` → `Nothing` (copy-only) | kept |
+| restore answered `Ok`, presence still `absent` | `Surface(session_lost)` (machine reading) | kept (the only durable copy) |
+| restore answered with a rotated session | `StoreRotatedSession` → `RecordRestoreAcknowledged` (no keychain write) → host confirms → `AskSecretStatus` → copy-only | kept, untouched |
+| crash between the restore and the final question | the next start begins again from the keychain and the engine state (no journal to read) | kept |
+| unsolicited `telegram_status{…}` (awaiting restore or awaiting presence, `connected` or not) | nothing at all: no phase moves, it never deletes and it never journals | kept / unchanged |
+| a status that is not `connected` read after the restore was sent | not an answer: the gate stays ARMED and the frame is `Event::TelegramState`; a following `connected`, `telegram_session` or closed-code `error` still answers | kept |
+| restore refused with `bad_request` | `Surface(unavailable)` | kept |
+| restore refused, retryable (`paused`, `rate_limited`, `telegram_flood_wait`, `telegram_unavailable`, `unavailable`) | `Surface(code)` + `RetryLater` (budget); on the unit that spends the LAST of it, `Surface(retry_budget_spent)` + `RetryLater` (a persistence, not a promise) | kept |
+| restore refused, not retryable (`telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`, `failed`, `telegram_already_connected`) | `Surface(code)` + `RecordRefused(code)` | kept |
+| restore refused with an `error` whose code is outside the closed set, or with `session_conflict`/`session_lost` | `Surface(unavailable)` + `RetryLater` (budget): retryable, NEVER recorded | kept |
+| engine connected with a session it did not persist (presence `absent`) | `Surface(telegram_already_connected)` | kept (the only durable copy) |
+| recorded refusal | `Refused(code)` before anything is read or sent | kept |
+| status ask answers `rate_limited` / `unavailable` / `store_not_private` / `failed` / an unknown frame | `Unknown` → `RetryLater` (budget), never `Absent` | kept |
+| a compatible engine ships R28 (`stored.fp` present, matching or not) | `AskSecretStatus` → `Nothing`: the proof is not claimed by this host yet | kept |
+
+### The seam S2b (the host) must implement
+
+Nothing of this is wired yet; this is what the host executor owes the machine, in order:
+
+1. **Before the run.** Read one JSON file per island — proposed
+   `<island>/telegram-migration.json`, 0600, written atomically (temp file in the same directory, `fsync`, `rename`,
+   `fsync` the directory) and only by the host: `{"version":1,"migrated":false,"retryBudget":3,"refused":null}`. FOUR
+   keys and no ownership: `migrated` is READ only (the retirement marker; never written `true` here), `retryBudget` is
+   the counter of the next attempt and `refused` the last non-retryable refusal. Fill `Context` from it plus the
+   keychain read and the engine state — with `restore_acknowledged: false` ALWAYS, because the host keeps no journal.
+   If `refused` is set, do not start the migration at all (a later slice decides how the person clears it). Parsing is
+   strict: an object with every key exactly once (no array, no duplicate, no missing `refused`, no unknown key — not
+   even the older `restoreAcknowledged`/`restoreFingerprint`/`restoreEntries`), version 1, the budget range, a
+   non-retryable engine code in `refused`. A stale file after a failed directory `fsync` is harmless here: it can only
+   hold a budget one decrement behind or a refusal the run already surfaced. Older shapes are REFUSED, not migrated:
+   they can only be files this unmerged branch wrote itself — the writer first exists in `cea4bb5` on
+   `feat/k3-09-migracion` (through `2d4576b`), never merged into `release/0.2` and never pushed, `git grep` finds no
+   production caller of `run_once`/`FileState` outside the module, its tests and the docs, and every merged slice
+   (S1/S2a/S2b-1) is pure machine code that writes no file (REG-001).
+   This executor and `FileState` are UNIX-ONLY for now: the directory `fsync` opens a directory, Windows cannot, and
+   the Windows durability story is M6d — do not wire this there until then.
+   **Who owns the retry counter: the HOST, not the machine.** `Context::retry_budget` is the number of attempts the
+   run still has, and the host stores `Migration::retries_left()` after every attempt that answered `RetryLater`
+   (success, a refusal, an `unknown` presence: all spend the same counter). A refusal or an unreachable engine makes
+   the retry a NEW run with a new `plan`; an `unknown` presence keeps the question in the same run so a late answer
+   still counts. The machine caps anything above `RETRY_BUDGET` (3) and never raises what the context carries, so a
+   host that forgets to decrement cannot loop for ever inside one attempt, but a host that always hands back 3 defeats
+   the budget: the number it stores is the whole rule. A `RetryLater` is a retry by the NEXT start of the app: the
+   `Once` guard lives for the process' life (S2b-2b owns an explicit new guard), so the promise is only made while a
+   next start will ask: the LAST unit surfaces `retry_budget_spent`, and a zero-budget `RetryLater` never reads as `retry`.
+2. **Arm the answer gate with the send.** `RestoreAnswerGate`: `arm()` right after the `restore_line(...)` was written,
+   then `offer(&burst)` with the frames of every read burst (a single frame is a burst of one). Only the index it
+   answers may become `Event::RestoreAnswered(restore_outcome(Some(&burst[index])))`; every other `telegram_status` is
+   `Event::TelegramState`, and a status in a state other than `connected` is ALWAYS an observation — the gate never
+   names one, so it must not be offered as an answer either. Nothing the gate did not name may be fed as the answer,
+   and a lost answer is `None` → `Event::RestoreAnswered(restore_outcome(None))` (`unavailable`, retryable).
+3. **MANDATORY — a deletion needs a SECOND, fresh confirmation.** A gate-named `connected` (or a rotated session)
+   proves only that the engine answered our restore; it is NOT permission to delete anything. After
+   `Event::JournalWritten(true)` the machine asks `secret_status` again and a deletion needs a fresh `Present` for
+   `{telegram,session}` in THIS run. The host must NOT shortcut that question — never issue `DeleteKeychainEntries` on
+   the strength of the restore answer, the journal or anything else the machine did not ask for — and must NOT reuse a
+   cached presence: not the `present:false` read before the restore, not an answer from an earlier attempt, not one
+   carried across a reconnect or an app start. The engine-side answer to that fresh ask is the second, independent
+   gate on the only durable copy of our session. The late-broadcast ambiguity the answer gate cannot resolve (a
+   broadcast `connected` landing in a DIFFERENT read than the real answer, taken as the answer) is accepted ONLY
+   because of the third fact: **a gate-named frame is NOT a proof of ownership.** A wrongly taken `connected` buys a
+   journal write and a fresh presence question and nothing else. The proof would be `StatusAnswer::Present { proved }`,
+   computed ONLY from the fresh presence answer and never from the restore reply, never cached, never a broadcast; the
+   copy-only host does not compute one at all (`proved:false`, always), so a hard-coded `proved:true` would re-open
+   R1-001 exactly as the old false sentence in this section did. The journal stays unclearable by the island
+   (DEUDA-0.3): only a person clears it, and the host must never do it on its own.
+4. **On every action.** Execute it, feed back ONE event:
+   - `AskSecretStatus` → send `SecretId::telegram_session().status_line()` (one request in flight per connection) and
+     feed `Event::SecretStatus(secret_status_answer(&id, reply))`. A timeout is `None` → `Unknown`.
+   - `SendRestore(triple)` → `restore_line(...)`, arm the gate, and feed `Event::RestoreAnswered` only for the frame
+     the gate named.
+   - `StoreRotatedSession(value)` → the ENGINE already persisted it: write nothing to the keychain and feed
+     `Event::RotatedSessionStored(true)` (the reply was a well-formed `telegram_session`).
+   - `RecordRestoreAcknowledged` → feed `Event::JournalWritten(true)` and write NOTHING: this slice keeps no ownership
+     journal (it returns with the retirement slice), and the next action is the presence question. `false` would end the
+     run with `Surface(failed)` without ever asking it.
+   - `DeleteKeychainEntries` → with `proved:false` it never arrives. If it ever does: delete nothing, feed
+     `Event::KeychainDeleted(DeleteReport::all(false))` and the machine ends the run with `failed`.
+   - `WriteMarker` → same: never arrives; answered `Event::MarkerWritten(false)` ⇒ `failed`, no marker.
+   - `RecordRefused(code)` → `refused:"<code>"`, same atomic write.
+   - `Surface(code)` / `Nothing` / `RetryLater` → show the closed code (its Spanish sentence is another slice), persist
+     `retries_left()` when one arrives, and honour the retry with a backoff; never loop without the machine asking
+     again.
+5. **It must not**: feed an unsolicited `telegram_status` as `RestoreAnswered` (that is what the gate is for) or feed
+   a status whose state is not `connected` at all (it never answers), ask the presence before
+   `JournalWritten(true)`, mutate a keychain entry in this slice (write, replace or delete: the port has no such
+   method), claim a proof it did not build, keep writing the session to the keychain at login or restoring it at
+   startup (that is the second owner a later unit retires), or run the migration twice in one process.
+
+### S2b-2a: the host executor (this slice)
+
+`src/telegrammigration_host.rs` is the library half of the seam above and NOTHING calls it yet: it is not wired into
+`main.rs`, `settingshost.rs` or `agentconn.rs` (that is S2b-2b). It drives the machine against three injected ports and
+there is no global state:
+
+- `Keychain` for the keychain, **READ-ONLY by type**: one `read(key)` and nothing else, so no run of this slice can
+  write, replace or delete a credential. The triple is validated into a `Triple` (a missing or off-contract set is
+  `Partial`/`Absent`);
+- `Engine` — `ask(line)` returns the frames of the read that answers it, or `None` on a timeout; `broadcasts()` returns
+  the frames read while nothing was asked, which may only ever become `Event::TelegramState`;
+- `Journal` — `FileState` is the real one: `<island>/telegram-migration.json`, 0600, temp + `sync_all` + `rename` +
+  directory `sync_all`, refused for a symlink/non-regular/group-or-world-accessible file, ≤ 4 KiB, and STRICTLY parsed
+  (an array, a duplicate key, a missing `refused`, an unknown key, another version, a bad type, an out-of-range
+  `retryBudget`, or a `refused` that is not a non-retryable engine code are a failed read, never «migrated»). A failed
+  read stops the run with `Surface(failed)` before anything is sent, and the unreadable file is never overwritten. It
+  holds only the budget and a refusal: the ownership journal is not written in this slice.
+
+`run_once(&mut Ports, RunInput { engine, telegram }) -> Outcome` = plan, execute every `Action`, feed back the event per
+action, and keep the budget (`Migration::retries_left()`) across runs. `Outcome` is closed: `Nothing`, `CopyOnly`,
+`RetryLater { retries_left, code }`, `Surface(code)`, `Refused(code)` (a recorded refusal: the run did not start) and
+`AlreadyRan`. A `Once` guard makes a second run in one process a no-op before it touches a port. The run is COPY-ONLY
+end to end: `secret_status` answers become `Present { proved: false }` always, the restore acknowledgement is answered
+without persisting (no journal, `Context::restore_acknowledged: false`), a rotated session is acknowledged and not
+written, and the two retirement actions are answered as not done (`failed`) if the machine ever asks. The
+fingerprint helpers (`session_fingerprint`, `entry_digest`, `parse_stored_fingerprint` in `agentclient.rs`) are the
+contract for the later R28 slice and **are not used by the executor yet**.
+
+Wiring points for S2b-2b (U1 landed as the wire module below; the call itself is U2): `daemonhost`/`agentconn` know
+whether a healthy engine owns the island and
+whether it announced the secret lane (today: judged by a `bad_request` answer; `ready.features.secrets` when R23 lands),
+so the island start (or the settings page when it opens the chat/settings connection) calls `run_once` once with
+`EngineState`, the real `secrets::Keychain`, `FileState::new(island_root)`, a `Once` owned for the process' life, and an
+`Engine` adapter that writes the line on the existing connection and forwards the frames of the read plus every
+unsolicited `telegram_status` it receives — without ever feeding a broadcast as an answer.
+
+### S2b-2b-U1: the wire module
+
+`src/telegrammigration_wire.rs` is the pure seam between the settings view and the copy-only executor. Nothing calls it
+yet (U2 does, and U2 is what gates `settingshost`'s start-up restore and its `telegram_session` sink). It has no
+globals, no keychain and no socket:
+
+- `engine_state(&view) -> Option<EngineState>`: the view's own closed `connection`; ONLY `"connected"` is
+  `Reachable`. Anything else, an absent key or a non-string is `None` — the caller does not run and does not claim its
+  guard, instead of inventing an engine that is down. `NotNegotiated` is never read from a view: it is judged by the
+  engine's ANSWER (`bad_request`).
+- `telegram_state(&view) -> Option<TelegramState>`: the view's `telegram.state`. `disconnected` and `connected` are what
+  a run may start from; `awaiting_code` and `awaiting_password` are `None` (C2 item 9) because an interactive login IN
+  FLIGHT owns the Telegram connection and the daemon's `restore()` starts by cancelling the pending login — the run then
+  waits for a later view and claims nothing. An absent or off-contract state is `None` too (R1-002: the machine is GIVEN
+  the Telegram state, never a guessed `disconnected`). The executor takes it as `RunInput { engine, telegram }` — there
+  is no default for either half.
+- `notice(&Outcome) -> Value`: exactly `{"state": "none"|"copied"|"retry"|"failed"|"refused", "code": <closed code or
+  null>}`. `CopyOnly` copies, `RetryLater` retries (its code, if any) — unless its `retries_left` is 0, which reads as
+  `refused` (the persistence of a spent budget, not a promise); `Refused` and a `Surface` code a retry cannot fix
+  (`session_conflict`, `session_lost`, `telegram_session_invalid`, `telegram_credentials_invalid`, `store_not_private`,
+  `telegram_already_connected`) read as `refused`, everything else as `failed`. No free text, no value, no path.
+- `ConnEngine` implements `Engine` over an injected `send(line) -> bool`, an `mpsc::Receiver<Vec<Value>>` of bursts and a
+  timeout. The wire has no request id, so `ask` accepts only the two requests the executor sends (an unknown one is
+  never written), drains what already arrived as a BROADCAST, sends, and returns the first burst carrying a frame that
+  request can be answered with — for `secret_status` a `secret_status` about the secret the line asked for or an
+  `error{bad_request}` (the peer without the secret lane), for `telegram_session_restore` a `telegram_session`, a
+  `telegram_status{connected}` or an `error` carrying a code THAT REQUEST can be refused with (`store_not_private`,
+  `rate_limited`, `paused`, the `telegram_*` family; C5: the generic `failed`/`bad_request`/`unavailable` any other
+  request of this connection can produce are broadcasts, so an unrelated refusal is never taken for ours) —
+  whole and in order; a burst without one is a broadcast and the whole wait is ONE deadline. A send failure or a timeout
+  is `None`, never an empty answer. The deadline bounds the wait, never the reading: a reply already queued is read even
+  when no time is left. Three hardenings: a presence answer must be about the secret the line asked for (another
+  secret's `secret_status` is a broadcast); a `telegram_session` that is not the answer is dropped at buffering time and
+  only COUNTED (`dropped_sessions`), never returned or printed; and one ask reads at most 64 queued bursts between
+  deadline checks, its buffer keeping the newest 256 frames.
+
+**Accepted limit** (R3-001/R4-001/C5), which **R29 closed on connections whose engine echoes ids** (see «R29 `reqId`
+contract» below): while the wire carried no request id, another client's `telegram_status{connected}` was
+indistinguishable from a restore reply here, and a late reply to a timed-out ask could match the next ask by shape. C5
+narrowed the `error` case (only the codes that request can be refused with answer it). It was safe only because the run is
+copy-only — no keychain entry is written or deleted, `migrated` is never written, only a retry budget or a refusal is
+persisted. The shape correlation still governs an engine older than 0.2.3, and there the retirement slice must not be
+built on this adapter.
+
+**The price of that choice, paid openly (R4-001, V2):** narrowing by code means a GENUINE refusal that arrives as a
+`failed`/`bad_request`/`unavailable` is not taken as the answer either, so the run waits its ask timeout (3 s) and
+reports the retryable `unavailable` instead of a definite refusal. That is bounded, and the bound STOPS: each start
+spends ONE unit of the persisted `retry_budget` (3 → 2 → 1 → 0), one start sends at most one presence ask and one
+restore, the budget never goes below zero, and a start that finds **0 sends nothing at all** — zero asks, no restore,
+`telegramMigration` = `{"state":"refused","code":"retry_budget_spent"}`, the state file byte-identical, no recorded
+refusal, no keychain mutation. So the whole cost of a foreign generic refusal is at most `RETRY_BUDGET` budgeted starts
+× 2 asks, and after that the migration stays silent until a person clears the state file (DEUDA-0.3). The sentence the
+page shows for `retry_budget_spent` promises **no** retry, because the machine will not make one, and «se va a
+reintentar la próxima vez» is said only by starts that still HAVE a next attempt (3 → 2 → 1). We pay that bounded cost
+rather than accept an irreversible refusal produced by somebody else's frame — the opposite mistake the app cannot undo —
+and R29 (an echoed `reqId`) is the real fix. Pinned by
+`telegrammigration::tests::a_spent_budget_sends_nothing_on_every_combination` and
+`telegrammigration_host::tests::a_foreign_generic_refusal_costs_one_budgeted_retry_per_start_and_is_never_recorded`.
+
+#### R29 `reqId` contract (verbatim from the engine team; engine >= 0.2.3, abito-core `07fef13`)
+
+FIELD: optional top-level `reqId`, string of 1-64 UTF-16 code units, each 0x20-0x7E (checked by a char-code loop, no
+regex; LF/CR/NUL/TAB rejected, never trimmed; SPACES ALLOWED).
+ACCEPTED ON these request verbs only: secret_put, secret_status, secret_delete, telegram_status, telegram_login_start,
+telegram_login_code, telegram_login_password, telegram_logout, telegram_session_restore. Any OTHER verb (status,
+send/steer with `requestId`, upload, agents_*, hooks_*, connectors_*, minikoda_*, settings_*…) treats it as an unknown
+field: dropped, normal reply WITHOUT label, no error.
+ECHO: the success reply of secret_status, telegram_status and telegram_session, and EVERY error of that request
+(unavailable, rate_limited of the 30/min secrets limit, paused in login_*, failed, store_not_private, bad_request for
+ANOTHER invalid field when the reqId is valid, and all closed telegram codes: telegram_not_awaiting_code,
+telegram_code_invalid, telegram_flood_wait, telegram_login_other_connection…). LATE replies (login/restore finishing
+after the request) carry the reqId captured at request time. Only to the asker.
+NEVER LABELLED: every broadcast (telegram_status on a state change, agents, hooks incl. hooks.result [R32, engine
+0.2.4], notices), other clients, phones. NOTE: the later result of telegram_login_start (code request) arrives as an
+UNLABELLED broadcast; its direct reply is telegram_status{state:awaiting_code}.
+rate_limited of the 240 frames/min per-client limit: UNLABELLED, the frame is NOT dispatched, nothing is stored, and
+THE CONNECTION IS CLOSED afterwards (not in PROTOCOL.md): treat it as «not served: reconnect and retry later». Exact
+keys: code, seq, type.
+MISSING reqId: byte-identical to before R29. MALFORMED (empty, 65+, non-ASCII, control, number, null, object): the
+WHOLE frame is rejected with bad_request WITHOUT echo, nothing executed, no label.
+EXAMPLES: -> {"type":"secret_status","scope":"telegram","name":"session","reqId":"s-1"}  <- {"type":"secret_status","scope":"telegram","name":"session","present":true,"reqId":"s-1","seq":7} | <- {"type":"error","code":"unavailable","reqId":"s-1","seq":8} | invalid reqId <- {"type":"error","code":"bad_request","seq":9} | <- {"type":"telegram_status","state":"connected","stored":{"fp":"d…"},"reqId":"restore-1","seq":10}.
+VERSION: NO capability flag, protocol island-agent/1 unchanged, `ready` does not change. Needs engine >= 0.2.3, or
+PROBE: send a reqId on a read-only secret_status/telegram_status: an old engine drops it and answers unlabelled, never an
+error.
+
+##### What changed in `ConnEngine`
+
+- **One generator.** `ConnEngine::req_id()` mints `koda-<per-process hex8>-<counter>` — at most 64 characters of
+  `0x20`-`0x7E`, checked by the engine's own rule (`agentclient::req_id_ok`, a char-code loop), a process-wide counter so
+  two connections never reuse one, and no value of any kind in it (no secret, no phone, no session). The host asks the
+  adapter for it and hands it to the builder; the builders (`SecretId::status_line(Some(id))`, `restore_line(…, Some(id))`)
+  put the field only on the closed verb list of `agentclient::REQ_ID_VERBS`, and a line with no id stays byte-identical to
+  what the engine got before R29.
+- **The probe, not a flag.** The engine announces no capability and `ready` does not change, so the connection keeps an
+  `Echo` state: the FIRST presence ask of a connection doubles as the version detector. Its reply echoing our id ⇒
+  `Confirmed`; the same reply UNLABELLED ⇒ `Absent` (an engine older than 0.2.3, where every ask then goes out with no id
+  and the shape heuristics decide exactly as before — every pre-R29 test passes unchanged). While `Unknown`, an ask that
+  carries an id is matched strictly, so a restore is never accepted by the heuristics while the probe is in flight.
+  **Only a POSITIVE presence reply resolves the probe as `Absent`**: `secret_status`, that scope and name, with a
+  `present` field, unlabelled. An unlabelled `error` of ANY code does not — see «R29 limits, honestly».
+- **Strict means strict.** With `Confirmed`, a frame answers only if its top-level `reqId` is exactly the ask's: another
+  client's `telegram_status{connected}` never answers (the R3-001/R4-001 case, pinned by
+  `telegrammigration_host::tests::a_foreign_connected_broadcast_never_answers_a_labelled_restore`), a labelled frame with
+  ANOTHER id (a late reply of an earlier ask) never answers, and a `telegram_session` that is not our answer is dropped
+  and counted, never returned or forwarded (it carries a credential). The burst is partitioned by id: our frames are the
+  answer, the rest of that read becomes observations, so a mixed burst cannot smuggle a foreign `connected` or a foreign
+  session into the host's gate.
+- **The two `rate_limited`s.** An UNLABELLED `rate_limited` (the 240 frames/min per-client limit, not dispatched, the
+  connection closed afterwards) is never an answer in `Confirmed` mode: the ask resolves as «not served» — the retryable
+  `unavailable`, nothing recorded, no credential touched. A LABELLED `rate_limited` (the 30/min secrets limit) IS that
+  ask's refusal and is retryable too (`a_labelled_rate_limited_is_read_as_that_asks_own_refusal`).
+- **A probe reply labelled with somebody else's id** is never an answer, and it turns the connection `Confirmed` (strict):
+  an engine that labels frames HAS the contract, so falling back to shapes there would reintroduce R3-001 exactly where ids
+  are known to exist. That is how «Absent-with-suspicion» is implemented — suspicion means strict, not heuristic.
+
+##### R29 limits, honestly
+
+- The shape correlation still governs `Absent` connections (nothing else is possible there) and **every ask outside this
+  adapter**: the legacy start-up restore (`settingshost::telegram_restore_if_needed`) and its session sink, the settings
+  lane's own frames, and the hooks lane (labelled only from R32/engine 0.2.4) are unchanged and add no id. They are left
+  alone on purpose: the restore there goes through the daemon's own client, not this adapter, and redesigning it is not
+  this unit.
+- The probe makes the FIRST presence ask of each connection also the version detector. A connection that never asks
+  presence never learns the answer, and every ask it sends is matched strictly — which fails safe (a lost answer, never a
+  wrong one).
+- **Only a positive presence reply proves an old engine** (R29 follow-up, verifier claim 7 / R3-001/R4-001). An unlabelled
+  `error` was accepted as the probe's answer (`bad_request` matches the presence shape), which resolved the connection
+  `Absent` on an engine that DOES echo ids and re-opened the shape heuristic for the rest of the process — a foreign
+  `telegram_status{connected}` could then answer the restore. Now an unlabelled error is an OBSERVATION: it neither answers
+  the presence ask nor resolves the probe, and the probe keeps waiting for its labelled reply. Pinned by
+  `telegrammigration_wire::tests::an_unlabelled_error_never_resolves_the_probe_on_an_engine_that_echoes` and
+  `telegrammigration_host::tests::an_unlabelled_error_before_the_probe_reply_never_loses_the_correlation`.
+- **What an old engine that refuses the presence ask sees.** A peer whose presence ask is refused with an unlabelled
+  `bad_request` (no secret lane) or `unavailable` is now read as «not served»: the ask waits its timeout and reports the
+  retryable `unavailable` — it no longer reaches `NotNegotiated` from that `bad_request`. The connection stays `Unknown`
+  (strict), nothing is recorded and no credential is touched; the next START builds a new connection, so the probe is simply
+  repeated, and the retry budget bounds it (at most 3 starts, then `retry_budget_spent` and silence). There is no
+  strictness trap: with an `Unknown` presence the machine never reaches a restore, so no ask is ever left waiting on a
+  correlation that can never come.
+- **Residual known limit, not fixed here:** an unlabelled POSITIVE `secret_status` for `telegram`/`session` produced by
+  ANOTHER request of the same connection, arriving before our labelled reply, is indistinguishable from an old engine's
+  answer and does resolve the probe `Absent`. Nothing in production builds such a frame today — `status_line` is called
+  only by the migration, which always sends one id-carrying ask at a time.
+- **UNVERIFIED against a real engine**: everything here is JSON fixtures on a channel. The contract is the engine team's
+  and was not exercised against `abito-core` 0.2.3 from this tree; no real session, keychain, credentials or Telegram
+  account was touched. Windows and macOS are `cargo check` only.
+
+### S2b-2b-U2: wiring
+
+The one-time move runs from the **command path**, inside `agent_action`'s blocking body: after `conn.command`, while the
+agent slot is held (exactly one request in flight), never from the reader or the keeper thread. `run_telegram_migration`:
+
+- is **unix only** (`migration_supported()` = `cfg!(unix)`): the state file is an atomic rename plus a directory
+  `sync_all`, and Windows has neither, so there the run does not happen at all — nothing is claimed, nothing is
+  published and the legacy bridge is untouched. macOS is unix and runs it (UNVERIFIED at runtime);
+- runs only against an engine that announced a store: the tap records `ready.features.secrets` from the handshake
+  (`true` and only `true`; an absent key, `false` or a non-boolean is «no store»), and without it the run does not
+  execute, claims nothing and publishes nothing — `telegramMigration` stays `null` (R23). It is retried when a later
+  handshake announces the key, so an old engine simply never runs the migration (C8);
+- runs ONLY when the fresh view says both what the engine is (`engine_state`) and what Telegram is (`telegram_state`,
+  which is `None` while a login is in flight). With a `None` gate nothing is sent, the `Once` is **not** claimed and
+  nothing is published — the executor may never guess either half (R1-002);
+- claims at most once per process (`Once`, kept in a `LazyLock`) and records the closed `notice` of that run in
+  `telegramMigration` — `{state, code}`, `null` until then, never through `last_error`;
+- writes its state file next to the island (copy-only: no keychain entry is written or deleted); a `RetryLater` is
+  retried by the next start of the app, not inside this one (R3-002) — and only while the budget lasts: the last unit
+  shows `retry_budget_spent`, and a start that begins with 0 does not ask at all (V2);
+- takes `ConnEngine` over the one connection: `send` is a `UiCommand::Wire` write (`Ok` = accepted), frames come from
+  `AgentConn::with_frame_tap` (called by the reader BEFORE the state fold, so it sees a `telegram_session` the sink also
+  consumes), and the ask timeout is the explicit `MIGRATION_ASK_TIMEOUT` (3 s).
+
+**The two legacy behaviours stand aside for different reasons.** The `session_sink` ignores a `telegram_session` ONLY
+while a run is in flight — that one is the engine's answer to our own restore, and a `RunInFlight` guard clears the flag
+on every exit path — so an explicit login after the run stores its session exactly as before (R1-001).
+`telegram_restore_if_needed` stops restoring for the rest of the process once the executor took the session question
+(`CopyOnly`, `Nothing`, a refusal or a conflict); `unavailable`, a `RetryLater` or a failed read leave it **exactly as
+it is today**, so nobody whose engine does not speak the new frames loses their stored session.
+
+**UNVERIFIED here:** no test drives an `AppHandle` with a live engine — the wiring is covered by the pure decisions
+(gates, claim, bridge predicate, store) plus a source guard; it holds the agent slot for its duration, so another
+settings action waits up to the ask timeout; `agentconn_win.rs` is `cargo check` only.
+
+### S2b-2b-U3: what the person sees
+
+`frontend/minikodas-settings.js` reads the closed `telegramMigration` field through `migrationNote()`: one sentence of ours
+per `state`, and for `failed`/`refused` per closed `code` (all 15 closed codes are covered: the machine's 14 wire codes
+plus the island's own `retry_budget_spent`). `none`, an unknown state, an
+unknown code, a non-object, an extra or a missing key give **nothing** — never a raw code, never free text from the host.
+`copied` says the session now lives in the engine **and that the old copy here was not touched**; a `retry` state always
+says the next time Koda starts, whatever code it carries, and so do the four codes the run records as retryable
+(`rate_limited`, `paused`, `telegram_flood_wait`, `telegram_unavailable`) — never «ahora»; `session_conflict`/`session_lost`
+say nothing here changed, no button. `telegram_failed` has its own sentence with **no retry promised**, because the
+machine records it as a permanent refusal (C7). The closed code list (`MIGRATION_CODES`) is separate from the sentence
+table, so a notice that puts a state name in `code` (`{failed, "copied"}`) shows nothing.
+
+Painted in the card's one live band through `bandNote()`, **always last**: a page note, the daemon's notice and its flood
+wait all win, and it never replaces a red `telegram_session_invalid` line. No clear action and no file to delete are
+offered: the old keychain copy is untouched here (DEUDA-0.3 owns the person-initiated clear). Covered by
+`test-node/minikodas-settings-check.cjs` — every state and code, the off-contract shapes, the order, idempotence.
+
+### Known behaviour (verified)
+
+What an independent verifier confirmed on this tree, so nobody has to rediscover it:
+
+- `session_conflict` is shown to everyone whose engine already holds a session, including a person whose own earlier
+  copy put it there: with no ownership journal a `present` we cannot claim is a conflict.
+- After an outcome that OWNS the restore (`CopyOnly`, `Nothing`, a refusal, a conflict) the legacy restore stays off for
+  the rest of the process, so a later logout does not re-restore in that same session.
+- An engine without `ready.features.secrets` is never asked anything: no run, no claim, no notice, legacy path as today;
+  with the lane but no announcement, the same. Windows does not run the migration at all (unix only).
+- The run holds the settings agent slot for its duration — up to ~9 s in the pathological case (three 3 s asks). No
+  total-run budget exists; an operator decision is pending.
+- **Not fixed here (C8):** an engine answering `bad_request` to a secret frame is recorded by the daemon CLIENT as
+  `last_error`, so the page may show its generic «Faltó un dato…» note on a first read against an old daemon. That is a
+  client-side notice, not a migration refusal; its owner decision is pending.
+
+### Not verified here
+
+No real keychain, no engine and no Telegram account was touched: every test uses made-up fixtures. Windows and macOS
+are `cargo check` only (UNVERIFIED at runtime). The host wiring (when the migration runs), the login path that stops
+writing the session to the keychain, the Ajustes copy and the Spanish sentences of `session_conflict` and
+`session_lost` — including what the person should be offered when the engine holds a different Telegram session — are
+later slices, and so is the retirement of the keychain copy (it needs R28 AND a serialization story for keychain
+writers; until then the host only copies). **Accepted debt:** nothing clears the ownership journal, so a `session_lost`
+is terminal for that island until a person deletes the migration file by hand; DEUDA-0.3 owns a person-initiated way to
+clear it (and only that clears it — the island never re-restores over a journal on its own).
+
+### M6a: no own daemon
+
+**What stopped.** The one spawn is gone. `main.rs` no longer starts a host child at setup; `daemonhost.rs` has no
+`start()`, no `Host`, no reap, no PDEATHSIG/process group and no host slot, `daemonhost_mac.rs` (the `--host-sentinel`
+lifetime sentinel) is deleted, `daemonhost_win.rs` lost its `Host` (its Job Object helper and the Node/Pi lookup stay —
+`agents_direct::run_bounded` still contains the engine's `agents-direct.cjs` with them), and `installed_daemon_cli` is
+gone. `settingshost.rs` no longer reads a start failure (no `startup_failed`, no HU-046 install-then-start, no keeper
+standing aside) and `phonehost.rs` no longer paints one. The engine command the Ajustes Motor row used to send
+(`daemon_action`, closed payload `status`|`restart`) is deleted with its Tauri registration, and its 20 s `RESTART_WAIT`
+went with it: Koda has no engine-state command left, only the tray's ONE bounded startup attempt.
+
+**The three decisions (human/coordinator).** (1) Without a running engine Koda shows «Sin motor» + «Reintentar» and
+nothing else — there is no fallback daemon. (2) The manual restart of the engine is not Koda's business: the Ajustes
+Motor row keeps the last-known state and the one action that exists, «Reintentar» (the closed `refresh`); restarting the
+service belongs to the service. (3) The vendored daemon stays installed and idle: `apps/desktop-daemon/**` and every
+packaging receipt are untouched (M6a changes no file in `packaging/**`), so rollback is a revert.
+
+**The restart is gone end to end (M6a-2, native review lineage review-a2ceee41f20023a8).** The retained `restart` was a
+lie the refuter corroborated: it only reconnected, so «Reiniciar» could answer «Motor conectado.» without restarting
+anything. `settingshost::{daemon_action, parse_daemon_action, engine_answer}` are deleted, `main.rs` no longer registers
+the command, `settingswindow.rs` pins 16 reachable commands and `frontend/settings-app.js` dropped it from its closed
+allow-list. `settings-view.js` lost `daemonRestartView`/`daemonRestartOutcome` (the action contract disconnected from its
+renderer, review R2-001) and keeps only the row's three words (`motorRowView`). The vendored hub lost the «Reiniciar»
+button too: its one control (`#engine-status`, shown on a failure) is «Reintentar» through the closed
+`agent_action {action:"refresh"}`. `hub/accounts.ts` was edited and the `.js` REGENERATED with the pinned esbuild 0.28.2
+(`scripts/build-coucou.cjs --hub-only`), never by hand; both vendored files were already allow-listed by K2-05/T7, so
+`settings-vendor-r1.cjs` stays green (its reason string still says K2-05 — that file is outside this unit's surface).
+`no_restart_action_tests` (Rust) and the updated `settings-{view,accounts,hub,designs}-check.cjs` fail if the command, the
+word «Reiniciar el motor» or a long engine-state wait comes back; the ONE bounded read left is
+`trayhost::CONNECT_WAIT` (6 s), asserted as a constant so R1-002 cannot return.
+
+**Honest regressions.** No engine ⇒ no chat, no accounts, no providers: Koda is a front and says so. `daemon_env()` has
+no recipient any more: the engine learns the capture endpoint from `<isla>/window-mcp.json` instead (M6a-3 below). HU-046's
+«install then start without restarting the app» no longer exists. Nobody restarts the engine from Koda.
+
+**Left as documented dead copy (follow-up M6a-3).** With nothing spawning, no code path can produce the install-failure
+states any more: `settings-view::connectionView`'s `node_missing`/`pi_missing`/`bundled_runtime_invalid` branches and the
+`overview-view` rows built from them are unreachable, and so is the `overview` «Abrir Chat» pairing. They are still pinned
+by `test-node/overview-view-check.cjs` and `bundled-runtime-invalid-check.cjs`; collapsing them would rewrite five more
+files for no behaviour change, so they stay as the copy for a broken installation, not as a reachable state.
+`test-node/settings-designs-accounts-check.cjs` also asserted a sentence no source has produced since `69e6ca1` (a
+pre-existing red in the designs suite — that file alone is a no-op, so nobody saw it); it now asserts the real `no_daemon`
+copy.
+
+**UNVERIFIED.** Windows and macOS: `cargo check --lib --tests` only (the deleted Windows/macOS arms are exactly the
+untested part; the Job Object helper is unchanged and keeps its Windows tests). No real engine, island, keychain or
+release installer was touched: `apps/desktop-daemon/src/cli.cjs` still runs only from the integration tests
+(`agent_daemon`, `chat_daemon`) as a fixture.
+
+### M6a-3: the engine is told where window capture listens
+
+**What this closes.** M6a removed the child, and with it the environment pair (`KODA_WINDOW_MCP_URL`/`_TOKEN`) the daemon
+used to inherit, so window capture reached nobody. The engine now reads one file ONCE at ITS start:
+`<isla>/window-mcp.json` — exactly `{"url","token"}` and nothing else, mode **0600**, our uid, a single hard link, never a
+symlink, ≤ 4096 bytes, POSIX only (on Windows nothing is written and the closed code is `unsupported`). `url` is the
+literal loopback URL the server advertises (`http://127.0.0.1:<port>/mcp`, no userinfo); `token` is 8-512 chars of
+`[A-Za-z0-9._~+/=-]`. If an operator sets the complete env pair, the engine prefers it — that precedence is the engine's.
+
+**A NEW token at every Koda start (R1-001, security first).** Re-binding the persisted port proved nothing about who owned
+it: while Koda was stopped, a still-running engine could spend its cached bearer on any local listener that took the port,
+and if the port was free again at Koda's restart that listener passed the server's bearer check. So no token is ever reused
+— `windowcapture::host::token_for` is gone: every start mints one (64 hex, `ring` CSPRNG) and rewrites the file when
+capture is on, so no bearer outlives a listener. `server::bind` still prefers the persisted port while it is free — a
+convenience for the URL only, never the credential. **Honest limit (R2-001/R1-002):** rotation does not authenticate the
+listener to the engine and reusing the port does not keep a running engine working — an engine that read the previous
+bearer cannot authenticate against the new listener even on the same port, and while Koda is stopped a still-running engine
+holding a cached endpoint can send that dead bearer to any unrelated local process that took the freed port.
+**The honest limit:** the engine reads the file once, so after EVERY Koda restart (and after switch-on, which publishes
+THAT run's live token) its service has to be restarted before it uses window capture again. Koda says that in this README,
+in the reply to the capture switch (a closed `published`/`unchanged`/`disabled`/`refused:<code>`, so «saved» is never sold
+as «published») and on screen next to the switch in the vendored chat page (`frontend/vendor/coucou/hub/chat.ts`,
+regenerated with `scripts/build-coucou.cjs --hub-only`), where the note is CONDITIONAL on that same closed status:
+`published`/`unchanged` say the file is there and that the engine's service has to be restarted to use it, `refused:<code>`
+says the code and that capture will not arrive until it is fixed, `disabled` says nothing about the engine, and with no
+status in the snapshot (Settings just opened) the note is one neutral sentence that promises no delivery — never a restart
+button (retired in M6a/M6a-2).
+
+**Published at start AND when capture is turned on.** With capture off at launch nothing is written; turning it on later
+publishes through `host::publish_now` from the settings change path (`settingshost::prefs_action`), same writer and bound
+endpoint, idempotent — hooked, never polled. `host::start` returns a closed, token-free outcome, so `Refused(code)` (the
+listener alone; `None` = nothing bound) is never success and only the code reaches the log, never the token. **Every**
+publication — the *identical endpoint* included — goes THROUGH the writer (`endpoint_file::save`), which alone decides
+`written` vs `unchanged`: matching bytes still retry the directory sync, so a rename that landed while the directory could not
+be synced is `refused:write` on the second publish of the very same bytes too, never `unchanged` (the host keeps no copy of
+that check to short-circuit it).
+
+**A refusal at Koda's start is only logged (by the code in `main`).** Settings shows the result of the action it performs:
+switching capture on replies with the closed status of that publication (`windowCaptureFile`), and nothing else claims one.
+
+**Fail closed.** A destination that is a symlink, not a regular file, not ours, or not exactly 0600 — the special bits
+included, `mode & 0o7777`, the same comparison the `fstat` check makes, so a setuid/setgid/sticky file is never called ours —
+is never replaced: the
+writer refuses with a closed code (`symlink`, `not_ours`, `mode`, `foreign`, `shape`, `too_big`, `no_root`, `write`,
+`unsupported`) and writes nothing. The write is atomic (temp `.window-mcp.json.<pid>.<n>.tmp`, a fresh name per publication,
+created `create_new` with `O_NOFOLLOW` and then given the **exact 0600 on the open fd** — `fchmod` through the handle, never
+the path — and re-checked by `fstat` (ours, regular, one link, mode exactly 0600) BEFORE the rename: the umask FILTERS the
+mode `create_new` is handed, so `umask 0277` would otherwise ship a file born 0400 that the engine's reader must reject while
+we reported `published`; write, `sync_all`, rename, directory `sync_all`). A temp name that already exists is a dead
+process's and is never unlinked (a fresh nonce, closed refusal after N collisions); idempotent (identical bytes leave the file
+and its mtime untouched, and retry the directory sync, so an unsynced `unchanged` is never called durable); a file with a
+duplicate member is foreign (the shape is decoded into a struct, never a map, so two `token` members are refused, not
+collapsed), and nothing publishes it unless the person turned capture on. The token never reaches a log, a
+`Debug`, an error text or a notice: `Endpoint`'s `Debug` redacts it and a canary test pins that.
+
+**Tests.** `windowcapture::endpoint_file::tests` pins the contract (mode, exact keys and size, the validators, symlink and
+looser-mode refusals, idempotence/mtime, atomicity under an unwritable directory, the canary, the POSIX gate);
+`windowcapture::host::tests` pins the policy (off ⇒ no file, on ⇒ write then `unchanged`, no_root, a planted symlink, the
+NEW token at every simulated start (old bearer refused, port kept), the closed status, `publish_now` at the switch).
+
+**UNVERIFIED.** No real engine was run: the R26 reader is exercised only by these validators and by the unit's own
+contract, Windows and macOS are `cargo check` only, and the on-screen sentence is pinned by the vendored check, never on a
+real desktop.
+
+### M6b-2: asking the engine to install or remove the agent-notice hooks
+
+**What this adds (M6b-2a, Rust host only).** Koda can now ask the engine, through the SAME island socket it already uses
+for agents (`AgentConn`), to install or remove the agent-notice hooks of a client, and folds the answer into closed,
+token-free UI payloads. Installing and removing is the engine's work, not Koda's: no installer logic lives here and no
+second owner of those files exists.
+
+**The asks (island-agent/1, exactly three fields, nothing else).**
+
+```
+{"type":"hooks_install","clientId":"<id>","plan_hash":"<64 lowercase hex>"}
+{"type":"hooks_remove","clientId":"<id>","plan_hash":"<64 lowercase hex>"}
+```
+
+`agentclient::parse_ui_command` accepts them only as the closed UI commands `hooks_install` / `hooks_remove`
+(`{type, clientId, plan_hash}` with those exact keys). Anything else is refused exactly like every other closed command
+here: another client, `pi`, an upper-case / short / long / non-hex hash, a missing hash, or one extra key. The reply is
+the engine's broadcast `hooks{clients[], result{clientId, action, ok[, code]}}` frame; a request-level `error{code}` uses
+the existing closed set (`bad_request`, `unavailable`, `failed`, `busy`, `paused`). `hooks.result.code` is folded through
+the closed set `bad_request`, `plan_changed`, `foreign_file`, `unsafe_target`, `unexpected_content`, `unsupported_platform`,
+`write_failed`, `busy`, `unavailable`, `failed` — a code outside it reads as plain `failed`, never as raw engine text.
+
+**The id sets are three different sets, on purpose.** The hooks catalogue has eight clients (`claude-code`, `codex`,
+`statusline`, `copilot-cli`, `opencode`, `gemini-cli`, `amp`, `cursor`). Koda may send `hooks_install`/`hooks_remove` for
+exactly **five** (`gemini-cli`, `amp`, `cursor`, `copilot-cli`, `opencode`: `HOOK_ACTION_IDS`). The **six** `agent_connect`
+ids (`AGENT_IDS`) are untouched: `claude-code`, `codex` and `statusline` keep using that route, and `gemini-cli`, `amp`
+and `cursor` are reachable ONLY through `hooks_*`. **`pi` is not in `hooks_install` at all.** And the engine's bug is
+respected rather than worked around: `copilot-cli`, `opencode` and `pi` must NOT go through `agent_connect`
+(`install_failed` until Jesscore fixes it), which is why they are on the `hooks_*` lane.
+
+**Never automatic.** Nothing in Koda sends `hooks_install` on its own: no startup, no scan, no reconnect and no retry
+sends it, and no code path here would. The frame is meant to exist only because a human clicked a preview, and it carries
+the `plan_hash` of the plan that human saw (the engine recomputes the plan and refuses a different one) — see the
+documented limit below for what that hash does and does not prove.
+
+**The folded outcome.** `ClientState::hooks_action` is the verdict of the ONE ask, rebuilt field by field:
+`{clientId, action, ok, code, n, plan}` — `null` until the engine answers, `code` `null` when `ok` is true, and `n` a
+counter that increments with every verdict so the host acts on each one exactly once. `plan_changed` is its OWN outcome
+(nothing was written) and carries the NEW plan through the same sanitising the preview uses: `plan_hash` only when it is
+64 lowercase hex, `summary` only when it is one bounded plain-text line, plus `reviewable`, `trust_review` and `backup`.
+The verdict's `plan` never carries the engine's `diff`; the preview rows do, for non-harness clients only (below). Failure
+to reach the engine stays the existing «sin motor» path, unchanged.
+
+**Hooks preview fold (M6b-2b(i)).** The preview rows of the FIVE `hooks_*` clients (`gemini-cli`, `amp`, `cursor`,
+`copilot-cli`, `opencode`) also carry `summary`, `plan_hash`, `reviewable` and `trust_review`: the plan the human is
+about to approve, because the Settings click must send back the very hash they saw, and a plan hash is not a secret. A
+row whose plan passed that validation — and only then, and never a `harness` one — also carries the engine's `diff`, as
+bounded plain lines (≤40 lines of ≤400 chars, no control characters, empty lines allowed) that may name the hook file,
+so the change can be reviewed. The plan goes through the same sanitiser as the agents rows and `plan_changed`, so a hash
+that is not 64 lowercase hex or a summary that is not one plain bounded line leaves the row byte-identical to before
+(no hash, no summary, no diff, no button). Every other row
+(`claude-code`, `codex`, `statusline`, unknown ids) is unchanged and the engine's unknown fields are still dropped.
+
+**Settings UI (M6b-2b(ii)).** Each of the five hook rows now shows the plan the engine sent: the summary in Koda's own
+words, the `plan_hash` shortened to 12 hex with the full hash in the `title`/aria attribute, the backup as «Con respaldo»
+/ «Sin respaldo», whether the whole change is on screen (`reviewable`), a «revisá la confianza» note when
+`trust_review` asks for it, and — for an `artifact` client only, and only with a valid plan — the engine's `diff` as ONE
+block of plain text (`textContent`, blank lines preserved). The two `harness` clients (`copilot-cli`, `opencode`) say
+«resumen + copia» and NEVER show a diff, and each of them also carries its own static note naming the old 0.2 file
+(`~/.copilot/hooks/koda-island.json`, `~/.config/opencode/plugins/koda-island.js`) the human removes by hand: Koda
+deletes nothing, and neither note ever appears on another row. A row whose plan did not pass the fold keeps its state and
+says «Sin vista previa del cambio: el motor no la envió», with NO button.
+
+**One explicit click, and only ITS answer.** The row's ONE button («Instalar» when the row is `not_connected` or
+`outdated`, «Quitar» when it is `connected`) asks `{action:'hooks_install'|'hooks_remove', clientId, plan_hash}` through
+`agent_action` — which is the exact three-field island frame — with the FULL hash the row shows. Nothing else sends it:
+the page holds exactly ONE ask site, inside the click handler, and no render, focus, connect, refresh, timer or retry
+reaches it. While the ask is in flight that client's `pending` keeps the verdict counter `n` seen at the click and its
+button is disabled, so a double click is ONE frame. A verdict is shown only while a pending ask exists for that client,
+only when its `clientId` and `action` match and only when its `n` is greater than the one kept: a verdict with no pending
+ask (a broadcast caused by somebody else in the same uid, R1-002) shows nothing at all. Every closed code has its own
+Spanish sentence and any unknown code reads as `failed`; `plan_changed` says nothing was written and re-shows the NEW plan
+from `plan`, which never inherits the previous plan's `diff` (a replacement that brings none is cleared). Only a plan with
+NO diff at all loses the button: a non-harness row whose CURRENT plan — the preview's or the `plan_changed` replacement —
+carries no diff line (an empty array counts as none, a diff of blank lines does not) says «Este plan no trae diff: el
+cambio no se puede revisar aquí» and offers NEITHER an install NOR a remove button, while a `harness` row keeps its
+button and «resumen + copia» (it never had a diff to show). A large change is not that
+case: with a valid hash, `reviewable:false` and its diff on screen the row says «Es un cambio grande: revisalo en el
+archivo» and STILL offers «Instalar», exactly as it did before (CV-001).
+
+**No retry after a silence.** After 20 s without an answer that client is left UNCONFIRMED: the row says «Sin confirmar:
+mira el estado actual de la fila.» and its button is DISABLED, so there is no retry click — and the click handler refuses
+one as well. The mark is module memory, and only two things clear it: the ARRIVAL of ANY `hooks_action` verdict for that
+client, whatever it says (its content is NEVER rendered as an outcome: with no request id on the wire it cannot be told
+from somebody else's ask), or a page/app reload. Closing the panel does NOT clear it either: a click still in flight when
+the panel closes ends its pending ask and leaves that client «Sin confirmar» too, because a later click could be answered
+by the first one's late verdict (same client, action and counter). A verdict for another client clears nothing, and a
+`hooks` preview clears nothing
+either: the real state comes from the next preview, which still supersedes a remembered replacement plan — so a retry
+after a FAILED verdict sends the NEW hash and a silence never falls back to the OLD one (R3-002). The hook rows are
+reached from the `hooks` frame; a client the engine's `agents` frame names keeps that frame's row (and its
+`agent_connect`) untouched.
+
+Exact request/verdict correlation waits for the engine's request id (Jesscore R32, engine 0.2.4); until then, after a
+silence Koda refuses to guess.
+
+**Koda does NOT delete any old hook file.** This unit asks the engine and folds its answer; it never touches the disk.
+Retiring a file is nobody's job here: there is no helper, no module and no code path in the host that opens, renames or
+unlinks a hook artifact, and a source pin fails the moment one comes back.
+
+**The two old files the engine does not recognise.** For `copilot-cli` and `opencode` the engine installs its own
+`abito-island*` files, and it neither removes nor adopts the two files Koda 0.2 wrote itself:
+`~/.copilot/hooks/koda-island.json` and `~/.config/opencode/plugins/koda-island.js`. Until Jesscore's installer retires
+them on the engine's side (requested, not in this unit), each of those files keeps producing its own notices, so the
+human sees duplicates next to the engine's. The Settings screen (**M6b-2b**, NOT this unit) will tell the human exactly
+that, with both paths, and ask them to remove those two files by hand: the removal is the human's, outside the app, and
+Koda touches nothing.
+
+**Documented limit: the `plan_hash` proves the plan is current, not that a human consented.** The UI command bridge
+accepts a `hooks_install` / `hooks_remove` carrying a supported client and a 64-hex `plan_hash` from ANY caller of the
+bridge in the same process and uid. The closed grammar and the hash are enforced there; the click is not. The engine
+recomputes the plan and refuses a different `plan_hash`, so an accepted ask always acts on the plan that hash names — but
+nothing at this layer can tell a click from anything else able to reach the bridge. The click is enforced only by the
+Settings UI that sends it (**M6b-2b**). This is an accepted limit (R1-002), not a pending fix in this unit.
+
+**Tests.** `agentclient_tests` pins the grammar (every accepted client and action, the whole reject table), the exact
+three-field frame, the fold of `ok`, of EVERY closed code, of an unknown code and of an `error` frame, the `plan_changed`
+plan, and a no-token/no-path canary. One source pin (`the_host_never_deletes_a_hook_file`) walks the top-level sources
+of `apps/desktop-tauri/src` (never the `*_tests.rs` modules) with their comments stripped and fails if one names
+`koda-island.json`, `koda-island.js` or a `.koda-retire*` name, or if a retirement module is declared again: the host
+cannot start deleting hook files without failing that pin. For the UI, `test-node/settings-view-check.cjs` holds the pure
+row and verdict model (the plan shown, the harness rule, the old-file notes, the exact ask, every closed code, the stale
+counter and the NEW plan of `plan_changed`, and that a large change with its diff is still one click) and
+`test-node/settings-hooks-check.cjs` drives the SHIPPED renderer over a fake DOM (what a row shows, one frame per click,
+zero commands on render, a verdict ignored while nothing is pending, the 20 s silence that disables the button and the
+mark that only a verdict for that client or a reload clears, and a `<script>`/token canary in the diff rendered as text).
+
+**Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
+answered these asks in this unit, and no real engine was run at all. UNVERIFIED in a real window: the hook rows, their
+in-flight rule and the 20 s silence are exercised over a fake DOM with fake state JSON, not against the running app on a
+screen. Windows and macOS are `cargo check` only.
+
+**Honest limits.** UNVERIFIED against a real engine: every reply, code and plan here is a fixture; no real island socket
+answered these asks in this unit, and no real engine was run at all. Windows and macOS are `cargo check` only. The
+Settings button that would let a human click install or remove is **M6b-2b, NOT this unit**: until it lands, nothing in
+the UI sends these asks.

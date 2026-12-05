@@ -45,8 +45,7 @@ if (!runtimeStat || !runtimeStat.isFile()) {
   process.exit(1);
 }
 
-const prov = L.requireClean(crate);
-L.requireClean(path.join(crate, '..', 'desktop-daemon')); L.requireClean(path.join(crate, '..', 'desktop-harness')); // the hook installer ships too (L42 F1) // shipped host bytes are product inputs too // fail BEFORE building when the tree has uncommitted product changes
+const prov = L.requireClean(crate); // the product bytes that ship are this crate's (M6c-1: the daemon, harness and Pi trees are staged no more)
 const r6 = L.checkR6(crate);
 L.checkFrontend(crate);
 const cfg = L.checkConfig(crate);
@@ -85,26 +84,8 @@ fs.chmodSync(path.join(stage, 'koda.png'), 0o644);
 fs.writeFileSync(path.join(stage, 'koda-launcher'), L.launcherText(), { mode: 0o755 });
 fs.writeFileSync(path.join(stage, `${L.IDENTIFIER}.desktop`), L.desktopText(), { mode: 0o644 });
 
-for (const name of L.DAEMON_FILES) {
-  const dest = path.join(stage, 'desktop-daemon', name);
-  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
-  fs.copyFileSync(path.join(crate, '..', 'desktop-daemon', name), dest);
-  fs.chmodSync(dest, 0o644);
-}
-
-for (const name of L.HARNESS_FILES) {
-  const dest = path.join(stage, 'desktop-harness', name);
-  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
-  fs.copyFileSync(path.join(crate, '..', 'desktop-harness', name), dest);
-  fs.chmodSync(dest, 0o644);
-}
-
-for (const name of L.PI_FILES) {
-  const dest = path.join(stage, 'desktop-pi', name);
-  fs.mkdirSync(path.dirname(dest), { recursive:true, mode:0o755 });
-  fs.copyFileSync(path.join(crate, '..', 'desktop-pi', name), dest); fs.chmodSync(dest, 0o644);
-}
-
+// K3-09 M6c-1: L.STAGED is the whole stage (six flat files plus the runtime archive) and creates no directory. The daemon,
+// harness and Pi package trees no longer ship, so there is no per-tree copy loop here: one list, one stage.
 fs.copyFileSync(runtimeArchive, path.join(stage, L.RUNTIME_ARCHIVE));
 fs.chmodSync(path.join(stage, L.RUNTIME_ARCHIVE), 0o644);
 

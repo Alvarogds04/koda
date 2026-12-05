@@ -6,15 +6,17 @@ Usage: python3 ci/public/smoke-macos-installed.py <path/to/Koda.dmg> <work-dir>
 
 Prints one line per criterion part and exits non-zero if any part fails:
   (a) install: mount the .dmg read-only, copy the .app with ditto into <work-dir>/Applications, detach;
-  (b) start:   the INSTALLED binary, Finder-minimal environment, reaches «koda-daemon: running»
-               and publishes its endpoint handoff;
+  (b) start:   the INSTALLED binary, Finder-minimal environment, stays up across a real stay-up window and
+               does NOT publish the retired legacy `endpoint.json` handoff (K3-09 M6b-1);
   (c-island)   the installed app owns an on-screen window with a real size, read from the window server
                (CGWindowListCopyWindowInfo through JXA: owner pid, bounds and on-screen state need no
                Accessibility or Screen Recording permission);
   (c-tray)     the tray was constructed (no «tray unavailable:» in the log). This is NOT proof that a
                person sees the menu-bar icon: that stays a registered human gap;
-  (d) notice:  a Claude Code `Stop` through the INSTALLED hook reaches the island, which logs exactly one
-               content-free «island: settled notice accepted» line (same proof as smoke-windows.ps1).
+  (d) packaging: the installed .app carries NONE of the 86 retired legacy paths (K3-09 M6c-2: the daemon,
+               harness and Pi trees no longer ship). This part used to run the INSTALLED hook for one
+               content-free «island: settled notice accepted» line; that hook is retired, so the notice proof
+               is REMOVED with it and the packaging assertion replaces it (gap: DEUDA-0.3).
 Answering a question through the shipped app is not machine-checked here (registered human gap).
 Gatekeeper is not exercised: the copy is not quarantined, as in any unsigned CI build.
 Only disposable GitHub-hosted macOS runners are supported; never run it on a person's Mac.
@@ -27,8 +29,6 @@ import sys
 import time
 
 APP_ID = "com.abitog.Koda"
-# K2-03: the island's one content-free line per accepted settled notice (src/protocol.rs SETTLED_NOTICE_LOG_LINE).
-SETTLED_LINE = "island: settled notice accepted"
 results = []
 
 
@@ -75,6 +75,26 @@ def island_windows(pid):
     return shown, run.stdout.strip()[:600]
 
 
+def retired_paths(app):
+    """The 86 retired legacy paths, read from packaging/lib.cjs with the app's OWN bundled node.
+
+    K3-09 M6c-2: the daemon, harness and Pi trees no longer ship, so the .app must carry none of them. One source of
+    truth (lib.cjs), never a second copy of the 86 paths inside this smoke.
+    """
+    lib = pathlib.Path(__file__).resolve().parents[2] / "packaging" / "lib.cjs"
+    node = app / "Contents/Resources/runtime/node"
+    out = subprocess.run([str(node), "-e",
+                          f"require({json.dumps(str(lib))}).RETIRED_ALL_FILES.forEach(f => console.log(f))"],
+                         capture_output=True, text=True, timeout=60, check=True).stdout
+    paths = [line for line in out.splitlines() if line]
+    assert len(paths) == 88, f"the frozen retirement list must hold every 0.2.x package file (88), got {len(paths)}"
+    return paths
+
+
+def retired_strays(app):
+    return [rel for rel in retired_paths(app) if (app / "Contents/Resources" / rel).exists()]
+
+
 def install(dmg, applications):
     mount = applications.parent / "dmg-mount"
     mount.mkdir()
@@ -111,14 +131,19 @@ def main():
     try:
         app = install(dmg, work / "Applications")
         binary = app / "Contents/MacOS/koda"
-        hook = app / "Contents/Resources/desktop-harness/bin/koda-hook.cjs"
-        daemon = app / "Contents/Resources/desktop-daemon/src/cli.cjs"
-        missing = [p.name for p in (binary, hook, daemon) if not p.is_file()]
-        report("a", not missing, f"installed {app} from {dmg.name}" if not missing else f"installed app lacks {missing}")
+        # K3-09 M6c-2: the .app holds the island binary plus the bundled runtime folder and NOTHING else from the old
+        # package layout: the daemon/harness/Pi trees are no longer mapped into Contents/Resources.
+        missing = [] if binary.is_file() else ["koda"]
+        strays = retired_strays(app)
+        resources = app / "Contents/Resources"
+        extra = [p.name for p in sorted(resources.iterdir()) if p.name != "runtime" and not p.name.endswith(".icns")] if resources.is_dir() else ["no Contents/Resources"]
+        ok = not missing and not strays and not extra
+        report("a", ok, f"installed {app} from {dmg.name}: Contents/Resources holds the bundled runtime only, no retired legacy path"
+               if ok else f"installed app lacks {missing}, still ships {strays[:5]}, or Resources holds {extra}")
     except (subprocess.CalledProcessError, AssertionError) as error:
         report("a", False, f"install from dmg failed: {error}")
         return 1
-    if missing:
+    if not ok:
         return 1
 
     # Finder-minimal environment: no project, socket, dev, agent or probe overrides. TMPDIR is the session's own
@@ -136,13 +161,17 @@ def main():
         process = subprocess.Popen([str(binary)], cwd="/", env=env, stdout=log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         try:
-            # (b) the installed app starts its daemon and publishes the handoff hooks and Pi read.
-            ready = wait_for(lambda: "koda-daemon: running (pid " in log_path.read_text(), 90)
+            # (b) the installed app starts and STAYS UP. K3-09 M6c-2 (F1): nothing prints «koda-daemon: running» since M6a
+            #     removed the app-owned daemon, so a real stay-up window plus a panic check replaces that wait.
+            time.sleep(5)
+            ready = process.poll() is None
+            if ready and (log_path.read_text()).lower().count("panicked at"):
+                ready = False
             handoff = runtime / "endpoint.json"
-            published = wait_for(handoff.is_file, 30)
+            leaked = wait_for(handoff.exists, 5)
             alive = process.poll() is None
-            report("b", ready and published and alive,
-                   f"daemon ready={ready}, endpoint.json published={published}, app alive={alive}")
+            report("b", ready and not leaked and alive,
+                   f"stayed up 5 s={ready}, endpoint.json not published={not leaked}, app alive={alive} (the daemon ready line is REMOVED — DEUDA-0.3)")
 
             # (c-island) the window server shows an on-screen window of the installed app.
             found = []
@@ -163,26 +192,14 @@ def main():
             report("c-tray", tray_ok, "tray constructed (no «tray unavailable:»); seeing the menu-bar icon stays a human gap"
                    if tray_ok else "the log reports «tray unavailable:» or the app exited")
 
-            # (d) a Claude Code Stop through the INSTALLED hook becomes exactly one content-free island log line
-            # (src/protocol.rs SETTLED_NOTICE_LOG_LINE); hook exit and silence alone are not proof.
-            workspace = work / "workspace"
-            workspace.mkdir()
-            payload = json.dumps({"hook_event_name": "Stop", "cwd": str(workspace),
-                                  "session_id": "k2-01a-installed-stop", "stop_hook_active": False})
-            hook_run = subprocess.run([str(node), str(hook), "claude", "stop"], input=payload, env=env,
-                                      capture_output=True, text=True, timeout=60)
-            contract = hook_run.returncode == 0 and hook_run.stdout == "" and hook_run.stderr == ""
-
-            def settled_count():
-                return log_path.read_text().splitlines().count(SETTLED_LINE)
-
-            seen = contract and wait_for(lambda: settled_count() >= 1, 30)
-            if seen:
-                time.sleep(2)  # a duplicate acceptance would land right behind the first
-            accepted = seen and settled_count() == 1
-            report("d", accepted, "installed hook -> island accepted exactly one settled notice" if accepted else
-                   f"hook exit={hook_run.returncode} stdout={hook_run.stdout[:200]!r} stderr={hook_run.stderr[:200]!r}, "
-                   f"«{SETTLED_LINE}» lines={settled_count()}")
+            # K3-09 M6c-2: this part ran the INSTALLED hook (desktop-harness/bin/koda-hook.cjs) and required exactly one
+            # «island: settled notice accepted» line. That hook no longer ships, so the notice proof is REMOVED with it
+            # (notices belong to the engine now; the gap is DEUDA-0.3) and the packaging assertion replaces it: after the
+            # app has run, the installed bundle still carries NONE of the 86 retired legacy paths.
+            strays = retired_strays(app)
+            report("d", not strays,
+                   "no retired legacy path in the installed .app (the installed-hook settled-notice proof is REMOVED — DEUDA-0.3)"
+                   if not strays else f"installed .app still ships retired paths: {strays[:5]}")
         finally:
             process.terminate()
             try:

@@ -87,6 +87,421 @@ fn phone_ok(s: &str) -> bool {
 pub fn carriable_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= TELEGRAM_SESSION_MAX && s.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }
+// ---- K3-09 M3 (S1): the engine's SecretStore frames (PROTOCOL.md «Secret frames», JC-14) ------------------------
+//
+// The engine keeps the credentials it needs (today the Telegram triple, later the connectors) in
+// `<island>/keystore/<scope>/<name>`. The verbs are PRESENCE-ONLY: a value goes in with `secret_put` and never comes back
+// out — there is no verb that reads one — so no reply can ever carry a credential into this client.
+//
+// This is the frame seam and nothing else: the decision of WHEN to ask lives in `crate::telegrammigration` (pure).
+
+/// `secret_put`'s value bound (PROTOCOL.md): 1–16384 UTF-8 BYTES.
+pub const SECRET_VALUE_MAX_BYTES: usize = 16_384;
+/// The SecretStore entry the engine keeps the Telegram session in (`<island>/keystore/telegram/session`, JC-14).
+pub const TELEGRAM_SECRET_SCOPE: &str = "telegram";
+pub const TELEGRAM_SECRET_NAME: &str = "session";
+/// The closed error set of the secret frames (PROTOCOL.md «Secret frames»), and nothing else.
+pub const SECRET_ERROR_CODES: [&str; 5] = ["bad_request", "store_not_private", "unavailable", "failed", "rate_limited"];
+
+/// R29: the verbs the engine accepts a `reqId` on (README «R29 reqId contract»), and nothing else. On any OTHER verb
+/// the engine treats it as an unknown field — dropped, normal reply without a label, no error — so this file never
+/// stamps one there ([`req_id_field`] answers the empty string; a test pins the closed list).
+pub const REQ_ID_VERBS: [&str; 9] = [
+    "secret_put",
+    "secret_status",
+    "secret_delete",
+    "telegram_status",
+    "telegram_login_start",
+    "telegram_login_code",
+    "telegram_login_password",
+    "telegram_logout",
+    "telegram_session_restore",
+];
+
+/// R29's `reqId` rule, exactly the engine's: an optional top-level string of 1–64 UTF-16 code units, each `0x20`–`0x7E`,
+/// decided by a char-code loop (no regex). LF/CR/NUL/TAB and every non-ASCII character are refused, nothing is ever
+/// trimmed, and SPACES ARE ALLOWED. An id outside it makes the engine reject the WHOLE frame, so no builder here ever
+/// sends one.
+pub fn req_id_ok(id: &str) -> bool {
+    let mut units = 0usize;
+    for c in id.chars() {
+        // Every accepted character is ONE UTF-16 code unit, so counting chars counts the units the engine counts.
+        if !(' '..='~').contains(&c) {
+            return false;
+        }
+        units += 1;
+    }
+    (1..=64).contains(&units)
+}
+
+/// The `,"reqId":"…"` a LISTED verb carries when a valid id was asked for, and the EMPTY STRING otherwise: a verb
+/// outside the contract never gets the field, and an off-contract id is never sent, so that frame stays byte-identical
+/// to the one this app sent before R29 (MISSING `reqId` changes nothing on the engine's side either).
+fn req_id_field(verb: &str, req_id: Option<&str>) -> String {
+    match req_id {
+        Some(id) if REQ_ID_VERBS.contains(&verb) && req_id_ok(id) => {
+            format!(",\"reqId\":{}", serde_json::to_string(id).unwrap_or_default())
+        }
+        _ => String::new(),
+    }
+}
+
+/// `scope`/`name` both use the daemon's id grammar `[a-z0-9][a-z0-9._-]{0,63}`.
+pub fn secret_id_ok(s: &str) -> bool {
+    strict_id(s)
+}
+
+/// A credential on its way to the SecretStore. NOTHING may print it: `Debug` is `<redacted>` and there is no
+/// `Display`, so no panic, log line or error can carry it (the discipline of `secrets::TelegramCredentials`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretValue(String);
+
+impl SecretValue {
+    /// `PROTOCOL.md`: 1–16384 UTF-8 bytes. An empty or oversized value is refused HERE, before any byte is sent.
+    pub fn new(raw: impl Into<String>) -> Option<SecretValue> {
+        let raw = raw.into();
+        if raw.is_empty() || raw.len() > SECRET_VALUE_MAX_BYTES {
+            return None;
+        }
+        Some(SecretValue(raw))
+    }
+    /// The bytes, for the one place that must carry them. Callers never print them.
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// One validated SecretStore id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretId {
+    scope: String,
+    name: String,
+}
+
+impl SecretId {
+    /// `None` for anything off-contract: an id the engine would refuse never reaches the wire.
+    pub fn new(scope: &str, name: &str) -> Option<SecretId> {
+        if !secret_id_ok(scope) || !secret_id_ok(name) {
+            return None;
+        }
+        Some(SecretId { scope: scope.to_owned(), name: name.to_owned() })
+    }
+    /// The engine's Telegram session: the one entry this unit proves and retires.
+    pub fn telegram_session() -> SecretId {
+        SecretId { scope: TELEGRAM_SECRET_SCOPE.to_owned(), name: TELEGRAM_SECRET_NAME.to_owned() }
+    }
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    /// `{"type":"secret_status",…}`: presence only, and the only proof of persistence there is. Byte-identical to
+    /// [`SecretId::status_line_with`]`(None)` — the frame this app has always sent.
+    pub fn status_line(&self) -> String {
+        self.status_line_with(None)
+    }
+    /// The same frame with the R29 label on it: `req_id` is echoed by the engine on this reply and on every error of this
+    /// request, and `None` keeps the bytes of before R29 exactly.
+    pub fn status_line_with(&self, req_id: Option<&str>) -> String {
+        format!(
+            "{{\"type\":\"secret_status\",\"scope\":{},\"name\":{}{}}}\n",
+            serde_json::to_string(&self.scope).unwrap_or_default(),
+            serde_json::to_string(&self.name).unwrap_or_default(),
+            req_id_field("secret_status", req_id)
+        )
+    }
+    /// `{"type":"secret_delete",…}`: idempotent on the engine's side.
+    pub fn delete_line(&self) -> String {
+        ordered(&[("type", "secret_delete"), ("scope", &self.scope), ("name", &self.name)])
+    }
+}
+
+/// `{"type":"secret_put",…}` — the one frame a value travels in. The value never appears in an error: the builder has
+/// no failure mode once the id and the value exist.
+pub fn secret_put_line(id: &SecretId, value: &SecretValue) -> String {
+    format!(
+        "{{\"type\":\"secret_put\",\"scope\":{},\"name\":{},\"value\":{}}}\n",
+        serde_json::to_string(&id.scope).unwrap_or_default(),
+        serde_json::to_string(&id.name).unwrap_or_default(),
+        serde_json::to_string(value.reveal()).unwrap_or_default()
+    )
+}
+
+/// `telegram_session_restore` on the HOST side (the page never builds this one): the start-up hand-off of a session the
+/// island already holds. `None` — nothing is sent — for an api id, api hash or session off-contract; the refusal carries
+/// no value. Byte-identical to [`restore_line_with`]`(…, None)` — the frame this app has always sent.
+pub fn restore_line(api_id: u64, api_hash: &str, session: &SecretValue) -> Option<String> {
+    restore_line_with(api_id, api_hash, session, None)
+}
+
+/// The same hand-off with the R29 label on it: `req_id` is the id the answer is echoed with (a successful
+/// `telegram_session`/`telegram_status`, a refusal, or a LATE reply that finishes after the request); `None` keeps the
+/// bytes of before R29 exactly.
+pub fn restore_line_with(api_id: u64, api_hash: &str, session: &SecretValue, req_id: Option<&str>) -> Option<String> {
+    if !(1..=TELEGRAM_API_ID_MAX).contains(&api_id) || !api_hash_ok(api_hash) || !carriable_session(session.reveal()) {
+        return None;
+    }
+    Some(format!(
+        "{{\"type\":\"telegram_session_restore\",\"apiId\":{api_id},\"apiHash\":{},\"session\":{}{}}}\n",
+        serde_json::to_string(api_hash).unwrap_or_default(),
+        serde_json::to_string(session.reveal()).unwrap_or_default(),
+        req_id_field("telegram_session_restore", req_id)
+    ))
+}
+
+/// The closed `secret_status` reply: `{scope,name,present}` with the id echoed back. Anything else is `None` (no state
+/// change, never an invented `present`). The reply carries no value by construction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretStatus {
+    pub scope: String,
+    pub name: String,
+    pub present: bool,
+}
+
+/// The reply to ONE `secret_status` ask, and only about the id that was asked (R4-004). `secret_put`, `secret_status`
+/// and `secret_delete` all answer with a `secret_status` frame carrying THEIR id, so a reply about another secret is an
+/// answer to another question: reading it as our presence would let one `secret_put`/`secret_delete` reply of the
+/// engine stand in for the proof that retires a credential. It is `None` here, and `Unknown` below.
+pub fn parse_secret_status(frame: &Value, expected: &SecretId) -> Option<SecretStatus> {
+    if frame.get("type").and_then(Value::as_str) != Some("secret_status") {
+        return None;
+    }
+    let scope = frame.get("scope").and_then(Value::as_str).filter(|s| secret_id_ok(s))?;
+    let name = frame.get("name").and_then(Value::as_str).filter(|s| secret_id_ok(s))?;
+    if scope != expected.scope() || name != expected.name() {
+        return None;
+    }
+    let present = frame.get("present").and_then(Value::as_bool)?;
+    Some(SecretStatus { scope: scope.to_owned(), name: name.to_owned(), present })
+}
+
+/// What ONE `secret_status` ask produced, mapped TOTALLY onto the migration's closed answer set (README «The frames
+/// this unit speaks», «Every ask is mapped totally»):
+///
+/// - a `secret_status` about the expected id is `Present`/`Absent`;
+/// - `bad_request` is the only answer that says the peer does not speak the secret lane at all (`NotNegotiated`);
+/// - everything else — no frame at all (a timeout), any other closed error (`rate_limited`, `unavailable`,
+///   `store_not_private`, `failed`), an unknown code, a malformed frame, or a reply about ANOTHER secret — is
+///   `Unknown`. A lost or unreadable answer is never `Absent`: `Absent` is a claim about the engine's store.
+///
+/// `proved` is ALWAYS `false` from here, and deliberately so: the frame layer can map PRESENCE, but the ownership proof
+/// is not in the frame's shape — it is the host's comparison of R28's `stored.fp` against a fingerprint it journalled,
+/// and the copy-only executor keeps no journal at all, so it never claims one. A host that feeds
+/// `Event::SecretStatus` without that step can never delete anything: the migration answers `Nothing` (copy-only),
+/// which is the safe default when the engine proves nothing.
+pub fn secret_status_answer(expected: &SecretId, reply: Option<&Value>) -> crate::telegrammigration::StatusAnswer {
+    use crate::telegrammigration::StatusAnswer;
+    let Some(frame) = reply else {
+        return StatusAnswer::Unknown;
+    };
+    if let Some(status) = parse_secret_status(frame, expected) {
+        // The engine's OWN ownership proof (R28 `stored.fp`) travels with the answer but is NOT this function's: only the
+        // (unwritten) retirement slice compares it. Here a `present` is the presence fact and nothing else, so it is
+        // never `proved`.
+        return if status.present { StatusAnswer::Present { proved: false } } else { StatusAnswer::Absent };
+    }
+    match secret_error_code(frame) {
+        Some("bad_request") => StatusAnswer::NotNegotiated,
+        _ => StatusAnswer::Unknown,
+    }
+}
+
+/// Jesscore R28: the UNSALTED fingerprint of a stored Telegram triple, as the engine returns it in `stored.fp` to the
+/// connection that asked. It is the only proof of ownership the migration accepts (README «The invariants» 1/rule m):
+/// lowercase hex of the first 16 bytes of `SHA-256("abito.telegram.stored/v1" NUL apiId decimal NUL apiHash NUL
+/// session)`. `api_id` is the DECIMAL text, exactly as it travels on the wire, so the host and the engine hash the same
+/// bytes. It is a hash, not a secret: nothing here ever prints the session, and the caller never sends the result back.
+/// **Not used by the executor yet**: the copy-only host claims no proof (README «S2b-2a»); this is the R28 contract.
+pub fn session_fingerprint(api_id: &str, api_hash: &str, session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"abito.telegram.stored/v1");
+    hasher.update([0u8]);
+    hasher.update(api_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(api_hash.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(session.as_bytes());
+    hasher.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The per-ENTRY digest that binds a deletion to the entries WE migrated: lowercase hex of the first 16 bytes of
+/// `SHA-256("koda.telegram.entry/v1" NUL name NUL value)`, `name` one of `apiId`, `apiHash`, `session`. The engine's
+/// `stored.fp` says what the ENGINE holds; this says which keychain ENTRY may be deleted, so a replaced triple (another
+/// account, or a session the person re-authorised) is never deleted. A hash: no caller prints the value it digests.
+/// **Not used yet**: the read-only host has no deletion to bind (README «S2b-2a»).
+pub fn entry_digest(name: &str, value: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let bytes = [b"koda.telegram.entry/v1".as_slice(), &[0], name.as_bytes(), &[0], value.as_bytes()].concat();
+    Sha256::digest(&bytes)[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The OPTIONAL `stored:{"fp":"<32 lowercase hex>"}` of a reply of the asking connection (R28), or `None` for anything
+/// else. A malformed fingerprint is NEVER proof: it is ignored, exactly like an absent one, so a broken or hostile
+/// engine cannot turn a `present:true` into a deletion. The caller decides WHICH reply may carry it — this parser has
+/// no opinion about broadcasts, and a host that claims a proof reads it only from a presence answer it just asked for
+/// (the copy-only executor reads it nowhere: it claims none).
+pub fn parse_stored_fingerprint(frame: &Value) -> Option<&str> {
+    let fingerprint = frame.get("stored")?.get("fp")?.as_str()?;
+    let shaped = fingerprint.len() == 32 && fingerprint.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    shaped.then_some(fingerprint)
+}
+
+/// The closed code of a refused secret frame, or `None` for anything else.
+pub fn secret_error_code(frame: &Value) -> Option<&'static str> {
+    if frame.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    let code = frame.get("code").and_then(Value::as_str)?;
+    SECRET_ERROR_CODES.iter().copied().find(|c| *c == code)
+}
+
+/// The refusal of a `telegram_session_restore`, as `crate::telegrammigration` reads it: only the closed set, never free
+/// text.
+pub fn parse_restore_refusal(frame: &Value) -> Option<crate::telegrammigration::Code> {
+    if frame.get("type").and_then(Value::as_str) != Some("error") {
+        return None;
+    }
+    crate::telegrammigration::Code::from_wire(frame.get("code").and_then(Value::as_str)?)
+}
+
+/// The `telegram_session` reply: the ONE frame a session travels back in, and only as the answer to a login or a
+/// rotation. A session that could never have been exported by the daemon is dropped here, so an off-contract one never
+/// reaches the keychain.
+pub fn parse_rotated_session(frame: &Value) -> Option<SecretValue> {
+    if frame.get("type").and_then(Value::as_str) != Some("telegram_session") {
+        return None;
+    }
+    let raw = frame.get("session").and_then(Value::as_str)?;
+    if !carriable_session(raw) {
+        return None;
+    }
+    SecretValue::new(raw)
+}
+
+/// The answer to OUR `telegram_session_restore`, mapped TOTALLY (README «The frames this unit speaks», «The invariants»
+/// 10). PROTOCOL.md makes the answer ONE frame to the requester: `telegram_session` when Telegram rotated the session,
+/// `telegram_status{connected}` when it did not, or an `error` with a closed code. Everything else — no frame at all (a
+/// timeout), a frame outside these three, a `telegram_session` off-contract, a `telegram_status` that is not
+/// `connected` — is a REFUSAL, never `Ok`: a restore nobody understood keeps the keychain.
+///
+/// R4-002: an `error` whose code is outside the closed vocabulary is `unavailable` — RETRYABLE, so the host never
+/// records it and no code we do not know can disable the migration for ever. An answer about our request that we
+/// understood and cannot use (an off-contract session, a status that is not `connected`) stays `failed`.
+///
+/// A BROADCAST `telegram_status{connected}` caused by another client is indistinguishable from our reply HERE (the wire
+/// carries no request id), so the host must feed this function only the frame that answered its own request: that is
+/// [`RestoreAnswerGate`], which never names a `telegram_status` whose state is not `connected`. A caller that fed one
+/// directly would get a `failed` refusal (keychain kept) that the machine RECORDS, so the gate is the one thing that
+/// keeps an observation of the engine's own state from disabling the migration for ever.
+pub fn restore_outcome(reply: Option<&Value>) -> crate::telegrammigration::RestoreOutcome {
+    use crate::telegrammigration::{Code, RestoreOutcome};
+    let Some(frame) = reply else {
+        // No answer at all: nothing was proved and the keychain stays. A retryable reading, not a refusal of the
+        // credential itself.
+        return RestoreOutcome::Refused(Code::Unavailable);
+    };
+    match frame.get("type").and_then(Value::as_str) {
+        Some("telegram_session") => match parse_rotated_session(frame) {
+            Some(session) => RestoreOutcome::Rotated(session),
+            None => RestoreOutcome::Refused(Code::Failed),
+        },
+        Some("telegram_status") => match frame.get("state").and_then(Value::as_str) {
+            Some("connected") => RestoreOutcome::Ok,
+            _ => RestoreOutcome::Refused(Code::Failed),
+        },
+        // R4-002: a code outside the closed set is NOT a documented refusal. If it were read as `failed` the machine
+        // would `RecordRefused` it and disable the migration for ever with no way to clear it.
+        Some("error") => RestoreOutcome::Refused(parse_restore_refusal(frame).unwrap_or(Code::Unavailable)),
+        // Not an answer to a restore at all: the gate never offers one, and if the host feeds it anyway the keychain
+        // stays.
+        _ => RestoreOutcome::Refused(Code::Failed),
+    }
+}
+
+/// R4-001: «one restore in flight». [`restore_outcome`] cannot tell a BROADCAST `telegram_status{connected}` from the
+/// answer to OUR `telegram_session_restore` — the wire carries no request id — so the decision of WHICH frame is the
+/// answer belongs to the host, and this gate is that decision, pure: the host arms it right after its restore line went
+/// out, offers it each read burst in arrival order, and feeds the frame it names back as `Event::RestoreAnswered`.
+///
+/// A frame read BEFORE the arm never answers, the first answer closes the gate (until the next `arm`), and an `error`
+/// with a code is an answer even when the code is outside the closed set: the gate does not judge codes, and leaving an
+/// unknown refusal open would let the NEXT broadcast be read as our answer. A `telegram_status` in a state other than
+/// `connected` never answers (R3-gate-takes-any-status): PROTOCOL.md says the restore's status answer is only ever
+/// `connected`, so any other state is an observation and the gate stays open for the real reply.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestoreAnswerGate {
+    /// A restore went out and its answer is still open.
+    in_flight: bool,
+}
+
+impl RestoreAnswerGate {
+    pub fn new() -> RestoreAnswerGate {
+        RestoreAnswerGate::default()
+    }
+    /// Called AFTER the restore line was written: only frames arriving from now on can answer it.
+    pub fn arm(&mut self) {
+        self.in_flight = true;
+    }
+    /// Whether an answer is still open. `false` before `arm` and after the answer was taken.
+    pub fn is_armed(&self) -> bool {
+        self.in_flight
+    }
+    /// `Some(index)` of the frame of THIS read burst that answered the open restore. `None` when nothing is in flight,
+    /// when no frame of the burst can answer, or after the answer was taken.
+    ///
+    /// R3-gate-takes-any-status: only a `telegram_status{connected}` can answer — the protocol's answer status is never
+    /// another state — so a `disconnected`/`awaiting_*` frame after the arm leaves the gate ARMED and is read as the
+    /// observation it is. That is what keeps a burst such as `[disconnected, connected]` from being taken at its first
+    /// element (the answer there is the `connected` at index 1), and it is what keeps a non-`connected` status from
+    /// ever reaching [`restore_outcome`], whose refusal is a `failed` the machine would record for ever.
+    ///
+    /// Honest limit: a broadcast `telegram_status{connected}` that arrives after the arm in a DIFFERENT read than the
+    /// real answer is still indistinguishable at the wire level, and this gate takes it. A frame this gate NAMES
+    /// therefore proves only «the engine answered something connected», NEVER that the session the engine stores is
+    /// OURS: it opens a journal write and a fresh presence question and nothing else (the migration never deletes
+    /// without `StatusAnswer::Present { proved }`, and that proof is the host's comparison of R28's `stored.fp` with the
+    /// fingerprint it JOURNALLED, never with the keychain). Within ONE burst it can do better
+    /// without inventing anything: `telegram_session` and an `error` are only ever replies, so they win over a
+    /// `connected` status, which the engine also broadcasts.
+    pub fn offer(&mut self, burst: &[Value]) -> Option<usize> {
+        if !self.in_flight {
+            return None;
+        }
+        let pick = burst
+            .iter()
+            .position(|frame| {
+                matches!(frame.get("type").and_then(Value::as_str), Some("telegram_session") | Some("error")) && answers_a_restore(frame)
+            })
+            .or_else(|| burst.iter().position(answers_a_restore))?;
+        self.in_flight = false;
+        Some(pick)
+    }
+}
+
+/// Whether a frame of the allowed answer types can answer a restore at all. `telegram_session` is a REPLY only
+/// (PROTOCOL.md); an `error` has no request id, so with one request in flight an error carrying a code is the refusal of
+/// it (the code itself is `restore_outcome`'s business: judging it here would leave the gate armed over an unknown code
+/// and the NEXT broadcast would be read as our answer). A `telegram_status` can only answer when its `state` is
+/// `connected`: PROTOCOL.md makes that the ONE status a restore is answered with, so every other state (the engine
+/// broadcasts its own `disconnected`/`awaiting_code`/`awaiting_password` too) is an observation that must not close the
+/// question.
+fn answers_a_restore(frame: &Value) -> bool {
+    match frame.get("type").and_then(Value::as_str) {
+        Some("telegram_session") => true,
+        Some("telegram_status") => frame.get("state").and_then(Value::as_str) == Some("connected"),
+        Some("error") => frame.get("code").and_then(Value::as_str).is_some(),
+        _ => false,
+    }
+}
+
 /// A transcription setting's remote account id: `[a-z0-9][a-z0-9._-]{0,63}` (transcribe-setting.cjs ACCOUNT_ID).
 fn transcription_account_ok(s: &str) -> bool {
     let b = s.as_bytes();
@@ -162,12 +577,22 @@ fn iso_cell(v: &Value, key: &str) -> Value {
 pub struct Session {
     pub endpoint: String,
     pub pid: u32,
+    /// The process start time the writer recorded (`procStart`: field 22 of `/proc/<pid>/stat` on Linux, whole
+    /// seconds from `proc_pidinfo` on macOS — the engine's `procStartTicks`). It turns a pid into an IDENTITY, so a
+    /// recycled pid does not count as the owner. Optional: a session from before the key, or from a platform where
+    /// the writer could not read it, parses the same way and keeps the plain "alive" rule (K3-09 M-INST6 finding 4).
+    pub proc_start: Option<String>,
     token: String,
 }
 
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Session").field("endpoint", &self.endpoint).field("pid", &self.pid).field("token", &"<redacted>").finish()
+        f.debug_struct("Session")
+            .field("endpoint", &self.endpoint)
+            .field("pid", &self.pid)
+            .field("proc_start", &self.proc_start)
+            .field("token", &"<redacted>")
+            .finish()
     }
 }
 
@@ -194,12 +619,20 @@ impl Session {
             return Err(SessionError);
         }
         let pid = o.get("pid").and_then(Value::as_u64).filter(|p| *p > 0 && *p <= u64::from(u32::MAX)).ok_or(SessionError)?;
-        Ok(Session { endpoint: endpoint.to_owned(), pid: pid as u32, token: token.to_owned() })
+        // Lenient on SHAPE only: the engine writes a decimal STRING (`procStartTicks`); anything else is read as
+        // "not recorded", which is the pre-existing alive-only rule, never a refusal to parse a live session.
+        let proc_start = o.get("procStart").and_then(Value::as_str).filter(|s| !s.is_empty() && s.len() <= 32).map(str::to_owned);
+        Ok(Session { endpoint: endpoint.to_owned(), pid: pid as u32, proc_start, token: token.to_owned() })
     }
 
     /// The `hello` line for the handshake (the ONLY place the token is read).
     pub fn hello(&self) -> String {
         hello_line(&self.token)
+    }
+
+    /// The `hello` line that also asks for the optional capabilities (`caps`). Same single place the token is read.
+    pub fn hello_with_caps(&self, caps: &[&str]) -> String {
+        hello_line_with_caps(&self.token, caps)
     }
 }
 
@@ -220,7 +653,23 @@ fn endpoint_ok(e: &str) -> bool {
 }
 
 pub fn hello_line(token: &str) -> String {
-    format!("{{\"type\":\"hello\",\"protocol\":\"{PROTOCOL}\",\"token\":{}}}\n", serde_json::to_string(token).unwrap_or_default())
+    hello_line_with_caps(token, &[])
+}
+
+/// K3-09 M5e: the ONE capability Koda may negotiate today (`hello.caps`, AC-07d). The engine's decoder treats `caps` as a
+/// closed list and ignores anything it does not know, and an engine that predates AC-07d drops the key entirely — so
+/// asking for it can never break a handshake, and not asking keeps the bytes every connection has always sent.
+pub const CAP_NOTICES: &str = "notices";
+
+/// The handshake line, with the optional capabilities. `caps` appears ONLY when one is asked for: a connection that
+/// negotiates nothing sends exactly the legacy frame ([`hello_line_with_caps`] with an empty list).
+pub fn hello_line_with_caps(token: &str, caps: &[&str]) -> String {
+    let token = serde_json::to_string(token).unwrap_or_default();
+    if caps.is_empty() {
+        return format!("{{\"type\":\"hello\",\"protocol\":\"{PROTOCOL}\",\"token\":{token}}}\n");
+    }
+    let caps = serde_json::to_string(caps).unwrap_or_default();
+    format!("{{\"type\":\"hello\",\"protocol\":\"{PROTOCOL}\",\"token\":{token},\"caps\":{caps}}}\n")
 }
 
 // ---- frame codec -------------------------------------------------------------------------
@@ -329,8 +778,9 @@ impl fmt::Debug for UiCommand {
             UiCommand::View => f.write_str("View"),
             UiCommand::Account(_) => f.write_str("Account(<redacted>)"),
             UiCommand::Refresh => f.write_str("Refresh"),
-            // a Telegram line carries the api hash, the phone, the login code or the 2FA password: never printed
-            UiCommand::Wire(w) if w.contains("telegram_") => f.write_str("Wire(<redacted>)"),
+            // a Telegram line carries the api hash, the phone, the login code or the 2FA password: never printed.
+            // K3-09 M3: the same for the secret lane — `secret_put` is the one frame a value travels in.
+            UiCommand::Wire(w) if w.contains("telegram_") || w.contains("secret_") => f.write_str("Wire(<redacted>)"),
             UiCommand::Wire(w) => f.debug_tuple("Wire").field(w).finish(),
             UiCommand::AuthReply { flow_id, prompt_id, .. } => f
                 .debug_struct("AuthReply").field("flow_id", flow_id).field("prompt_id", prompt_id).field("value", &"<redacted>").finish(),
@@ -448,12 +898,27 @@ pub fn parse_ui_command(payload: &Value) -> Result<UiCommand, CommandError> {
             wire(&[("type", "sessions_list")])
         }
         // #436 T6.5 (R4): the daemon's read-only hooks preview. One closed ask, no fields; the
-        // engine answers with a `hooks` frame, folded into a bounded closed view below. There is
-        // deliberately NO hooks_install / hooks_remove here: installing or removing from the UI
-        // is out of scope, so the page has no way to even ask.
+        // engine answers with a `hooks` frame, folded into a bounded closed view below.
         "hooks_preview" => {
             exact(1)?;
             wire(&[("type", "hooks_preview")])
+        }
+        // K3-09 M6b-2a: the ONE way Koda asks the engine to install or remove a client's agent-notice hooks.
+        // The ask carries that exact `plan_hash` and NOTHING else, so there is no path, no command, no diff and no
+        // automatic install. The parser cannot tell a click from any other caller of this bridge in the same process
+        // and uid (documented limit R1-002): the closed grammar and the 64-hex hash are enforced here, the click is
+        // enforced by the Settings UI alone. Only the closed five-client set is reachable and both fields are mandatory.
+        "hooks_install" | "hooks_remove" => {
+            exact(3)?;
+            let id = get("clientId")?;
+            if !HOOK_ACTION_IDS.contains(&id) {
+                return Err(CommandError);
+            }
+            let hash = map.get("plan_hash").and_then(Value::as_str).ok_or(CommandError)?;
+            if !plan_hash_ok(hash) {
+                return Err(CommandError);
+            }
+            wire(&[("type", action), ("clientId", id), ("plan_hash", hash)])
         }
         // K2-13 T6b-1 (S3/L17): «Hoy» is read-only to ask for, and a proposal is decided by its ID ALONE. `exact(2)`
         // is the PIN gate: the human removed it (L17), so a payload carrying `pin` — or any other stray field — is not
@@ -722,6 +1187,10 @@ pub struct ClientState {
     /// #436 T6.5: the engine's `hooks` frame (the read-only hooks preview), folded to a
     /// bounded closed view (null until the engine answers a `hooks_preview` ask).
     hooks: Value,
+    /// K3-09 M6b-2a: the engine's verdict on the ONE `hooks_install`/`hooks_remove` ask, folded to a closed
+    /// `{clientId, action, ok, code, n, plan}` (null until one arrives). `n` counts verdicts so the host acts on each
+    /// one exactly once; the verdict is only SHOWN — Koda deletes no file for it. `plan` exists only for `plan_changed`.
+    hooks_action: Value,
     /// K2-13 T6b-1: the daemon's «Hoy» frame, folded to a bounded closed view
     /// (`{items, truncated}`, null until the daemon answers a `hoy_list` ask). The island renders
     /// these rows as plain text: nothing here is markup, and no field is invented.
@@ -778,11 +1247,47 @@ pub fn fold_direct(output: &Value) -> Option<Value> {
 pub const AGENT_IDS: [&str; 6] = ["pi", "claude-code", "codex", "copilot-cli", "opencode", "statusline"];
 
 /// #436 T6.5: the six hook clients the daemon's `hooks` frame may name (its own closed
-/// list). Wider than AGENT_IDS on purpose: the page shows their state, and installs
-/// nothing (read-only preview, UI install/remove is out of scope).
-pub const HOOK_IDS: [&str; 6] = ["claude-code", "codex", "gemini-cli", "copilot-cli", "opencode", "amp"];
+/// list). Wider than AGENT_IDS on purpose: three of them (`gemini-cli`, `amp`, `cursor`)
+/// have no `agent_connect` at all and are reached only through `hooks_install`/`hooks_remove`.
+pub const HOOK_IDS: [&str; 7] = ["claude-code", "codex", "gemini-cli", "copilot-cli", "opencode", "amp", "cursor"];
+/// K3-09 M6b-2a: the ONLY client ids Koda may send `hooks_install` / `hooks_remove` for. `claude-code`, `codex` and
+/// `statusline` stay on the existing `agent_connect` lane (the engine's `hooks_*` lane does not install them) and `pi`
+/// is not a hook client at all — never sent here, not even by mistake.
+pub const HOOK_ACTION_IDS: [&str; 5] = ["gemini-cli", "amp", "cursor", "copilot-cli", "opencode"];
+/// K3-09 M6b-2a: the engine's closed `hooks.result.code` set. A code outside it reads as plain `failed`; nothing raw
+/// from the engine ever reaches the page.
+const HOOK_ACTION_CODES: [&str; 10] = ["bad_request", "plan_changed", "foreign_file", "unsafe_target", "unexpected_content", "unsupported_platform", "write_failed", "busy", "unavailable", "failed"];
 const HOOK_MECHANISMS: [&str; 2] = ["harness", "artifact"];
 const HOOK_DETAILS: [&str; 10] = ["config_invalid", "not_writable", "backup_failed", "plan_changed", "audit_unavailable", "install_failed", "foreign_file", "unsafe_target", "unexpected_content", "unsupported_platform"];
+
+/// K3-09 M6b-2a: the plan the engine sends with a `plan_changed` verdict, through the SAME rules the agents preview
+/// applies (a 64-hex hash and a one-line plain-text summary, or nothing) so an unverifiable plan never reaches the page.
+fn hook_plan_view(row: &Value) -> Value {
+    let hash = row.get("plan_hash").and_then(Value::as_str).filter(|h| plan_hash_ok(h));
+    let summary = row.get("summary").and_then(Value::as_str).filter(|t| plan_summary_ok(t));
+    let (hash, summary) = match (hash, summary) {
+        (Some(h), Some(t)) => (json!(h), json!(t)),
+        _ => (Value::Null, Value::Null),
+    };
+    json!({
+        "plan_hash": hash, "summary": summary,
+        "reviewable": row.get("reviewable").and_then(Value::as_bool).unwrap_or(true),
+        "trust_review": row.get("trust_review").and_then(Value::as_bool).unwrap_or(false),
+        "backup": row.get("backup").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// K3-09 M6b-2b(i): the engine's `diff` for a hook client, accepted ONLY as bounded plain lines (at most 40 lines of
+/// at most 400 characters, no control characters; an EMPTY line is a valid line, a real hook-file change has them).
+/// A diff that does not fit is not forwarded at all: a half file would be a lie, so it is dropped rather than trimmed.
+fn hook_diff_view(row: &Value) -> Value {
+    let Some(lines) = row.get("diff").and_then(Value::as_array).filter(|l| !l.is_empty() && l.len() <= 40) else { return Value::Null };
+    lines.iter()
+        .map(|l| l.as_str().filter(|s| s.chars().count() <= 400 && !has_control(s)).map(Value::from))
+        .collect::<Option<Vec<Value>>>()
+        .map(Value::Array)
+        .unwrap_or(Value::Null)
+}
 
 fn clip(v: &Value, key: &str, max: usize) -> Value {
     v.get(key).and_then(Value::as_str).map(|s| Value::from(s.chars().filter(|c| !c.is_control()).take(max).collect::<String>())).unwrap_or(Value::Null)
@@ -808,6 +1313,7 @@ impl ClientState {
             models: Value::Null,
             sessions: Value::Null,
             hooks: Value::Null,
+            hooks_action: Value::Null,
             hoy: Value::Null,
             minikodas: Value::Null,
             engine: Value::Null,
@@ -939,7 +1445,7 @@ impl ClientState {
                         _ => "error",
                     };
                     let detail = match a.get("detail").and_then(Value::as_str) {
-                        Some(d @ ("config_invalid" | "not_writable" | "backup_failed" | "plan_changed" | "audit_unavailable" | "install_failed" | "unsupported_platform" | "unsafe_target" | "install_unverified" | "foreign_extension" | "unsafe_folder")) => json!(d),
+                        Some(d @ ("config_invalid" | "not_writable" | "backup_failed" | "plan_changed" | "audit_unavailable" | "install_failed" | "unsupported_platform" | "unsafe_target" | "install_unverified" | "foreign_extension" | "unsafe_folder" | "legacy_pi_extension_off")) => json!(d),
                         _ => Value::Null,
                     };
                     // the plan exists only for a state that offers a button, and only when BOTH parts look like ours
@@ -1106,8 +1612,41 @@ impl ClientState {
                 // #436 T6.5: the read-only hooks preview, folded like the sessions arm: rows are
                 // rebuilt field by field, a present cell off its closed vocabulary drops the ROW
                 // (never sanitized into a lie), the first entry wins per id and the 8-row cap is
-                // the client's too. What never reaches the page: the daemon's name, paths, diffs,
-                // plan hashes and the install/remove plans themselves.
+                // the client's too. What never reaches the page: the daemon's name, a client's own path field,
+                // and every engine field this arm does not name. K3-09 M6b-2b(i): the five `HOOK_ACTION_IDS` rows
+                // DO carry `summary`, `plan_hash`, `reviewable` and `trust_review`, plus — only WITH that valid plan
+                // and never for a `harness` row — the engine's bounded plain-text `diff`, whose lines are forwarded
+                // VERBATIM and may therefore name the hook file: the click must send the very hash the human saw and
+                // a plan hash is not a secret. Every other row keeps the exact field set it had.
+                // K3-09 M6b-2a: the same frame may carry the engine's verdict on our ONE ask. It folds into its
+                // own closed view: a known client, `install` or `remove`, a boolean verdict and a code from the
+                // closed set (anything else reads as `failed`). Nothing token-like or path-like is echoed, and a
+                // `plan_changed` carries the NEW plan through the same sanitising the preview uses — a verdict
+                // off the vocabulary changes nothing at all rather than being sanitised into a lie.
+                if let Some(result) = frame.get("result").filter(|r| r.is_object()) {
+                    let client = result.get("clientId").and_then(Value::as_str).and_then(|i| HOOK_ACTION_IDS.iter().copied().find(|k| *k == i));
+                    let action = result.get("action").and_then(Value::as_str).filter(|a| matches!(*a, "install" | "remove"));
+                    let ok = result.get("ok").and_then(Value::as_bool);
+                    if let (Some(client), Some(action), Some(ok)) = (client, action, ok) {
+                        let code = if ok {
+                            Value::Null
+                        } else {
+                            json!(match result.get("code").and_then(Value::as_str) {
+                                Some(c) if HOOK_ACTION_CODES.contains(&c) => c,
+                                _ => "failed",
+                            })
+                        };
+                        let plan = if code.as_str() == Some("plan_changed") {
+                            let row = frame.get("clients").and_then(Value::as_array)
+                                .and_then(|l| l.iter().find(|c| c.get("id").and_then(Value::as_str) == Some(client)));
+                            hook_plan_view(row.unwrap_or(&Value::Null))
+                        } else {
+                            Value::Null
+                        };
+                        let n = self.hooks_action.get("n").and_then(Value::as_u64).unwrap_or(0) + 1;
+                        self.hooks_action = json!({"clientId": client, "action": action, "ok": ok, "code": code, "n": n, "plan": plan});
+                    }
+                }
                 let Some(list) = frame.get("clients").and_then(Value::as_array) else { return Ok(()) };
                 let mut seen: Vec<&str> = Vec::new();
                 let mut out: Vec<Value> = Vec::new();
@@ -1120,10 +1659,27 @@ impl ClientState {
                     if seen.contains(&id) { continue; }
                     seen.push(id);
                     let detail = c.get("detail").and_then(Value::as_str).filter(|d| HOOK_DETAILS.contains(d));
-                    out.push(json!({
+                    let mut row = json!({
                         "id": id, "state": state, "mechanism": mechanism, "detail": detail,
                         "backup": c.get("backup").and_then(Value::as_bool).unwrap_or(false),
-                    }));
+                    });
+                    // K3-09 M6b-2b(i): only the five clients Koda may send `hooks_install`/`hooks_remove` for also
+                    // carry their plan, through the SAME sanitiser `plan_changed` and the agents rows use. A plan
+                    // that does not look like ours leaves the row exactly as it was: no hash, no summary, no button.
+                    if HOOK_ACTION_IDS.contains(&id) {
+                        let plan = hook_plan_view(c);
+                        if plan["plan_hash"].is_string() {
+                            row["summary"] = plan["summary"].clone();
+                            row["plan_hash"] = plan["plan_hash"].clone();
+                            row["reviewable"] = plan["reviewable"].clone();
+                            row["trust_review"] = plan["trust_review"].clone();
+                            // and the engine's diff travels only with that plan, and never for a harness client (it
+                            // owns its own hook surface): a row without a plan keeps the baseline shape.
+                            let diff = if mechanism == "harness" { Value::Null } else { hook_diff_view(c) };
+                            if !diff.is_null() { row["diff"] = diff; }
+                        }
+                    }
+                    out.push(row);
                 }
                 self.hooks = Value::Array(out);
             }

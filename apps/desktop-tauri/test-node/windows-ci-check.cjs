@@ -58,12 +58,38 @@ assert.match(smoke, /\} catch \{\s+Show-SmokeDiagnostics\s+throw\s+\} finally/);
 assert.match(smoke, /Get-Content -LiteralPath \$log.FullName -Tail 80/);
 assert.doesNotMatch(smoke, /Get-Content[^\n]*session\.json/);
 // K2-02: the no-node discovery diagnostics went with the no-node case (an installed Koda never looks up a system Node);
-// «no node/pi reachable» is now proven by smoke-windows-runtime.ps1, which quarantines them and checks the daemon's exe.
+// «no node/pi reachable» is now proven by smoke-windows-runtime.ps1, which quarantines them and checks the bundled runtime.
+// K3-09 M6c-2: the daemon-exe check is REMOVED with the retired daemon tree; the runtime smoke now proves the installed
+// app RUNS with Node/Pi quarantined and that the retired daemon CLI is not installed, and it must say so.
 const runtimeSmoke = fs.readFileSync(path.join(ci, 'smoke-windows-runtime.ps1'), 'utf8');
 assert.match(runtimeSmoke, /Get-Command \$tool -All -ErrorAction SilentlyContinue/);
-assert.match(runtimeSmoke, /if \(\$daemonExe -ne \$runtimeNode\) \{ throw /);
+assert.match(runtimeSmoke, /PASS the installed island ran with no Node and no Pi on the machine/);
+assert.match(runtimeSmoke, /'Installed app carries the retired daemon CLI'/);
+assert.doesNotMatch(runtimeSmoke, /\$daemonExe|\$daemonPid/, 'no daemon pid/exe inspection any more');
+assert.doesNotMatch(runtimeSmoke, /'desktop-daemon\/src\/cli\.cjs'\) status/, 'and no installed daemon status call');
 assert.match(smoke, /\$runtimeFailures\.Add/);
 assert.ok(smoke.indexOf("PASS preserving uninstall") < smoke.indexOf('if ($runtimeFailures.Count -gt 0)'), 'uninstall must precede aggregated runtime failure');
+// R1-001: the installed smoke plants a full 0.2.x installation BEFORE the installer and proves the installer retires it
+// (upgrade), then that the uninstaller retires the same frozen list and leaves the person's own file (and its dir) alone.
+assert.match(smoke, /\$retiredFiles = @\(& \$node -e 'const L=require\("\.\/packaging\/lib\.cjs"\); L\.RETIRED_ALL_FILES/, 'the retired list comes from lib.cjs');
+assert.match(smoke, /\$retiredFiles\.Count -ne 88/, 'and it must hold all 88 (86 legacy + 2)');
+assert.match(smoke, /\$legacyDirs = @\(& \$node -e 'const L=require\("\.\/packaging\/lib\.cjs"\); L\.RETIRED_LEGACY_DIRS/, 'the legacy directories come from lib.cjs too');
+assert.ok(smoke.indexOf('foreach ($rel in $retiredFiles)') < smoke.indexOf('$setupProcess = Start-Process'), 'the 0.2.x payload is planted before the installer runs (that is the upgrade case)');
+assert.match(smoke, /if \(\$leftBehind\.Count -ne 0\) \{ throw "Installer left retired package files/, 'the upgrade retires all of them');
+assert.match(smoke, /\$unrelated = Join-Path \$install 'desktop-daemon\/src\/user-note\.txt'/, 'the broken-runtime slice terminator and the preserving-uninstall fixture stay');
+assert.match(smoke, /if \(\$stillBehind\.Count -ne 0\) \{ throw "Uninstall left retired package files/, 'and so does the uninstaller');
+assert.match(smoke, /Uninstall changed the person's file inside a legacy directory/, 'a non-recursive RMDir keeps the person\'s directory');
+assert.match(smoke, /Uninstall removed the legacy directory holding the person's file/, 'and the directory itself must survive');
+assert.match(smoke, /\$leftoverDirs = @\(\$legacyDirs \| Where-Object/, 'F2: the empty legacy trees are asserted gone, not just the files');
+// K3-09 M6c-2 F1: nothing prints «koda-daemon: running» since M6a, so the installed smoke may not wait for it — the
+// stay-up helper is what replaces it, and every stage that used to wait on the readiness line must use the helper.
+const smokeCode = smoke.split('\n').filter((l) => !l.trimStart().startsWith('#')).join('\n');
+assert.doesNotMatch(smokeCode, /koda-daemon: running/, 'no wait on the retired daemon ready line (comments may explain it)');
+assert.match(smoke, /function Assert-Island-Stays\(\[string\]\$Mode, \[int\]\$Seconds\) \{/, 'the stay-up helper exists');
+assert.match(smoke, /Start-Sleep -Seconds \$Seconds\s*\n\s*if \(\$script:process\.HasExited\) \{ throw "Island exited inside the \$Seconds s stay-up window/, 'and it sleeps BEFORE it checks liveness (not a first poll)');
+assert.match(smoke, /Assert-Island-Stays 'ready' 5/);
+assert.match(smoke, /Assert-Island-Stays 'explicit-root' 5/);
+assert.match(smoke, /Assert-Island-Stays \$case\.mode 5/);
 // K2-02 T2 (decision B): the installer stage builds the pinned runtime archive first and every
 // rule is checked as its own block so each shows its own RED/GREEN.
 const rootWorkflow = fs.readFileSync(path.join(__dirname, '../../../.github/workflows/preview-windows.yml'), 'utf8');
@@ -116,27 +142,25 @@ ciRule('smoke-windows-runtime.ps1 checks runtime\\node.exe against abito-install
   assert.ok(script.indexOf("'runtime/node.exe'") > install && script.indexOf('ReparsePoint') > install, 'checked on the installed tree');
   assert.ok(script.indexOf('ReparsePoint') < script.indexOf("& $runtimeNode --version"), 'before the bundled node is executed');
 });
-ciRule('smoke-windows.ps1 (K2-02): the missing-runtime case is a BROKEN BUNDLED RUNTIME, never the 0.1 «Falta Pi/Node» advice an installed Koda can no longer show', () => {
-  // CI 41853593735: with the bundled runtime the daemon STARTED in the old no-pi/no-node cases (correct), so waiting for
-  // «Falta Pi…»/«Falta Node.js…» timed out. The failure path is now: the installed runtime manifest is removed, the
-  // island must report bundled_runtime_invalid with the reinstall sentence, the daemon must NOT start, and the manifest
-  // is restored in a finally so the uninstall check still sees the shipped set.
+ciRule('smoke-windows.ps1 (K3-09 M6c-2 F1): the missing-runtime case pins that the app survives it, never the retired diagnosis lines', () => {
   assert.doesNotMatch(smoke, /Falta Pi: instalalo|Falta Node\.js: instalalo/, 'no 0.1 missing-runtime advice expected from an installed Koda');
   assert.doesNotMatch(smoke, /Hide-CanonicalNode|Restore-CanonicalNode|Show-NodeDiscovery/, 'the system-Node hiding helpers are gone with the no-node case');
   const block = smoke.slice(smoke.indexOf("mode = 'broken-runtime'"), smoke.indexOf('$unrelated = '));
   assert.ok(block.length > 0, 'a broken-runtime case exists before the uninstall section');
   assert.match(block, /Rename-Item -LiteralPath \$manifest/, 'the installed runtime manifest is moved away');
-  assert.ok(block.includes("island host: no_daemon (bundled_runtime_invalid)"), 'exact code line');
-  assert.ok(block.includes('La instalación de Koda está dañada: volvé a instalar Koda.'), 'exact sentence');
-  assert.match(block, /-match 'koda-daemon: running'\) \{ throw /, 'the daemon must not start');
+  // The island printed «island host: no_daemon (bundled_runtime_invalid)» and the reinstall sentence until M6a removed the
+  // app-owned daemon; src/ prints neither now, so those expectations are gone (DEUDA-0.3) and survival is what is pinned.
+  assert.doesNotMatch(block, /island host: no_daemon|está dañada|koda-daemon: running/, 'no dead diagnosis or ready-line assertion');
+  assert.match(block, /Assert-Island-Stays \$case\.mode 5/, 'the app must stay up with the manifest missing');
+  assert.match(block, /DEUDA-0\.3/, 'and the removed diagnosis is named as a debt');
   assert.match(block, /finally \{[^}]*Rename-Item -LiteralPath \$moved/, 'the manifest is restored in a finally');
 });
-ciRule('smoke-windows.ps1 broken-runtime (RDD advisories): the manifest is restored even if Stop-Island throws, and both stderr lines are WAITED for (no read-before-write race)', () => {
+ciRule('smoke-windows.ps1 broken-runtime (RDD advisories): the manifest is restored even if Stop-Island throws, and the stay-up window runs before the log is read', () => {
   const block = smoke.slice(smoke.indexOf("mode = 'broken-runtime'"), smoke.indexOf('$unrelated = '));
   // restore in its OWN finally that runs regardless of Stop-Island: try { Stop-Island } finally { <restore> }
   assert.match(block, /try \{ Stop-Island \} finally \{\s*(#[^\n]*\n\s*)*if \(Test-Path -LiteralPath \$moved\) \{ Rename-Item -LiteralPath \$moved/, 'restore is independent of Stop-Island');
-  // the wait covers BOTH strings, so the code-line assertion never reads stderr before the line is written
-  assert.match(block, /Wait-For \{ \$t = Get-Content -Raw -LiteralPath [^}]*\$t -like "\*\$\(\$case\.message\)\*" -and \$t\.Contains\(\$case\.code\) \}/, 'one wait for the code line AND the sentence');
+  // the stay-up helper sleeps first and reads the log after, so no assertion reads stderr before the line could be written
+  assert.match(block, /Start-Island \$case\.mode\s*\n\s*Assert-Island-Stays \$case\.mode 5/, 'start, then a real stay-up window');
 });
 ciRule('smoke-windows.ps1 (K2-03): the preserving-uninstall hash skips WebView2\'s own EBWebView cache, which a lingering msedgewebview2 keeps locked', () => {
   // CI 42207296565: Get-FileHash failed on com.abitog.AbitoTauri\EBWebView\BrowserMetrics\*.pma «because it is being used by

@@ -23,6 +23,7 @@ const {
 	writePrivateFile,
 } = require("../src/isolation.cjs");
 const { win, assertMode, unixOnly } = require("./platform-env.cjs");
+const { execFileSync } = require("node:child_process");
 
 function tmpBase(t) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "abito-island-test-"));
@@ -137,19 +138,92 @@ test("pathWithNodeFirst uses the right separator on every platform", () => {
 	assert.equal(pathWithNodeFirst("/koda/runtime", undefined), `/koda/runtime${path.delimiter}/usr/bin:/bin`);
 });
 
-test("defaultIslandRoot honours KODA_ISLAND_DIR and defaults to ~/.koda", () => {
+// K3-09 M5b (human decision, 26 Nov): the island contract is the ENGINE's
+// (abito-core `engine/src/isolation.cjs` `defaultIslandRoot`): `ABITO_ISLAND_DIR`, then the honoured
+// `KODA_ISLAND_DIR`, then `~/.abito`. Both are truthiness-checked exactly like the engine, so an unset or
+// empty value falls through to the next level.
+test("defaultIslandRoot honours ABITO_ISLAND_DIR then KODA_ISLAND_DIR and defaults to ~/.abito", () => {
+	assert.equal(defaultIslandRoot({ ABITO_ISLAND_DIR: "/a/b" }), "/a/b");
 	assert.equal(defaultIslandRoot({ KODA_ISLAND_DIR: "/x/y" }), "/x/y");
-	assert.equal(defaultIslandRoot({ HOME: "/home/user" }), path.join("/home/user", ".koda"));
+	// ABITO wins when both are set: the Koda name is never an override of the engine's.
+	assert.equal(defaultIslandRoot({ ABITO_ISLAND_DIR: "/a/b", KODA_ISLAND_DIR: "/x/y" }), "/a/b");
+	assert.equal(defaultIslandRoot({ HOME: "/home/user" }), path.join("/home/user", ".abito"));
 });
 
-// L4 (13 Nov, human): no ABITO_* alias and no fallback to a 0.1 variable. The 0.1 name is
-// written out literally here on purpose (the only place the old name survives): it must not be
-// read at all, so setting only it leaves the default root in place.
-test("the 0.1 ABITO_ISLAND_DIR is no longer honoured (no alias, no fallback)", () => {
-	const legacy = { HOME: "/home/user", ABITO_ISLAND_DIR: "/legacy/root" };
-	assert.equal(defaultIslandRoot(legacy), path.join("/home/user", ".koda"));
-	// and the new name still wins, even with the old one set beside it
-	assert.equal(defaultIslandRoot({ ...legacy, KODA_ISLAND_DIR: "/x/y" }), "/x/y");
+// The precedence above is what the engine documents (engine/README.md, PROTOCOL.md): the Koda name is the
+// LEGACY one, kept so the extracted tests and Koda's own embeddings keep working. This deliberately reverses
+// the 13 Nov L4 rule ("no ABITO_* alias") on the 26 Nov human decision that made Koda's island the engine's.
+test("an empty or unset override falls through to the next level, never to a guessed path", () => {
+	assert.equal(defaultIslandRoot({ HOME: "/home/user", ABITO_ISLAND_DIR: "" }), path.join("/home/user", ".abito"));
+	assert.equal(defaultIslandRoot({ HOME: "/home/user", ABITO_ISLAND_DIR: "", KODA_ISLAND_DIR: "/x/y" }), "/x/y");
+});
+
+// K3-09 M-INST6 finding 3 (verifier, 26 Nov): the Rust host (`agentconn::island_root`) and this daemon must decide
+// a MIS-SET override the same way, or one variable puts them on different islands. ONE criterion, and the SAME
+// table of cases as `apps/desktop-tauri/tests/agent_daemon.rs`
+// (`island_root_comes_from_the_environment_only`): unset or empty falls through to the next level, absolute is
+// honoured in that order, and a SET but NON-ABSOLUTE value is REFUSED with a clear error — never honoured (the
+// engine would resolve it against ITS cwd) and never silently replaced by the next level (that replacement is
+// exactly what made host and daemon disagree).
+test("a relative island override is refused, never honoured and never replaced by the next level", () => {
+	// The table, case by case as in `tests/agent_daemon.rs` `island_root_comes_from_the_environment_only`.
+	const home = "/home/user";
+	const honoured = [
+		// [ABITO_ISLAND_DIR, KODA_ISLAND_DIR, expected root]
+		[undefined, undefined, path.join(home, ".abito")],
+		["", "", path.join(home, ".abito")],
+		["", "/x/y", "/x/y"],
+		["/a/b", undefined, "/a/b"],
+		[undefined, "/x/y", "/x/y"],
+		["/a/b", "/x/y", "/a/b"],
+	];
+	for (const [abito, koda, expected] of honoured) {
+		const env = { HOME: home };
+		if (abito !== undefined) env.ABITO_ISLAND_DIR = abito;
+		if (koda !== undefined) env.KODA_ISLAND_DIR = koda;
+		assert.equal(defaultIslandRoot(env), expected, `ABITO=${String(abito)} KODA=${String(koda)}`);
+	}
+	const refused = [
+		// [ABITO_ISLAND_DIR, KODA_ISLAND_DIR]: the SECOND one is the higher-precedence refusal, or both are refused
+		["relative", undefined], ["relative", "/x/y"], ["./x", undefined], ["./x", "/x/y"],
+		["..", undefined], ["~/island", undefined], [undefined, "relative"], [undefined, "./x"], [undefined, ".."],
+		["", "relative"],
+	];
+	for (const [abito, koda] of refused) {
+		const env = { HOME: home };
+		if (abito !== undefined) env.ABITO_ISLAND_DIR = abito;
+		if (koda !== undefined) env.KODA_ISLAND_DIR = koda;
+		const offending = abito ? "ABITO_ISLAND_DIR" : "KODA_ISLAND_DIR";
+		assert.throws(
+			() => defaultIslandRoot(env),
+			(error) => error instanceof Error && error.message.includes(offending) && error.message.includes("absolute"),
+			`ABITO=${String(abito)} KODA=${String(koda)} must be refused with a clear error`,
+		);
+	}
+	// ensureIsland is the entry that CREATES directories: it refuses a relative root instead of resolving it
+	// against whatever cwd the daemon happened to have (the engine's own `path.resolve` stage is the other side
+	// of the mismatch this closes).
+	assert.throws(() => ensureIsland("relative"), /absolute/);
+});
+
+// K3-09 M5b point 4: with a temporary HOME and NO island variable at all, the daemon's own default island
+// code paths create `$HOME/.abito` and never the legacy `$HOME/.koda` (the human deleted that directory on
+// 26 Nov and no Koda start may bring it back). Run as a CHILD process so the real process environment and
+// the real home are untouched.
+test("a daemon start under a bare temporary HOME creates ~/.abito and never ~/.koda", (t) => {
+	const home = tmpBase(t);
+	const script = `
+		const isolation = require(${JSON.stringify(path.join(__dirname, "..", "src", "isolation.cjs"))});
+		const root = isolation.defaultIslandRoot();
+		isolation.ensureIsland(root);
+		process.stdout.write(JSON.stringify({ root }));
+	`;
+	const env = { PATH: process.env.PATH };
+	if (process.platform === "win32") Object.assign(env, { SystemRoot: process.env.SystemRoot });
+	const out = execFileSync(process.execPath, ["-e", script], { env: { ...env, HOME: home }, encoding: "utf8" });
+	assert.equal(JSON.parse(out).root, path.join(home, ".abito"), "the bare default island is ~/.abito");
+	assert.ok(fs.existsSync(path.join(home, ".abito")), "the island was created under the new name");
+	assert.ok(!fs.existsSync(path.join(home, ".koda")), "the legacy ~/.koda is never created again");
 });
 
 // Windows (Gentle Dot isolatedAgentEnv): the engine and its tools resolve the

@@ -41,9 +41,8 @@ async function main(args = process.argv.slice(2)) {
     fs.chmodSync(path.join(out,'koda'),0o700);
     fs.copyFileSync(path.join(crate,'icons/icon.png'),path.join(out,'koda.png'));
     fs.writeFileSync(path.join(out,'koda-launcher'),L.launcherText(),{mode:0o700});
-    for (const [dir,files] of [['desktop-daemon',L.DAEMON_FILES],['desktop-harness',L.HARNESS_FILES], ['desktop-pi', L.PI_FILES]]) for (const file of files) {
-      const dest = path.join(out,dir,file); fs.mkdirSync(path.dirname(dest),{recursive:true,mode:0o700}); fs.copyFileSync(path.join(crate,'..',dir,file),dest);
-    }
+    // K3-09 M6c-2: the preview carries exactly what still ships — the binary, its icon and the launcher. The retired
+    // daemon/harness/Pi trees are not copied here any more (an installed 0.2.x prefix retires them on update).
     fs.writeFileSync(path.join(out,'preview.json'),JSON.stringify({provenance:before,sha256:L.sha256File(binary),features:'tauri/custom-protocol (no probe)',inputs:fingerprint,validated:true},null,2));
     console.log(`Preview validada. No se ha iniciado. Ejecutar:\n${JSON.stringify(path.join(out,'koda-launcher'))}`);
   });

@@ -48,9 +48,20 @@ packaging receipts and the non-Linux limitation are documented in
 
 ## Island layout
 
-Everything private lives under one root: `~/.koda` by default, moved with
-`KODA_ISLAND_DIR` (tests and embeddings use this). Created with mode `0700`, owned by
-the current user:
+Everything private lives under one root: `~/.abito` by default, moved with
+`ABITO_ISLAND_DIR` (`KODA_ISLAND_DIR` is still honoured with lower precedence; tests and
+embeddings use either). This is the SAME contract as the engine
+(`abito-core` `engine/src/isolation.cjs` `defaultIslandRoot`), so Koda and the engine read one
+island. Created with mode `0700`, owned by the current user.
+
+The precedence is shared with the Rust host (`agentconn::island_root`) under ONE criterion
+(K3-09 M-INST6 finding 3): an **unset or empty** value falls through to the next level, an
+**absolute** one is honoured in that order, and a **set but non-absolute** one is REFUSED —
+`defaultIslandRoot` throws `ABITO_ISLAND_DIR must be an absolute path …; refusing to guess the
+island root`, `ensureIsland` refuses a relative root, and the CLI prints that line and exits 1.
+It is never honoured (the engine would resolve it against its own cwd) and never silently
+replaced by the next level, which is what used to leave the app on `~/.abito` and this daemon
+somewhere under its own working directory:
 
 | Path | Purpose |
 |---|---|
@@ -109,7 +120,7 @@ const { AgentEngine } = require("@koda/desktop-daemon/runtime.cjs");
 
 const engine = new AgentEngine({
   command: "pi",              // configurable executable; never a direct model HTTP client
-  root: "~/.koda",    // island root
+  root: "~/.abito",   // island root
   identityPath: "identity.md" // source identity copied into the island before each spawn
 });
 await engine.start();                          // stopped -> starting -> ready
@@ -401,7 +412,9 @@ unlinks it. `stop` is a graceful SIGTERM, not a crash path.
 
 **Connectors (`connectors_list`).** Additive, read-only: the daemon runs the connectors CLI (5 s timeout, 256 KiB cap, private HOME, no `PI_*`/provider keys, no retries), revalidates its output against an allowlist and replies a sanitized `connectors` frame (see `docs/PROTOCOL.md`). The data are the PERSISTED `connectors.json` values, not live: no pending approvals or mutation actions are carried by this frame. Live control is separate (H2c below). DTOs never contain a connector secret or capability. `status.connectorsAvailable` is true only when a connectors view is actually wired (a valid `connectorsCommand` is configured). One snapshot spawns TWO processes (`catalog` + `status`), each in its own process group killed whole on timeout/oversize/failure; the 1 s minimum interval is per snapshot. The child gets a fixed `PATH=/usr/bin:/bin`. The daemon emits at most 128 connectors / 32 catalog entries and a frame of at most 200 KiB, otherwise `failed` (never truncated). Both keys are read at daemon start.
 
-**Agent hooks (`agents_list`, `agent_connect`, `agent_disconnect`).** Additive (see `docs/PROTOCOL.md`, "Agents frames"): the island connects/disconnects the Claude Code and Codex hooks and the Claude status-line relay (`statusline`, «Uso del plan (relay)») with a button; `recap` is no longer an agent id and is refused like any unknown id. The status-line relay preserves and prints an existing status line, uses `~/.claude/settings.json`, backs up first, removes by marker only and requires a shown plan hash. The status-line installer also saves/restores `~/.abito/statusline-previous.json` (0600), as in its interactive flow. `src/agents.cjs` drives the harness installer (`install <claude|codex|statusline> --user ... --json`, then `--apply-plan <hash> --audit-dir <island>/audit`) as a subprocess with an allowlisted env (`PATH`, the REAL `HOME`, `LANG`, `KODA_ISLAND_EXE` = the daemon's node: installer guard (i) becomes "the parent is the daemon's node"), 10 s group-killed timeout, 256 KiB stdout cap, stderr never surfaced. One operation at a time globally (`busy`), `agents_list` cached 1 s. The `plan_hash` the island showed is the only plan that can be applied (otherwise `plan_changed`, nothing written). `status.agentsAvailable` is true when `hookInstallerBin` is configured.
+**Agent hooks (`agents_list`, `agent_connect`, `agent_disconnect`).** Additive (see `docs/PROTOCOL.md`, "Agents frames"): the island connects/disconnects the Claude Code and Codex hooks and the Claude status-line relay (`statusline`, «Uso del plan (relay)») with a button; `recap` is no longer an agent id and is refused like any unknown id. The status-line relay preserves and prints an existing status line, uses `~/.claude/settings.json`, backs up first, removes by marker only and requires a shown plan hash. The status-line installer also saves/restores `~/.abito/statusline-previous.json` (0600), as in its interactive flow. `src/agents.cjs` drives the harness installer (`install <claude|codex|statusline> --user ... --json`, then `--apply-plan <hash> --audit-dir <island>/audit`) as a subprocess with an allowlisted env (`PATH`, the REAL `HOME`, `LANG`, `KODA_ISLAND_EXE` = the daemon's node: installer guard (i) becomes "the parent is the daemon's node", plus `KODA_LEGACY_PI_EXTENSION` ONLY while the switch below is on), 10 s group-killed timeout, 256 KiB stdout cap, stderr never surfaced. One operation at a time globally (`busy`), `agents_list` cached 1 s. The `plan_hash` the island showed is the only plan that can be applied (otherwise `plan_changed`, nothing written). `status.agentsAvailable` is true when `hookInstallerBin` is configured.
+
+**Legacy Pi extension retired (AC-08/K-F).** Koda no longer installs or manages `~/.pi/agent/extensions/koda-island`: one reversible switch, `KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1` (the same rule and the same module the harness installer uses, `apps/desktop-harness/src/install-claude.cjs`). While it is off the manager never spawns the installer for `pi` — connect and disconnect both answer with the row unchanged — and that row is `unavailable` with `detail: "legacy_pi_extension_off"`, so the island shows it as disabled with its own sentence instead of offering a button. Nothing writes, restores, updates or removes that folder and nothing creates `~/.pi/agent/abito-backups`; the folder on disk is left as it is (jesscore removes it after its live test). The daemon passes `KODA_LEGACY_PI_EXTENSION=1` to the installer only while it is on, keeping the child allowlist closed. No code was deleted: the switch restores the old path. Since K3-09 M1 the daemon-free Ajustes → Agentes route does NOT use this package: it runs the ENGINE's `agents-direct.cjs`, which has no Pi policy, so the same rule lives in `apps/desktop-tauri/src/agents_direct.rs` on that route (switch off ⇒ a `pi` mutation spawns nothing and the row is published disabled). The retired `src/agents-direct.cjs` and its suite were deleted with that migration.
 
 **Legacy Recap cleanup (K2-03).** Recap (the weekly summary) was removed in 0.2. At every start the daemon calls `removeLegacyRecap()` (`src/agents.cjs`, off the boot path, not awaited): it previews the removal-only installer profile `install recap --user --remove` (`apps/desktop-harness/src/install-recap.cjs`) and applies it only when something would be removed — dated backup first, marker-only removal, audited. It logs fixed strings only; a refusal writes nothing and is retried next start. TODO: remove one version after K2-03.
 
@@ -442,7 +455,8 @@ never echoed) and the daemon refuses to start. Writes go through `writePrivateFi
 
 | Variable | Effect |
 |---|---|
-| `KODA_ISLAND_DIR` | island root (default `~/.koda`) |
+| `ABITO_ISLAND_DIR` | island root (default `~/.abito`); wins when both names are set. Must be ABSOLUTE: a set but relative value is refused with a clear error, never resolved against the cwd (K3-09 M-INST6 finding 3) |
+| `KODA_ISLAND_DIR` | island root, the Koda name: still honoured, lower precedence, same absolute-path rule |
 | `KODA_WORKSPACE` | overrides `workspace` from the file; validated identically (analogue of `GENTLE_DOT_WORKSPACE`) |
 | `KODA_MEMORY_PROJECT` | set by the engine to `koda` for the child; with the identity prompt it is the memory pin |
 | `KODA_SDK_MODULE` | SDK entry for the auth helper (U2) |

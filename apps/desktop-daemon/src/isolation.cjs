@@ -4,7 +4,8 @@
  * Abito island isolation (U1).
  *
  * Everything the island agent touches lives under one private root
- * (`~/.koda` by default, overridable with `KODA_ISLAND_DIR`):
+ * (`~/.abito` by default, overridable with `ABITO_ISLAND_DIR`, with the Koda
+ * name `KODA_ISLAND_DIR` still honoured):
  * its own HOME, XDG directories, the engine home for the bundled Gentle Shell
  * (passed to the engine as `--home`; T2), private sessions and a private temp
  * directory. The user's own Pi/Gentle Shell setup, extensions, auth and
@@ -43,8 +44,18 @@ const path = require("node:path");
 // win32 install, and a THROW when the helper cannot be trusted — never a fall-back to loose Node writes.
 const winfs = require("./win-fs.cjs");
 
-/** Environment variable that moves the island root (used by tests and embeddings). */
-const ISLAND_ROOT_ENV = "KODA_ISLAND_DIR";
+/**
+ * Environment variable that moves the island root (used by tests and embeddings).
+ * Abito-core's own name wins; `KODA_ISLAND_DIR` is still honoured so the extracted tests,
+ * Koda's own code and existing embeddings keep working (K3-09 M5b, 26 Nov: the island
+ * contract is the ENGINE's, `engine/src/isolation.cjs` `defaultIslandRoot`).
+ */
+const ISLAND_ROOT_ENV = "ABITO_ISLAND_DIR";
+/** The Koda name: lower precedence, never an override of the Abito one. */
+const ISLAND_ROOT_LEGACY_ENV = "KODA_ISLAND_DIR";
+
+/** Directory name of the island under `$HOME` when no variable moves it. */
+const ISLAND_DIRNAME = ".abito";
 
 /** The memory project every memory the island assistant saves belongs to. */
 const MEMORY_PROJECT = "koda";
@@ -76,13 +87,42 @@ function currentUid() {
 	return typeof process.getuid === "function" ? process.getuid() : undefined;
 }
 
-/** The island root: `KODA_ISLAND_DIR` or `~/.koda`. */
+/**
+ * The island root: `ABITO_ISLAND_DIR`, then the honoured `KODA_ISLAND_DIR`, then `~/.abito`.
+ * Byte-for-byte the engine's ORDER and truthiness rule (`abito-core` `engine/src/isolation.cjs`
+ * `defaultIslandRoot`): an unset or empty value falls through to the next level, and both-levels
+ * unset falls to `<home>/.abito` (`%LOCALAPPDATA%\\Koda` on Windows, where the profile ACL is the
+ * only privacy node can rely on and the Rust host verifies owner and DACL). Never `~/.koda` again.
+ *
+ * K3-09 M-INST6 finding 3 (verifier, 26 Nov): the ONE criterion shared with the Rust host
+ * (`agentconn::island_root`, same table of cases in its `tests/agent_daemon.rs`). A SET but
+ * NON-ABSOLUTE value is REFUSED here with a clear error — not honoured, and never silently replaced
+ * by the next level. The engine resolves a relative value against its own cwd, which is exactly how
+ * one mis-set variable used to leave the host on `<home>/.abito` and this daemon somewhere under
+ * whatever directory it was started from: two islands and no way to notice.
+ */
 function defaultIslandRoot(env = process.env) {
-	if (env[ISLAND_ROOT_ENV]) return env[ISLAND_ROOT_ENV];
+	const override = absoluteOverride(env, ISLAND_ROOT_ENV) ?? absoluteOverride(env, ISLAND_ROOT_LEGACY_ENV);
+	if (override !== undefined) return override;
 	// Windows (W1): %LOCALAPPDATA%\\Koda is user-private by default (inherited ACL), which is the
 	// only privacy node can rely on there; the Rust host verifies owner and DACL before trusting it.
 	if (process.platform === "win32" && env.LOCALAPPDATA) return path.join(env.LOCALAPPDATA, "Koda");
-	return path.join(env.HOME || homedir(), ".koda");
+	return path.join(env.HOME || homedir(), ISLAND_DIRNAME);
+}
+
+/**
+ * One override variable, read with the shared criterion: `undefined` for unset and for empty (both
+ * fall through to the next level, exactly like the engine), the value for an ABSOLUTE path, and a
+ * thrown Error naming the variable for anything else. The message carries no path beyond the offending
+ * value's own text and no secret: it is what the daemon and the CLI print.
+ */
+function absoluteOverride(env, name) {
+	const value = env[name];
+	if (!value) return undefined;
+	if (typeof value !== "string" || !path.isAbsolute(value)) {
+		throw new Error(`${name} must be an absolute path (got ${JSON.stringify(String(value))}); refusing to guess the island root`);
+	}
+	return value;
 }
 
 /**
@@ -371,6 +411,12 @@ function writePrivateFile(target, content, options = {}) {
  * user-chosen workspace (see the U4 note in README.md).
  */
 function ensureIsland(root, options = {}) {
+	// K3-09 M-INST6 finding 3: same criterion as `defaultIslandRoot` and the Rust host. `islandPaths`
+	// resolves against the process cwd, so a relative root would silently mean "under wherever this
+	// process happens to live": refused instead of guessed.
+	if (typeof root !== "string" || root === "" || !path.isAbsolute(root)) {
+		throw new Error("island root must be an absolute path; refusing to resolve it against the current directory");
+	}
 	const paths = islandPaths(root);
 	ensurePrivateDir(paths.root, options);
 	for (const dir of [

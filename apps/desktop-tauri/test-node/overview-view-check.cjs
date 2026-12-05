@@ -206,6 +206,26 @@ test('notice pill: unknown titles are cut to 3 words; plural; ring clamps', () =
   assert.equal(O.noticeView([], NOW), null);
 });
 
+// K3-09 M5f (L49-2): the band says HOW a notice goes away, not WHEN. The old «se descartan al minuto» was false for the
+// engine's own lane: an engine `settled` ends by `notice_cleared`/a replacement/×/our next reconnect, never by a minute
+// (enginenotices.rs). The sentence that replaces it must be true for BOTH origins, so it names the × the band really has
+// (#notice-dismiss) and never promises a minute it does not have in the engine lane.
+test('M5f: the band never claims the one-minute discard, and names the real ×', () => {
+  const settled = [{ id: 'a', kind: 'settled', title: 'Pi terminó su turno', detail: 'No confirma.', at: NOW - 15000, expiresAt: NOW + 45000 }];
+  const one = O.noticeView(settled, NOW).aria;
+  const many = O.noticeView([...settled, { id: 'b', kind: 'attention', title: 'Codex te pregunta', at: NOW - 1000, expiresAt: NOW + 59000 }], NOW).aria;
+  for (const aria of [one, many]) {
+    assert.doesNotMatch(aria, /al minuto/, 'an engine settled never ends by a minute');
+    assert.doesNotMatch(aria, /se descarta\w* cuando vence/, 'no invented expiry either');
+    assert.match(aria, /con la ×/, 'the × is the one dismissal both lanes have');
+  }
+  // natural Spanish, singular/plural as today
+  assert.match(one, /1 aviso reciente; se descarta con la ×\.$/);
+  assert.match(many, /2 avisos recientes; se descartan con la ×\.$/);
+  // the band view announces the same honest sentence (it rides the SAME noticeView rules)
+  assert.match(O.noticeBandView(settled, NOW).aria, /se descarta con la ×/);
+});
+
 // ---- #373 GD032: severity/kind (Rust is the single admission source) ------
 test('existing settled notices render identically (regression: info severity changes nothing)', () => {
   const n = [{ id: 'a', title: 'Pi terminó su turno', detail: 'No confirma que la tarea haya salido bien.', at: NOW - 15000, expiresAt: NOW + 45000 }];
@@ -213,7 +233,7 @@ test('existing settled notices render identically (regression: info severity cha
     text: 'Pi terminó',
     badge: 1,
     fraction: 0.75,
-    aria: 'Aviso: Pi terminó su turno. No confirma que la tarea haya salido bien. 1 aviso reciente; se descartan al minuto.',
+    aria: 'Aviso: Pi terminó su turno. No confirma que la tarea haya salido bien. 1 aviso reciente; se descarta con la ×.',
     tone: '',
   });
   // the Rust model now labels it explicitly: same rendering

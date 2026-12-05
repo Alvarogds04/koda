@@ -7,7 +7,6 @@
 // (macOS is the one OS that ships the folder, not one archive: decided by the parent, K2-02 T2).
 const fs = require('node:fs');
 const path = require('node:path');
-const { DAEMON_FILES, HARNESS_FILES, PI_FILES } = require('./lib.cjs');
 
 const TARGET = 'darwin-arm64';
 function fail(message, code = 1) {
@@ -48,9 +47,9 @@ process.stdout.write(JSON.stringify({
     // «unidentified developer» instead of «damaged». Hardened runtime adds nothing without a team identity.
     macOS: { minimumSystemVersion: '12.0', signingIdentity: '-', hardenedRuntime: false },
     resources: Object.fromEntries([
-      ...DAEMON_FILES.map(file => [`../desktop-daemon/${file}`, `desktop-daemon/${file}`]),
-      ...HARNESS_FILES.map(file => [`../desktop-harness/${file}`, `desktop-harness/${file}`]),
-      ...PI_FILES.map(file => [`../desktop-pi/${file}`, `desktop-pi/${file}`]),
+      // K3-09 M6c-2: the .app carries the island binary (Contents/MacOS) and the bundled Node+Pi runtime folder (below),
+      // nothing else. The daemon, harness and Pi JS trees used to be mapped here; they are frozen retired data now
+      // (L.RETIRED_LEGACY_FILES), so this map never names a package tree again — and tauri-bundler copies what it is given.
       // Tauri map notation: a source ending in a separator copies the whole folder recursively.
       [`${runtime}${path.sep}`, 'runtime/'],
     ]),

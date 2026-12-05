@@ -278,6 +278,11 @@ the last outcome (frame or failure) is served from memory, so clients cannot mak
 - `state` ∈ `not_connected, connected, outdated, working, unavailable, error`. `detail` is `null` or the CLOSED set
   `config_invalid, not_writable, backup_failed, plan_changed, audit_unavailable, install_failed, unsupported_platform`. Windows automatic hook installation returns `unavailable` with `unsupported_platform` without spawning the installer; this is not evidence that hooks are installed. **Tauri lane: `plan_changed`,
   `audit_unavailable` and `install_failed` are new members of that set and must render.** Extra fields are additive.
+- **AC-08/K-F: `legacy_pi_extension_off`.** Koda stopped installing the Pi extension, so `pi` is `unavailable` with this
+  detail while the one reversible switch `KODA_LEGACY_PI_EXTENSION` is off (the default; ON only for the exact value `1`).
+  No installer call is made for that id — `agent_connect` and `agent_disconnect` both answer with the row unchanged — and
+  nothing writes, restores, updates or removes `~/.pi/agent/extensions/koda-island`. The row is NOT hidden: the island
+  renders it as disabled with its own sentence and no button. With the switch on, `pi` behaves exactly as before.
 - Ids/names are a fixed table (`claude-code` "Claude Code", `codex` "Codex", `statusline` "Uso del plan (relay)", `opencode` "OpenCode"). `opencode` is ALWAYS `unavailable`
   (not installable yet) and never spawns anything. Without `hookInstallerBin` every agent is `unavailable` (`detail: null`).
 - `plan_hash`, `summary`, `reviewable`, `trust_review` appear only for `not_connected` / `outdated` (and on `error/plan_changed`, which hands back the NEW plan to re-show).
@@ -303,7 +308,20 @@ The hooks catalogue also accepts `statusline` in `hooks_install`/`hooks_remove`,
 user, so install adds three marker-tagged notify-only entries (`sessionStart`, `sessionEnd`, `stop`; `{version:1,hooks:{<event>:[{command}]}}`) next to their
 hooks and creates the file with `version: 1` only when absent; remove deletes only the entries carrying `koda-island-hooks/1` (and the file only if nothing
 but our stub remains). Unparseable JSON or an unexpected `hooks` shape is `foreign_file` (never rewritten). Backup first, hash-bound plan, shared notify
-script `~/.koda/agent-hooks/island-notify.mjs` kept while another dependent client (gemini-cli, copilot-cli, cursor) still uses it. Cursor needs a restart.
+script `~/.koda/agent-hooks/island-notify.mjs` kept while another dependent client (gemini-cli, copilot-cli, cursor) still uses it.
+The `.koda` name there is the hook ARTIFACT path under the user's HOME, not the island root (which is `~/.abito`
+since K3-09 M5b): renaming it would silently break the hooks already written into those client configs, so the hook
+lane keeps its name until M5e/JC-10 replaces it. Cursor needs a restart.
+
+**Island root contract (`ABITO_ISLAND_DIR`, `KODA_ISLAND_DIR`, K3-09 M5b + M-INST6 finding 3).** The root is
+`ABITO_ISLAND_DIR`, else the honoured `KODA_ISLAND_DIR`, else `<home>/.abito` — the engine's own order and truthiness
+rule (`abito-core` `engine/src/isolation.cjs` `defaultIslandRoot`). ONE criterion, checked with the same table of
+inputs in the Rust host (`agentconn::island_root`, `tests/agent_daemon.rs`) and here (`test/isolation.test.cjs`):
+unset or empty falls through to the next level; an ABSOLUTE value is honoured; a SET but NON-ABSOLUTE value is
+REFUSED (`defaultIslandRoot` throws, `ensureIsland` refuses it, the CLI prints the refusal and exits 1). It is never
+honoured, because the engine resolves a relative value against its own cwd, and never silently replaced by the next
+level — that replacement is exactly what left the app and its own daemon on different islands from one mis-set
+variable.
 
 **Koda 0.1 artifacts (K2-04, S2/S4).** A Koda 0.1 install left `abito-island-hooks/1`, `abito-island*` names and `~/.abito/agent-hooks/island-notify.mjs`
 behind. Both markers are ours: install retires the 0.1 file/dir into the existing dated-backup flow (a file that only held our entries is deleted, one

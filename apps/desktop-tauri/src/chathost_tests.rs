@@ -498,11 +498,16 @@ fn chat_action_body() -> &'static str {
 #[test]
 fn chathost_chat_action_keeps_its_gates_and_passes_the_real_window_label() {
     let body = chat_action_body();
-    let gate = body.find("main_window_only(webview.label())").expect("the island gate stays");
-    let origin = body.find("bridge::sender_ok(webview.label(), &url)").expect("the origin gate stays");
+    // AC-08/K-D: the island-label gate and the origin gate are ONE tested function (chathost.rs's
+    // `chat_action_window_gate_tests`), applied before anything else. The settings window is refused by the
+    // label half even though the origin half would admit its page.
+    let gate = body.find("chat_action_window_gate(webview.label(), &url)").expect("the one window gate stays");
     let rate = body.find("chat_rate").expect("the rate gate stays");
     let route = body.find(".route(").expect("chat_action routes through ChatHost::route");
-    assert!(gate < origin && origin < rate && rate < route, "gates run before anything is routed");
+    assert!(gate < rate && rate < route, "gates run before anything is routed");
+    for half in ["main_window_only(label)", "bridge::sender_ok(label, url)"] {
+        assert!(include_str!("chathost.rs").contains(half), "the gate keeps its {half} half");
+    }
     assert!(body.contains("let caller = webview.label().to_string();"), "the REAL window label is what the route sees");
     assert!(body.contains("&caller"), "and it is passed into the chatclient parse");
     assert!(!include_str!("chathost.rs").contains("CHAT_WINDOW_LABEL"), "never a constant label");
@@ -560,7 +565,11 @@ fn chathost_setup_starts_one_reconnecting_chat_connection_after_the_legacy_clean
     let src = include_str!("chathost.rs");
     let start = &src[src.find("pub fn start_conn").expect("start_conn")..];
     let start = &start[..start.find("\n}\n").unwrap()];
-    assert!(start.contains("ChatConn::new"), "one ChatConn per app");
+    assert!(start.contains("ChatConn::with_notice_hook"), "one ChatConn per app");
+    assert_eq!(start.matches("ChatConn::").count(), 1, "still exactly ONE chat connection: K3-09 M5e rides it");
+    // K3-09 M5e: the engine's NON-blocking notices arrive on THAT connection — no extra socket, no extra client slot
+    assert!(start.contains("enginenotices::Hook"), "the notice lane is installed on the chat connection");
+    assert!(start.contains("apply_engine_notice_event"), "its frames fold into the island's own notice list");
     assert!(start.contains("RECONNECT_GAP"), "a lost connection is retried, throttled");
     assert!(start.contains(".manage("), "managed state, not a new AppState field");
 }
@@ -687,7 +696,7 @@ fn chathost_f5_only_an_error_correlated_to_the_send_ends_a_thinking_turn() {
     // a history read is already waiting for its answer when the turn is sent
     link.command("main", &json!({"action": "chat_history"})).unwrap();
     host.route(&link, "main", &submit("hola", "req-f5000001"), T0).unwrap();
-    for code in ["unknown_ask", "not_busy", "conversations_off"] {
+    for code in ["unknown_ask", "not_busy"] {
         link.frame(json!({"type":"error","code":code}));
         assert_eq!(last_turn(&host.project(&link.view(), T0 + 10))["state"], json!("thinking"), "{code} is never the send's");
     }
@@ -2601,8 +2610,13 @@ fn chathost_u4b_answer_is_a_closed_verb_that_sends_one_ui_response() {
     assert_eq!(parse_command(&answer("a-txt", "value", json!(""))).unwrap(), Command::Answer { ask_id: "a-txt".into(), answer: AskAnswer::Value(String::new()) }, "an empty input answer is an answer");
     let max: String = "ñ".repeat(crate::chat::ANSWER_MAX_UNITS);
     assert!(parse_command(&answer("a-txt", "value", json!(max))).is_ok());
+    // AC-08/K-D: an answer past the daemon's bound is no longer the generic `invalid_input` — it has its own code
+    // and sentence so the cards can say why (see `chathost_kd_an_over_limit_answer_is_refused_with_its_own_reason`).
+    assert_eq!(
+        parse_command(&answer("a-txt", "value", json!("x".repeat(crate::chat::ANSWER_MAX_UNITS + 1)))).map_err(|e| e.code),
+        Err("answer_too_long".into())
+    );
     for bad in [
-        answer("a-txt", "value", json!("x".repeat(crate::chat::ANSWER_MAX_UNITS + 1))),
         answer("a-txt", "value", json!("a\u{0000}b")),
         answer("a-txt", "value", json!(7)),
         answer("a-yes", "confirmed", json!("true")),
@@ -2864,4 +2878,196 @@ fn chathost_attachments_the_glue_never_writes_uploads_island_side() {
     assert!(!src.contains("uploads::attach"), "the island never stores an attachment itself");
     assert!(!src.contains("attachments_dir"), "no island-side uploads folder");
     assert!(src.contains("NATIVE_DROPS"), "a dropped path is honoured only from the native drop set");
+}
+
+// ---- AC-08 K-D: the four non-blocking warnings of the native review of K-A + K-B ---------------------------
+
+/// K-D / item 2: the TWO exact JSON key names are pinned at the FULL view path, not only inside `ChatState`:
+/// the client's own serialization carries `multi_select` (the field `asks_view` reads) and the `chat:state`
+/// projection carries `multiSelect` (the key frontend/chat-view.js and notify-view.js read), and BOTH are
+/// present ONLY for a `select` ask whose frame said `multiSelect:true` — absent, never `false`, otherwise.
+#[test]
+fn chathost_kd_multi_select_is_pinned_at_the_full_view_path() {
+    let link = FakeLink::new();
+    link.frame(json!({"type":"ask","id":"m-1","kind":"select","title":"¿Cuáles?","options":["Uno","Dos"],"multiSelect":true}));
+    link.frame(json!({"type":"ask","id":"s-1","kind":"select","title":"¿Una?","options":["A","B"]}));
+    link.frame(json!({"type":"ask","id":"c-1","kind":"confirm","title":"¿Seguro?","message":"Se borra","multiSelect":true}));
+    link.frame(json!({"type":"ask","id":"i-1","kind":"input","title":"Nombre","multiSelect":true}));
+    let raw = link.view();
+    let in_raw = |id: &str| raw["asks"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
+    // 1) what ChatState serializes: the snake_case field `asks_view` reads from
+    assert_eq!(in_raw("m-1")["multi_select"], json!(true), "ChatAsk's serde key is multi_select");
+    for id in ["s-1", "c-1", "i-1"] {
+        assert!(in_raw(id).get("multi_select").is_none(), "{id}: absent, never `false`");
+    }
+    // 2) what the page actually receives: the camelCase key the frontends read
+    let v = ChatHost::new().project(&raw, T0);
+    let shown = |id: &str| v["asks"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
+    assert_eq!(shown("m-1")["multiSelect"], json!(true), "the page's key is multiSelect");
+    assert_eq!(keys(&shown("m-1")), ["answering", "id", "kind", "message", "multiSelect", "options", "placeholder", "title"], "the closed key set of a multi select ask");
+    assert_eq!(keys(&shown("s-1")), ["answering", "id", "kind", "message", "options", "placeholder", "title"], "a single select is unchanged");
+    for id in ["s-1", "c-1", "i-1"] {
+        assert!(shown(id).get("multiSelect").is_none(), "{id}: absent, never `false`");
+        assert!(shown(id).get("multi_select").is_none(), "{id}: the snake_case field never leaks to the page");
+    }
+    // the frontends' two sources agree on the pair of names they read
+    let chat_view = include_str!("../frontend/chat-view.js");
+    assert!(chat_view.contains("a.multiSelect === true"), "chat-view.js reads camelCase from the projection");
+    let notify_view = include_str!("../frontend/notify-view.js");
+    assert!(notify_view.contains("ask.multiSelect === true"), "notify-view.js reads camelCase from the projection");
+}
+
+/// K-D / item 3: the daemon's answer bound (8192 UTF-16 units) is a DISTINGUISHABLE refusal, never the generic
+/// `invalid_input` and never a silent truncation: 8192 units pass, 8193 do not, and an emoji counts as two.
+#[test]
+fn chathost_kd_an_over_limit_answer_is_refused_with_its_own_reason() {
+    use crate::chat::parse_command;
+    let units = |s: &str| s.encode_utf16().count();
+    let at_limit = "ñ".repeat(crate::chat::ANSWER_MAX_UNITS);
+    assert_eq!(units(&at_limit), crate::chat::ANSWER_MAX_UNITS);
+    assert!(parse_command(&answer("a-txt", "value", json!(at_limit))).is_ok(), "exactly 8192 units is an answer");
+    // 4096 emoji = 8192 UTF-16 units: the bound is counted in UTF-16 like the daemon's String.length
+    let emoji = "😀".repeat(crate::chat::ANSWER_MAX_UNITS / 2);
+    assert_eq!(units(&emoji), crate::chat::ANSWER_MAX_UNITS);
+    assert!(parse_command(&answer("a-txt", "value", json!(emoji))).is_ok(), "an emoji is two units, not one");
+    for over in [format!("{at_limit}x"), format!("{emoji}x")] {
+        let err = parse_command(&answer("a-txt", "value", json!(over))).expect_err("8193 units never travels");
+        assert_eq!(err.code, "answer_too_long", "its own code, not invalid_input: {err:?}");
+        assert_eq!(err.safe_message, crate::chat::ANSWER_TOO_LONG_MESSAGE, "one sentence the cards show verbatim");
+        assert_eq!(err.safe_message, "La respuesta es demasiado larga (máx. 8192 caracteres).");
+    }
+    // a pick's label answers under the same bound
+    let long = json!([at_limit.clone(), format!("{at_limit}x")]);
+    assert_eq!(parse_command(&answer("a-multi", "picks", long)).map_err(|e| e.code), Err("answer_too_long".into()));
+    // the route says the same thing BEFORE the wire, where it used to say only «answer_refused»
+    let host = ChatHost::new();
+    let at_limit_link = FakeLink::new();
+    at_limit_link.frame(json!({"type":"ask","id":"a-txt","kind":"input","title":"Nombre"}));
+    let at_limit_cmd = parse_command(&answer("a-txt", "value", json!(at_limit))).unwrap();
+    assert!(host.route(&at_limit_link, "main", &at_limit_cmd, T0).is_ok(), "at the bound it travels");
+    assert_eq!(at_limit_link.sent().len(), 1, "exactly one ui_response");
+    // the route guards the bound too (defence in depth: a caller that skipped chat.rs's parser still cannot send it)
+    let link = FakeLink::new();
+    link.frame(json!({"type":"ask","id":"a-txt","kind":"input","title":"Nombre"}));
+    let over = Command::Answer { ask_id: "a-txt".into(), answer: crate::chat::AskAnswer::Value(format!("{at_limit}x")) };
+    let err = host.route(&link, "main", &over, T0 + 1).expect_err("8193 units is refused");
+    assert_eq!(err.code, "answer_too_long", "the card can say why: {err:?}");
+    assert_eq!(err.safe_message, crate::chat::ANSWER_TOO_LONG_MESSAGE);
+    assert!(link.sent().is_empty(), "nothing over the bound ever reaches the daemon");
+    assert_eq!(host.project(&link.view(), T0 + 2)["asks"][0]["answering"], json!(false), "the ask stays answerable");
+}
+
+/// The CODE of a source file, without its comment lines. A pin must judge what the app DOES: the retirement of
+/// the handoff is documented in `//`/`//!`/`///` comments that legitimately still name `endpoint.json` and
+/// `handoff`, so only real statements count. A trailing comment after code is kept, which can only make a pin
+/// stricter, never laxer.
+fn without_comments(text: &str) -> String {
+    text.lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            !(trimmed.starts_with("//") || trimmed.starts_with("/*") || trimmed.starts_with('*'))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// K3-09 M6b-1: Koda STOPPED publishing `<runtime>/endpoint.json` — the legacy QP/1 handoff installed hooks
+/// and producers read — and with it the standby watcher (no foreign owner can exist once nobody publishes).
+/// The QP/1 QUESTION lane is M7's to remove and keeps its one reversible switch, so the startup must keep
+/// `.legacy_questions(legacy_agent_requests)` while touching nothing of the retired publication.
+#[test]
+fn chathost_m6b_the_host_has_no_handoff_publisher_and_no_standby_watcher() {
+    let main = without_comments(include_str!("main.rs"));
+    for gone in ["spawn_standby_watcher", "handoff::", "should_publish_handoff", "endpoint.json", "Published::Standby"] {
+        assert!(!main.contains(gone), "main.rs still reaches the retired handoff publication: {gone}");
+    }
+    // the QP/1 lane (M7) keeps its gate and its one switch: this unit removes the publication only
+    assert!(main.contains("koda_island::legacy_agent_requests_enabled()"), "the one reversible switch stays");
+    assert!(main.contains(".legacy_questions(legacy_agent_requests)"), "the QP/1 lane keeps its gate until M7");
+    let lib = without_comments(include_str!("lib.rs"));
+    assert!(!lib.contains("pub mod handoff"), "the handoff module is no longer declared");
+    assert!(!lib.contains("should_publish_handoff"), "nor is its publish decision");
+    assert!(lib.contains("LEGACY_AGENT_REQUESTS_ENV"), "the QP/1 switch itself stays");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for gone in ["handoff.rs", "handoff_unavailable.rs", "handoff_tests.rs"] {
+        assert!(!dir.join(gone).exists(), "the handoff module and its tests are deleted: {gone}");
+    }
+}
+
+/// K3-09 M6b-1: the host never writes the legacy `<runtime>/endpoint.json`, at startup or on exit. The engine
+/// is the only publisher of agent-notice endpoints now. This is the pin that fails the moment the publication
+/// comes back: on Unix a REAL receiver is bound on a private fixture runtime exactly as `main.rs` binds it —
+/// with the legacy switch ON, the worst case — and the runtime dir may hold nothing but our own `p-XXXXXX`
+/// socket dir; on every target no production source may reach the deleted module or write that file.
+#[test]
+fn chathost_m6b_the_host_never_writes_the_legacy_endpoint_file() {
+    // The receiver is Unix-only (`transport`), so the runtime half runs where a runtime exists at all.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        /// Removes the fixture even when an assertion panics: a FAILING run must not leave a runtime behind.
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // 0700 at creation: one DirBuilder call, never a create-then-chmod window.
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().canonicalize().expect("canonical per-user temp dir"));
+        let fixture = base.join(format!("koda-m6b-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fixture);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&fixture).expect("private fixture parent");
+        let _fixture = Fixture(fixture.clone());
+        let runtime = fixture.join("rt");
+        let listing = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .expect("runtime dir")
+                .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let transport = crate::transport::create_transport(
+            crate::transport::TransportOptions::new(&runtime, "m6b-pin").legacy_questions(true),
+        )
+        .expect("the receiver binds on a private runtime");
+        // the exact moment `main.rs` used to publish: nothing was written beside the generated socket dir
+        let after_bind = listing(&runtime);
+        assert_eq!(after_bind.len(), 1, "only our own generated dir lives in the runtime: {after_bind:?}");
+        assert!(after_bind[0].starts_with("p-"), "and it is the generated socket dir: {after_bind:?}");
+        assert!(!runtime.join("endpoint.json").exists(), "the legacy endpoint file is never published");
+        // exit: the retired `clear` used to run right after this close; with nobody publishing, no file is left
+        // to remove — and the close must never CREATE one either
+        transport.close().expect("close");
+        assert!(!runtime.join("endpoint.json").exists(), "the close neither leaves nor creates the endpoint file");
+        for name in listing(&runtime) {
+            assert!(name.starts_with("p-"), "the runtime holds only generated socket dirs, never a metadata file: {name}");
+        }
+        drop(transport);
+    }
+    // and no production source can write it: `*_tests.rs` files are not linked into the app. The Windows
+    // notices discovery file (`winipc.rs`, `transport_win.rs`, `%LOCALAPPDATA%\Koda\notices\endpoint.json`)
+    // is a DIFFERENT file that stays, so it is named here rather than silently skipped.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let windows_discovery = ["winipc.rs", "transport_win.rs"];
+    let mut offenders: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("src dir") {
+        let path = entry.expect("entry").path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+            continue;
+        }
+        let text = without_comments(&std::fs::read_to_string(&path).expect("read"));
+        for needle in ["handoff::", "mod handoff", "should_publish_handoff"] {
+            if text.contains(needle) {
+                offenders.push(format!("{name}: {needle}"));
+            }
+        }
+        if text.contains("endpoint.json") && !windows_discovery.contains(&name.as_str()) {
+            offenders.push(format!("{name}: endpoint.json"));
+        }
+    }
+    assert!(offenders.is_empty(), "production code still relates to the retired handoff: {offenders:?}");
 }

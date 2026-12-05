@@ -163,7 +163,14 @@ async function stop(root) {
 
 async function main(argv) {
 	const [command, sub, arg, ...rest] = argv;
-	const root = defaultIslandRoot(process.env);
+	// K3-09 M-INST6 finding 3: a set but non-absolute island override is refused by `defaultIslandRoot`.
+	// Report it as the CLI's one-line diagnostic (never an unhandled rejection with a stack trace).
+	let root;
+	try {
+		root = defaultIslandRoot(process.env);
+	} catch (error) {
+		return fail(1, error.message);
+	}
 	// Windows (B5/S6): no command may create or touch an island outside the
 	// canonical protected root — refused before any ensureIsland/config write.
 	const violation = windowsIslandRootViolation(root);

@@ -21,8 +21,8 @@
 #   3. EXTRACT the runtime into a private (0700) temp dir on the same filesystem
 #      as PREFIX (its parent), then use THAT node — never a system Node — to run
 #      the lib.cjs closed-set verification (verifyStage + checkInstalledLayout).
-#   4. INSTALL binary, launcher, icon, daemon, harness, Pi payload (+ the .desktop
-#      template and receipt.json) via temp-file + re-hash + rename, so a RUNNING
+#   4. INSTALL binary, launcher, transcription helper, icon (+ the .desktop template and
+#      receipt.json) via temp-file + re-hash + rename, so a RUNNING
 #      binary can be replaced and an interrupted install never leaves a half-written
 #      file; the extracted runtime moves into place as PREFIX/runtime by atomic
 #      rename (an old runtime is moved aside, then removed). On any failure nothing
@@ -38,7 +38,8 @@
 #                 the island derives its project id from this directory).
 #
 # Idempotent: reinstalling over itself is a no-op that succeeds. --uninstall removes
-# exactly the installed files, PREFIX/runtime (only when it is a REAL directory
+# exactly the installed files, the package directories a 0.2.x install still holds (rmdir, real and empty only, never
+# rm -r), PREFIX/runtime (only when it is a REAL directory
 # directly inside PREFIX — a symlink is left alone) and the .desktop, and the install
 # dir only when it is then empty. It never touches the Preview or com.abitog.Abito roots.
 set -eu
@@ -141,20 +142,92 @@ TMP_SUFFIX=".new.$$"
 TMPBASE="$(dirname "$PREFIX")"
 RUNTIME_TMP="$TMPBASE/.runtime.new.$$"
 RUNTIME_OLD="$TMPBASE/.runtime.old.$$"
+# K3-09 M-INST5 (verifier F1 on M-INST4): this trap is armed before any check runs, so it must not reach anything under
+# PREFIX or APPS until the layout chain has been proven safe. A refused symlinked PREFIX/applications dir (or a symlinked
+# parent) would otherwise be FOLLOWED here, unlinking receipt.json.new.$$ / .new.$$.com.abitog.Koda.desktop inside the very
+# folder the run just refused to touch — and «nothing was removed» / «nothing was installed» would not be strictly true.
+#   0: the chain is not proven → the trap only sweeps the private temp dir IT created (nothing through PREFIX/APPS)
+#   1: the chain passed → the temp files and the old runtime are ours to remove or put back
+CLEAN_OK=0
+RUNTIME_TMP_OWNED=0
+# K3-09 M-INST7 (verifier FAIL on M-INST6): RUNTIME_OLD is named after THIS run's pid, but that name is not proof of
+# ownership: a run killed with SIGHUP/SIGQUIT/SIGKILL (or a power cut) leaves `$RUNTIME_OLD` behind, and a later run that
+# happens to get the same pid would have restored THAT directory over the working runtime. Only the `mv` this run performs
+# arms the restore below.
+RUNTIME_OLD_OWNED=0
 cleanup() {
-  trap - EXIT INT TERM
-  if [ -d "$RUNTIME_TMP" ]; then rm -rf "$RUNTIME_TMP"; fi
+  trap - EXIT INT TERM HUP QUIT
+  if [ "$RUNTIME_TMP_OWNED" -eq 1 ] && [ -d "$RUNTIME_TMP" ]; then rm -rf "$RUNTIME_TMP"; fi
+  [ "$CLEAN_OK" -eq 1 ] || return 0
   # a crash after the old runtime was moved aside but before the new one moved in:
-  # put the old one back, nothing is lost.
-  if [ -d "$RUNTIME_OLD" ]; then mv "$RUNTIME_OLD" "$PREFIX/runtime" 2>/dev/null || true; fi
+  # put the old one back, nothing is lost. Only a directory THIS run moved aside is ours: a stale
+  # `.runtime.old.<pid>` from a killed run is never touched (see RUNTIME_OLD_OWNED).
+  # K3-09 M-INST6 (verifier finding on M-INST5): the new runtime may already be renamed into
+  # PREFIX/runtime (the interrupt landed on that very rename), so the restore REPLACES it: an
+  # `mv` into an existing directory NESTS it (runtime/.runtime.old.$$) and leaves a broken
+  # runtime and a stale leftover behind. The aborted run keeps the OLD runtime, byte for byte,
+  # and removes what it had just put in its place.
+  if [ "$RUNTIME_OLD_OWNED" -eq 1 ] && [ -d "$RUNTIME_OLD" ]; then
+    if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ]; then rm -rf "$PREFIX/runtime"; fi
+    mv "$RUNTIME_OLD" "$PREFIX/runtime" 2>/dev/null || true
+  fi
   for f in ${INSTALL_FILES:-} receipt.json; do rm -f "$PREFIX/$f$TMP_SUFFIX" 2>/dev/null || true; done
   rm -f "$APPS/.new.$$.$DESKTOP" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+# K3-09 M-INST6 (verifier finding on M-INST5, install.sh:421-426): `trap cleanup EXIT INT TERM` was ONE handler for
+# four signals. Under dash (the /bin/sh of this host), bash and busybox ash a trap set for INT/TERM runs its handler
+# and the script then CONTINUES after the interrupted command — so a Ctrl-C/SIGTERM in the middle of the install went
+# on installing (and exited 0) instead of stopping. EXIT keeps cleanup as the last thing a normal failure runs; INT and
+# TERM clean up AND leave with the shell's conventional status (130, 143). cleanup drops every trap on its first line,
+# so the `exit` inside those handlers cannot run it a second time.
+# K3-09 M-INST7 (verifier FAIL on M-INST6): HUP and QUIT were not trapped at all, so closing the terminal killed the
+# installer without cleanup — exactly how a `.runtime.old.<pid>` left beside PREFIX appears. They clean up and exit
+# 129/131 like the others.
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
+trap 'cleanup; exit 131' QUIT
+
+# K3-09 M6c-1: a copy of lib.cjs RETIRED_LEGACY_DIRS (the seven package directories of a 0.2.x install, DEEPEST FIRST).
+# --uninstall must not depend on the installed runtime to take them away: after a first run kept a directory the runtime is
+# already gone, and the retry would otherwise leave an empty prefix behind. upgrade-check.cjs pins this literal against
+# RETIRED_LEGACY_DIRS, so the two cannot drift. Same rules as below: rmdir only, real and empty only, never rm -r.
+LEGACY_DIRS_FALLBACK="desktop-daemon/src/minikodas desktop-daemon/src desktop-daemon desktop-harness/bin desktop-harness/src desktop-harness desktop-pi"
+
+# K3-09 M6c-1: the package directories an earlier release staged (lib.cjs RETIRED_LEGACY_DIRS, deepest first). An UPDATE
+# only tolerates them — an empty directory left by 0.2.x is harmless — so this runs on --uninstall only, and it removes a
+# directory ONLY when it is a real, empty directory inside PREFIX: `rmdir` never recurses, and a symlink (or a path
+# component that is one) is never followed, so a file somebody else put there keeps the directory and prints a note. A
+# failure never ends the run: the leftover is harmless (the layout check tolerates exactly these paths).
+remove_retired_dirs() {
+  for dir in ${RETIRED_DIRS:-}; do
+    victim="$PREFIX/$dir"
+    if path_crosses_link "$dir" || [ -L "$victim" ]; then
+      note "Kept $victim: it is a symlink, not ours to remove."
+    elif [ -d "$victim" ]; then
+      # a removed empty directory says nothing (the baseline's rmdir was silent); only a KEPT one is noted
+      rmdir "$victim" 2>/dev/null || note "Kept $victim: it still holds files that are not ours."
+    fi
+  done
+  return 0
+}
 
 # ---- uninstall ------------------------------------------------------------------------
 if [ "$UNINSTALL" -eq 1 ]; then
   [ -z "$STAGE" ] || die "--uninstall takes no stage directory"
+  # K3-09 M-INST4: the install refuses a PREFIX or applications dir that is a symlink or has a symlinked parent
+  # (checkInstalledLayout + the install-time walk); the uninstall refuses the very same chain, BEFORE it reads or removes
+  # anything, so it never deletes inside a folder the symlink points to.
+  for chain in "$PREFIX" "$APPS"; do
+    walk="$chain"
+    while :; do
+      if [ -L "$walk" ]; then die "unsafe installed layout: $walk is a symlink (in the path of $chain): nothing was removed"; fi
+      parent="$(dirname "$walk")"
+      [ "$parent" != "$walk" ] || break
+      walk="$parent"
+    done
+  done
   # The file list comes from the bundled runtime's node, or from the installed
   # receipt; without either, only what is surely ours is removed.
   UN_FILES=""
@@ -164,6 +237,34 @@ if [ "$UNINSTALL" -eq 1 ]; then
     UN_FILES="$(awk '/^  "files": \{$/{f=1;next} f&&/^  \}/{f=0} f' "$PREFIX/receipt.json" | sed -n 's/^    "\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1/p')" || UN_FILES=""
   fi
   removed=""
+  # K3-09 M-INST2: a directory INSIDE the prefix that is a symlink (desktop-pi -> /elsewhere) would make `rm -f
+  # "$PREFIX/desktop-pi/x"` delete the OUTSIDE file: testing only the last component is not enough. Every directory
+  # component between PREFIX and each file named below is lstat-checked (and `..` refused) BEFORE anything is removed;
+  # one link anywhere aborts the whole uninstall with nothing touched. Both loops (retired and STAGED) read this same list.
+  path_crosses_link() {
+    rel="$1"; walk="$PREFIX"
+    case "/$rel/" in */../*|*//*) return 0 ;; esac
+    while :; do
+      case "$rel" in */*) ;; *) return 1 ;; esac
+      walk="$walk/${rel%%/*}"; rel="${rel#*/}"
+      if [ -L "$walk" ]; then return 0; fi
+    done
+  }
+  # K3-09 M-INST: the files an earlier release staged and this one retired (same closed list as the update path: the two
+  # named retirements plus the 0.2.x package trees, M6c-1. The uninstaller reads it from the installed runtime's node, the
+  # only place it exists, and skips it when that is gone), and the package directories that same runtime knows about.
+  UN_RETIRED=""
+  UN_RETIRED_DIRS=""
+  if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ] && [ -f "$PREFIX/runtime/node" ] && [ ! -L "$PREFIX/runtime/node" ]; then
+    UN_RETIRED="$("$PREFIX/runtime/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_ALL_FILES.join(" "))' "$LIB" 2>/dev/null)" || UN_RETIRED=""
+    UN_RETIRED_DIRS="$("$PREFIX/runtime/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_LEGACY_DIRS.join(" "))' "$LIB" 2>/dev/null)" || UN_RETIRED_DIRS=""
+  fi
+  for f in $UN_RETIRED $UN_FILES receipt.json; do
+    if path_crosses_link "$f"; then die "unsafe installed layout: $PREFIX/$f passes through a symlink (or «..»): nothing was removed"; fi
+  done
+  for f in $UN_RETIRED; do
+    if [ -f "$PREFIX/$f" ] && [ ! -L "$PREFIX/$f" ]; then rm -f "$PREFIX/$f"; removed="$removed $f"; fi
+  done
   for f in $UN_FILES receipt.json; do
     if [ -e "$PREFIX/$f" ] || [ -L "$PREFIX/$f" ]; then rm -f "$PREFIX/$f"; removed="$removed $f"; fi
   done
@@ -175,7 +276,13 @@ if [ "$UNINSTALL" -eq 1 ]; then
   elif [ -L "$PREFIX/runtime" ]; then
     note "Kept $PREFIX/runtime: it is a symlink, not ours to remove."
   fi
-  rmdir "$PREFIX/desktop-daemon/src/minikodas" "$PREFIX/desktop-daemon/src" "$PREFIX/desktop-daemon" "$PREFIX/desktop-harness/bin" "$PREFIX/desktop-harness/src" "$PREFIX/desktop-harness" "$PREFIX/desktop-pi" "$PREFIX" 2>/dev/null || true
+  # K3-09 M6c-1: the package directories of a 0.2.x install (deepest first, real and empty only) and then PREFIX itself when
+  # nothing else is left. This is the ONE place they are removed: an update keeps them (tolerated, empty). The list comes
+  # from the installed runtime when it can still answer, else from the literal copy in this script: the retry after a kept
+  # directory has no runtime left to ask.
+  RETIRED_DIRS="${UN_RETIRED_DIRS:-$LEGACY_DIRS_FALLBACK}"
+  remove_retired_dirs
+  rmdir "$PREFIX" 2>/dev/null || true
   refresh_desktop_db
   if [ -n "$removed" ]; then note "Removed:$removed"; else note "Nothing to remove (not installed under $PREFIX)."; fi
   if [ -d "$PREFIX" ]; then note "Kept $PREFIX: it still holds files that are not ours."; fi
@@ -264,6 +371,7 @@ MEMBERS
 # ---- 3. extract into a private temp dir, then verify with THAT node ----------------------
 mkdir -p "$TMPBASE" || die "cannot create $TMPBASE"
 mkdir -m 700 "$RUNTIME_TMP" || die "cannot create the private runtime temp dir: $RUNTIME_TMP"
+RUNTIME_TMP_OWNED=1 # the temp dir is ours from here on: only now may the trap rm -rf it
 got="$(sha_of "$STAGE/$RUNTIME_ARCHIVE")"
 [ "$got" = "$ARCHIVE_WANT" ] || die "the runtime archive changed while installing: aborting before extracting anything"
 tar -xzf "$STAGE/$RUNTIME_ARCHIVE" -C "$RUNTIME_TMP" || die "cannot extract the runtime archive into $RUNTIME_TMP"
@@ -274,6 +382,12 @@ tar -xzf "$STAGE/$RUNTIME_ARCHIVE" -C "$RUNTIME_TMP" || die "cannot extract the 
 # Applications may contain unrelated desktop entries, so validate its ancestor
 # chain only; PREFIX must not contain any undeclared installed entry (runtime/ aside).
 "$RUNTIME_TMP/node" -e 'const L=require(process.argv[1]);const fs=require("node:fs"),path=require("node:path");const p=L.checkInstalledLayout(process.argv[2]);for(let d=path.resolve(process.argv[3]);;d=path.dirname(d)){try{if(fs.lstatSync(d).isSymbolicLink())p.push(d+" is a symlink")}catch(e){if(e.code!=="ENOENT")throw e}if(path.dirname(d)===d)break}if(p.length){console.error(p.join("\n"));process.exit(1)}' "$LIB" "$PREFIX" "$APPS" || die "unsafe installed layout: nothing was installed"
+# K3-09 M-INST5: PREFIX, APPS and every parent are proven to be real directories (no link anywhere in the chain), so the
+# trap may now clean up after a later failure. The uninstall path above never sets this: it creates no temp file at all, so
+# a refusal there must leave PREFIX and APPS untouched.
+CLEAN_OK=1
+
+RETIRED="$("$RUNTIME_TMP/node" -e 'process.stdout.write(require(process.argv[1]).RETIRED_ALL_FILES.join(" "))' "$LIB")" || die "cannot read the retired file list: nothing was installed"
 
 # the closed set is now proven: the receipt names exactly lib.cjs' STAGED files
 INSTALL_FILES=""
@@ -302,6 +416,27 @@ done
 chmod 644 "$APPS/.new.$$.$DESKTOP"
 
 for f in $INSTALL_FILES receipt.json; do mv -f "$PREFIX/$f$TMP_SUFFIX" "$PREFIX/$f"; done
+
+# K3-09 M-INST: take away what an earlier release staged and this one retired (lib.cjs RETIRED_ALL_FILES: a closed list of
+# relative paths — the two named retirements plus the 0.2.x package trees of M6c-1). Only a plain regular file at exactly
+# that path inside PREFIX is removed: a link or a directory was already refused by the layout check above, and the check
+# here repeats it so the rm can never follow anything.
+# A failing rm must NOT end the script here: under `set -e` that would leave the new files in place beside the old runtime
+# (a mixed state). The leftover is harmless (the layout check tolerates exactly these paths) and the next update retries.
+remove_retired() {
+  for rel in $RETIRED; do
+    victim="$PREFIX/$rel"
+    if [ -f "$victim" ] && [ ! -L "$victim" ]; then
+      if rm -f "$victim"; then
+        echo "removed the retired file $rel"
+      else
+        echo "install.sh: could not remove the retired file $rel (left in place; the next update retries)" >&2
+      fi
+    fi
+  done
+  return 0
+}
+remove_retired
 mv -f "$APPS/.new.$$.$DESKTOP" "$APPS/$DESKTOP"
 
 # K2-04 T6: the Koda 0.1 left its own menu entry (com.abitog.AbitoTauri.desktop) and its install stays in place, so after
@@ -343,8 +478,23 @@ fi
 refresh_desktop_db
 
 # the runtime: atomic rename into place (an old runtime is moved aside, then removed)
+# K3-09 M-INST7 (verifier FAIL on M-INST6): the move-aside name is `$RUNTIME_OLD`, i.e. `.runtime.old.<pid>`. A run killed
+# with SIGHUP/SIGQUIT/SIGKILL (or a power cut) leaves that exact name behind, and a later run that happens to get the SAME
+# pid would `mv` its runtime INTO that existing directory — `mv` nests, it does not fail — and cleanup would then restore
+# the stale directory over the working runtime. So the swap REFUSES to start while that name exists: nothing is moved, the
+# working runtime stays as it is (the new files are already in place and the layout still verifies), and the user is told
+# the one thing to remove. RUNTIME_OLD_OWNED marks the name as ours from the moment this run is the only one that can
+# create it.
+if [ -e "$RUNTIME_OLD" ] || [ -L "$RUNTIME_OLD" ]; then
+  die "$RUNTIME_OLD already exists: a previous run was interrupted before it could put the old runtime back. Remove that directory and run the installer again (the old $PREFIX/runtime was left untouched)"
+fi
 if [ -e "$PREFIX/runtime" ] || [ -L "$PREFIX/runtime" ]; then
   if [ -d "$PREFIX/runtime" ] && [ ! -L "$PREFIX/runtime" ]; then
+    # Armed BEFORE the mv, not after: a trap for INT/TERM/HUP/QUIT runs as soon as the interrupted command returns, i.e.
+    # before the following line could set the flag, and an interrupt landing exactly on this rename must still put the old
+    # runtime back (M-INST6). The name was just proven free and this run is the only one that can create it from here, so
+    # «armed» and «created by this run» are the same thing. cleanup's own `-d` check covers an mv that did not happen.
+    RUNTIME_OLD_OWNED=1
     mv "$PREFIX/runtime" "$RUNTIME_OLD" || die "cannot move the old $PREFIX/runtime aside"
   else
     die "$PREFIX/runtime exists and is not a real directory; refusing to replace it"

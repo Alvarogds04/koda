@@ -118,10 +118,15 @@
     const first = list[0];
     const left = Number.isFinite(first.expiresAt) ? first.expiresAt - now : 0;
     const n = list.length;
+    // K3-09 M5f (L49-2): the sentence says HOW a notice goes away, never WHEN. The old «se descartan al minuto» was false
+    // for the engine's own lane (`enginenotices.rs`): an engine `settled` ends by `notice_cleared`, by a replacement of its
+    // id, by the band's ×, or by our next reconnect — a `settled` never expires on our clock. The × (`#notice-dismiss`) is
+    // the one dismissal BOTH origins really have, so the honest sentence names it and promises no minute.
+    const one = n === 1;
     const severity = Object.prototype.hasOwnProperty.call(SEVERITY_TONE, first.severity) ? first.severity : 'info';
     const word = KIND_WORD[first.kind] || SEVERITY_WORD[severity] || 'Aviso';
     const full = [`${word}: ${first.title}.`, first.detail || '',
-      `${n} aviso${n === 1 ? '' : 's'} reciente${n === 1 ? '' : 's'}; se descartan al minuto.`].filter(Boolean).join(' ');
+      `${n} aviso${one ? '' : 's'} reciente${one ? '' : 's'}; se descarta${one ? '' : 'n'} con la ×.`].filter(Boolean).join(' ');
     return { text: shortTitle(first.title), badge: n,
       fraction: Math.max(0, Math.min(1, left / NOTICE_WINDOW_MS)), aria: full,
       tone: kindTone(first.kind) || SEVERITY_TONE[severity] || '' };
@@ -357,6 +362,8 @@
         return view;
       }
     }
+    // K3-09 M5c (U1): a loss the keeper is already retrying is a wait, not a failure (the countdown lives in Ajustes → Motor).
+    if (p && p.connection === 'lost' && Number.isInteger(p.retry_in) && p.retry_in >= 0) return row('engine', 'Reconectando…', 'Revisar', 'accounts:motor', 'Motor');
     if (p && Object.prototype.hasOwnProperty.call(ENGINE_BAD, p.connection)) return row('engine', ENGINE_BAD[p.connection], 'Revisar', 'accounts:motor', 'Motor');
     if (p && p.connection === 'connected' && Array.isArray(p.accounts) && !p.accounts.some(a => a && (a.configured === true || a.local === true))) {
       return row('account', 'Sin cuenta', 'Configurar', 'accounts:proveedores', 'Proveedores');

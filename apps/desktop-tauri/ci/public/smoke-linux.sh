@@ -17,11 +17,17 @@
 #                  here: «Ocultar»/«Mostrar Koda» change app state a black-box smoke
 #                  cannot observe reliably, and the probe build already proves that
 #                  scene (bandeja-menu) from inside the page.
-#   (d) notice     the INSTALLED desktop-harness/bin/koda-hook.cjs receives a
-#                  Claude «Stop» payload and the island log carries EXACTLY one
-#                  content-free «island: settled notice accepted» line (src/protocol.rs
-#                  SETTLED_NOTICE_LOG_LINE) — the same proof ci/public/smoke-windows.ps1
-#                  and smoke-macos-installed.py run.
+#   (d) packaging  the installed prefix carries NONE of the 88 retired legacy
+#                  paths (RETIRED_ALL_FILES: the daemon, harness and Pi trees plus
+#                  the two RETIRED_FILES a real 0.2.x payload also carried),
+#                  which no longer ship); the installed receipt is exactly the
+#                  shrunk STAGED stage; and a real install.sh UPDATE over a
+#                  planted 0.2.x layout retires every one of those files.
+#                  (K3-09 M6c-2: this part used to run the INSTALLED hook
+#                  desktop-harness/bin/koda-hook.cjs for exactly one content-free
+#                  «island: settled notice accepted» line. That hook no longer
+#                  ships, so that proof went with it; the no-Node/no-daemon half
+#                  of the old no-node smoke is DEUDA-0.3.)
 #
 # Registered human gaps (NOT proven here, by construction):
 #   * answering a question through the shipped binary (needs a human answering);
@@ -35,7 +41,8 @@
 #     --runtime-archive <koda-runtime-linux-x64.tar.gz>
 #
 #   --app   the desktop-tauri crate checkout. It must be a CLEAN git tree: build.cjs
-#           refuses uncommitted product bytes (crate + shipped daemon/harness).
+#           refuses uncommitted product bytes (K3-09 M6c-2: the crate is the only
+#           product tree left — the daemon and harness trees no longer ship).
 #           For a local proof build from a scratch worktree and invoke this script
 #           from OUTSIDE that tree:
 #             git -C <repo> worktree add --detach "$(mktemp -d)" HEAD
@@ -45,10 +52,9 @@
 #           (/tmp, /var/tmp): the island's socket policy rejects a world-writable
 #           directory chain. $RUNNER_TEMP on GitHub-hosted runners is fine; on a
 #           laptop use e.g. "$HOME/.cache/koda-smoke".
-#   --pi    a real Pi CLI. The app-owned daemon refuses to start without one
-#           (`island host: no_daemon (pi_missing)`), exactly like a user machine.
-#           CI installs the pinned Pi (PI_VERSION in .github/workflows/ci.yml) and
-#           passes "$(command -v pi)". No model call is ever made.
+#   --pi    a real Pi CLI, prepended to PATH. K3-09 M6c-2 (F1): the app-owned daemon that refused to start without one is
+#           gone, so this no longer gates a daemon line; it keeps the run honest (the island sees a real Pi, like a user
+#           machine). CI installs the pinned Pi (PI_VERSION in .github/workflows/ci.yml) and passes "$(command -v pi)".
 #   --runtime-archive  the bundled runtime archive (pinned Node 22 + Pi) built by
 #           `node packaging/runtime/build-runtime.cjs --target linux-x64 --archive`
 #           (K2-02, decision A): build.cjs stages it and install.sh verifies its
@@ -91,7 +97,7 @@ pass() { printf 'PASS %s\n' "$*"; }
 fail() { printf 'FAIL %s\n' "$*"; }
 die() { printf 'smoke-linux: %s\n' "$*" >&2; exit 2; }
 
-usage() { sed -n '29,53p' "$0"; }
+usage() { sed -n '38,68p' "$0"; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -185,16 +191,16 @@ chmod 700 "$WORK"
 chain_safe "$WORK" || die "--work is unusable: $REASON. The island's socket policy rejects world-writable or symlinked ancestors, so /tmp and /var/tmp are not allowed; use e.g. \"\$HOME/.cache/koda-smoke\" or \$RUNNER_TEMP"
 
 # build.cjs refuses uncommitted product bytes; say so before spending a build.
-for rel in . ../desktop-daemon ../desktop-harness; do
-  where=$(cd "$APP/$rel" && pwd -P)
-  dirty=$(git -C "$APP/$rel" status --porcelain --untracked-files=all -- . 2>&1 | head -n 5 || true)
-  if [ -n "$dirty" ]; then
-    die "the tree is not clean under $where; build.cjs refuses that. Build from a scratch worktree:
+# K3-09 M6c-2: the crate is the only product tree left — desktop-daemon/ and desktop-harness/ no longer ship, so nothing
+# in them is built, staged or hashed and a dirty file there cannot reach the shipped binary.
+where=$(cd "$APP" && pwd -P)
+dirty=$(git -C "$APP" status --porcelain --untracked-files=all -- . 2>&1 | head -n 5 || true)
+if [ -n "$dirty" ]; then
+  die "the tree is not clean under $where; build.cjs refuses that. Build from a scratch worktree:
   git -C <repo> worktree add --detach \"\$(mktemp -d)\" HEAD
 first entries:
 $dirty"
-  fi
-done
+fi
 
 NODE_DIR=$(dirname "$(command -v node)")
 BASE_PATH="$PI_DIR:$NODE_DIR:/usr/local/bin:/usr/bin:/bin"
@@ -289,7 +295,7 @@ diag() {
   say ''
   say '--- smoke diagnostics (private paths only, no session/token contents) ---'
   say "work dir: $WORK"
-  for log in build.log install.log island.log tray.log hook.stdout.log hook.stderr.log xvfb.log dbus.log openbox.log; do
+  for log in build.log install.log update.log island.log tray.log retired.stderr.log xvfb.log dbus.log openbox.log; do
     [ -f "$WORK/$log" ] || continue
     say "--- $log (tail 40) ---"
     tail -n 40 "$WORK/$log" || true
@@ -324,7 +330,7 @@ if ( cd "$APP" && node packaging/build.cjs --out "$WORK/stage" --runtime-archive
   STAGE=$(find "$WORK/stage/koda" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)
   if [ -z "$STAGE" ] || [ ! -f "$STAGE/receipt.json" ]; then
     fail "(a) install — build.cjs produced no stage with a receipt"
-    fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) notice"
+    fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) packaging"
     diag
     exit 1
   fi
@@ -342,19 +348,19 @@ if ( cd "$APP" && node packaging/build.cjs --out "$WORK/stage" --runtime-archive
       pass "(a) install: build.cjs staged $(basename "$STAGE") offline with the verified runtime archive (receipt: no probe feature); install.sh re-verified every hash against receipt.json, audited the runtime members, extracted the bundled Node+Pi to $PREFIX/runtime and installed the app in $PREFIX (binary sha256 $(sha256sum "$PREFIX/koda" | cut -d' ' -f1))"
     else
       fail "(a) install — the generated .desktop Exec line is not the expected one: $EXEC"
-      fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) notice"
+      fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) packaging"
       diag
       exit 1
     fi
   else
     fail "(a) install — install.sh did not verify+install the stage (see install.log)"
-    fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) notice"
+    fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) packaging"
     diag
     exit 1
   fi
 else
   fail "(a) install — build.cjs failed (clean tree? SHERPA_ONNX_LIB_DIR? offline cargo registry?)"
-  fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) notice"
+  fail_rest "(a)" "(b) start" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -385,7 +391,7 @@ while [ "$n" -le 120 ]; do
 done
 if [ -z "$XVFB_OK" ]; then
   fail "(b) start — could not start an Xvfb display in :91-:120"
-  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) notice"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -394,7 +400,7 @@ dbus-daemon --session --nofork --print-address=1 > "$WORK/dbus.log" 2>&1 &
 DBUS_PID=$!
 if ! wait_for 15 'the private session bus' grep -q '/' "$WORK/dbus.log"; then
   fail "(b) start — $REASON"
-  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) notice"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -405,7 +411,7 @@ WM_PID=$!
 wm_ready() { smoke_env xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id # 0x[1-9a-f]'; }
 if ! wait_for 20 'the window manager' wm_ready; then
   fail "(b) start — $REASON"
-  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) notice"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -415,26 +421,38 @@ fi
 smoke_env sh -c "$EXEC" > "$WORK/island.log" 2>&1 &
 ISLAND_PID=$!
 
-daemon_ready() { grep -q 'koda-daemon: running (pid ' "$WORK/island.log"; }
-if ! wait_for 180 'the app-owned daemon ready line' daemon_ready; then
-  fail "(b) start — $REASON (island.log has no «koda-daemon: running (pid » line)"
-  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) notice"
+# K3-09 M6c-2 (F1): `koda-daemon: running` is printed by nothing since M6a removed the app-owned daemon
+# (apps/desktop-daemon/src/cli.cjs is the only writer and it is no longer installed), so waiting 180 s for it failed every
+# run and part (d) — the packaging proof — never executed. `island host: no_daemon` is dead the same way. What is still
+# provable: the installed island comes up, stays up across a real window and logs no panic.
+island_up() { kill -0 "$ISLAND_PID" 2>/dev/null; }
+if ! wait_for 60 'the installed island process' island_up; then
+  fail "(b) start — $REASON (the installed island exited)"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
-if grep -q 'island host: no_daemon' "$WORK/island.log"; then
-  fail "(b) start — the island reported «island host: no_daemon»"
-  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) notice"
+sleep 5
+if ! island_up; then
+  fail "(b) start — the island exited inside the 5 s stay-up window"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
+  diag
+  exit 1
+fi
+if grep -qiE "thread 'main' panicked|panicked at" "$WORK/island.log"; then
+  fail "(b) start — the island logged a panic"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
 SOCKET=$(sed -n 's/^KODA_DESKTOP_SOCKET=//p' "$WORK/island.log" | head -n 1)
 HANDOFF="$XDG_RUNTIME/koda/endpoint.json"
-if [ -S "$SOCKET" ] && [ -f "$HANDOFF" ] && [ "$(stat -c %a "$HANDOFF")" = 600 ]; then
-  pass "(b) start: the installed launcher started the app-owned daemon (ready line received) and published $HANDOFF (0600) for socket $SOCKET"
+# AC-08: the legacy agent-request path is off by default, so Koda must NOT publish the handoff (the engine owns it)
+if [ -S "$SOCKET" ] && [ ! -e "$HANDOFF" ]; then
+  pass "(b) start: the installed launcher's island stayed up for 5 s and published notice socket $SOCKET, leaving $HANDOFF to the engine (legacy path off; the daemon ready line is REMOVED — DEUDA-0.3)"
 else
   fail "(b) start — no notice socket/handoff published (socket='$SOCKET' handoff='$HANDOFF')"
-  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) notice"
+  fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -467,7 +485,7 @@ island_viewable() {
 
 if ! wait_for 60 'the island window titled «Koda»' island_viewable; then
   fail "(c-island) show — $REASON"
-  fail_rest "(c-island)" "(c-tray) tray" "(d) notice"
+  fail_rest "(c-island)" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -480,7 +498,7 @@ if [ "$ABOVE" -ge 1 ] && [ "$WIDTH" = "$EXPECT_W" ] && [ "$HEIGHT" = "$EXPECT_H"
   pass "(c-island) show: island window $WIN is mapped viewable at the native stage size ${WIDTH}x${HEIGHT} (src/geometry.rs ISLAND_WINDOW) with _NET_WM_STATE_ABOVE; the ${COMPACT:-40x32} compact disc inside it is only readable from the probe build"
 else
   fail "(c-island) show — window $WIN: above=$ABOVE size=${WIDTH}x${HEIGHT} expected ${EXPECT_W}x${EXPECT_H}"
-  fail_rest "(c-island)" "(c-tray) tray" "(d) notice"
+  fail_rest "(c-island)" "(c-tray) tray" "(d) packaging"
   diag
   exit 1
 fi
@@ -490,7 +508,7 @@ say '== (c-tray) tray: real exported DBusMenu with its labels, no «tray unavail
 TRAY="$APP/packaging/validate/tray.py"
 if grep -q 'tray unavailable:' "$WORK/island.log"; then
   fail "(c-tray) tray — the island log says «tray unavailable:»"
-  fail_rest "(c-tray)" "(d) notice"
+  fail_rest "(c-tray)" "(d) packaging"
   diag
   exit 1
 fi
@@ -500,38 +518,54 @@ if printf '%s' "$MENU" | json_ok; then
   pass "(c-tray) tray: no «tray unavailable:» and the real AppIndicator DBusMenu exposed Mostrar Koda / Ocultar / Arrancar al iniciar sesión / Salir ($(printf '%s' "$MENU" | sed -n 's/.*"labels": \[\([^]]*\)\].*/\1/p'))"
 else
   fail "(c-tray) tray — the real DBusMenu is missing or lacks its labels: $MENU"
-  fail_rest "(c-tray)" "(d) notice"
+  fail_rest "(c-tray)" "(d) packaging"
   diag
   exit 1
 fi
 
 # ------------------------------------------------------------------ (d) ------
-say '== (d) notice: installed hook «Stop» -> island accepted exactly one settled notice'
-SETTLED_LINE='island: settled notice accepted'
-settled_count() { grep -c -x -F "$SETTLED_LINE" "$WORK/island.log" || true; }
-settled_seen() { [ "$(settled_count)" -ge 1 ]; }
-
-PAYLOAD=$(printf '{"hook_event_name":"Stop","cwd":"%s","session_id":"ci-linux-installed-stop","stop_hook_active":false}' "$PROJECT")
+# K3-09 M6c-2: the daemon, harness and Pi trees no longer ship, so the installed hook this part used to run
+# (desktop-harness/bin/koda-hook.cjs -> one «island: settled notice accepted» line) does not exist any more. That proof is
+# retracted with the hook — notices belong to the engine now — and the no-Node/no-daemon half is DEUDA-0.3. What this part
+# proves instead is the packaging contract that replaced it: a clean install carries NONE of the 88 retired paths, the
+# installed receipt is exactly the shrunk stage, and an UPDATE over a planted 0.2.x layout takes every file away.
+say '== (d) packaging: no retired legacy file installed, an update retires a planted 0.2.x layout, receipt = shrunk stage'
+RETIRED_LIST="$WORK/retired.txt"
 REASON=''
-hook_exit=0
-printf '%s' "$PAYLOAD" | smoke_env node "$PREFIX/desktop-harness/bin/koda-hook.cjs" claude stop \
-  > "$WORK/hook.stdout.log" 2> "$WORK/hook.stderr.log" || hook_exit=$?
-if [ "$hook_exit" -ne 0 ]; then
-  REASON="the installed hook exited $hook_exit"
-elif [ -s "$WORK/hook.stdout.log" ] || [ -s "$WORK/hook.stderr.log" ]; then
-  REASON="the installed hook was not silent: stdout='$(cat "$WORK/hook.stdout.log")' stderr='$(cat "$WORK/hook.stderr.log")'"
-elif ! wait_for 60 'the island to accept the settled notice' settled_seen; then
-  REASON="island.log has no «$SETTLED_LINE» line ($REASON)"
-else
-  sleep 2 # a duplicate acceptance would land right behind the first
-  if [ "$(settled_count)" != 1 ]; then
-    REASON="island.log has $(settled_count) «$SETTLED_LINE» lines instead of exactly 1"
+smoke_env node -e "require('$APP/packaging/lib.cjs').RETIRED_ALL_FILES.forEach(f => console.log(f))" \
+  > "$RETIRED_LIST" 2> "$WORK/retired.stderr.log" || true
+RETIRED_TOTAL=$(wc -l < "$RETIRED_LIST" | tr -d ' ')
+[ "$RETIRED_TOTAL" -gt 0 ] 2>/dev/null || REASON="cannot read RETIRED_ALL_FILES from $APP/packaging/lib.cjs: $(cat "$WORK/retired.stderr.log")"
+leftover() { while IFS= read -r rel; do [ ! -e "$PREFIX/$rel" ] || printf ' %s' "$rel"; done < "$RETIRED_LIST"; }
+if [ -z "$REASON" ]; then
+  left=$(leftover)
+  [ -z "$left" ] || REASON="the clean install still holds:$left"
+fi
+# The installed receipt must be exactly the stage that ships now, never the old package layout.
+if [ -z "$REASON" ]; then
+  want=$(smoke_env node -e "require('$APP/packaging/lib.cjs').STAGED.forEach(f => console.log(f))" | sort)
+  got=$(smoke_env node -e "Object.keys(require('$PREFIX/receipt.json').files).forEach(f => console.log(f))" | sort)
+  [ "$want" = "$got" ] || REASON="the installed receipt lists [$(printf '%s' "$got")], the stage is [$(printf '%s' "$want")]"
+fi
+# Plant the whole 0.2.x layout and update over it with the real installer.
+if [ -z "$REASON" ]; then
+  planted=0
+  while IFS= read -r rel; do
+    mkdir -p "$PREFIX/$(dirname "$rel")" && printf 'planted 0.2.x package file\n' > "$PREFIX/$rel" && planted=$((planted + 1))
+  done < "$RETIRED_LIST"
+  if [ "$planted" -ne "$RETIRED_TOTAL" ]; then
+    REASON="could not plant the 0.2.x layout ($planted of $RETIRED_TOTAL files)"
+  elif ! smoke_env sh "$APP/packaging/install.sh" "$STAGE" --prefix "$PREFIX" --project-root "$PROJECT" --applications-dir "$APPS" > "$WORK/update.log" 2>&1; then
+    REASON="the update over a planted 0.2.x layout failed (see update.log)"
+  else
+    left=$(leftover)
+    [ -z "$left" ] || REASON="the update left:$left"
   fi
 fi
 if [ -z "$REASON" ]; then
-  pass "(d) notice: the installed hook sent a Claude Stop notice and the island logged exactly one content-free «$SETTLED_LINE» (CLI exit and stdout/stderr alone are not proof; the island's own acceptance is)"
+  pass "(d) packaging: the clean install carries none of the $RETIRED_TOTAL retired legacy paths and its receipt is exactly the shrunk stage; after planting that whole 0.2.x layout the real install.sh update retired every file (the seven legacy directories stay — tolerated and empty — as install.sh documents)"
 else
-  fail "(d) notice — $REASON"
+  fail "(d) packaging — $REASON"
   diag
   exit 1
 fi

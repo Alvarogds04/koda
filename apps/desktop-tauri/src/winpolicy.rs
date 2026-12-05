@@ -24,10 +24,12 @@ pub fn dacl_private(owner: &str, current_user: &str, allowed_entries: Option<&[S
 }
 
 /// Default island root on Windows: `%LOCALAPPDATA%\Koda`, which inherits a
-/// user-only profile DACL. `KODA_ISLAND_DIR` is honoured ONLY as a
-/// parallel-island/test seam INSIDE that canonical protected root: an
-/// override pointing anywhere else would bypass the profile ACLs that guard
-/// the token file, so it is refused (`None`), never guessed.
+/// user-only profile DACL. `ABITO_ISLAND_DIR` (the engine's name) and `KODA_ISLAND_DIR`
+/// (the Koda name, lower precedence) are honoured ONLY as parallel-island/test seams
+/// INSIDE that canonical protected root: an override pointing anywhere else would
+/// bypass the profile ACLs that guard the token file, so it is refused (`None`), never guessed.
+/// Windows keeps the `Koda` name on purpose: the engine does the same there
+/// (`engine/src/isolation.cjs`), so both read one island.
 /// OS-free containment (these verdicts run on Linux CI too): `candidate` is
 /// accepted only when it IS the canonical root or sits inside it, with no
 /// `.`/`..` and no empty path component that could climb out textually.
@@ -43,18 +45,35 @@ fn within_canonical(candidate: &str, canonical: &str) -> bool {
     rest.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-pub fn island_root(env_dir: Option<&str>, local_app_data: Option<&str>) -> Option<std::path::PathBuf> {
+pub fn island_root(abito: Option<&str>, koda: Option<&str>, local_app_data: Option<&str>) -> Option<std::path::PathBuf> {
     let absolute = |s: &str| {
         let b = s.as_bytes();
         (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
             && !s.chars().any(char::is_control)
     };
     let canonical = local_app_data.filter(|d| absolute(d)).map(|d| std::path::Path::new(d).join("Koda"))?;
-    if let Some(d) = env_dir.filter(|d| !d.is_empty()) {
+    // The engine's order: the Abito name first, then the honoured Koda name. An unset or empty value falls
+    // through to the next level; an override outside the canonical root is refused (fail closed, never guessed).
+    let override_dir = abito.filter(|d| !d.is_empty()).or_else(|| koda.filter(|d| !d.is_empty()));
+    if let Some(d) = override_dir {
         return (absolute(d) && within_canonical(d, &canonical.to_string_lossy()))
             .then(|| std::path::PathBuf::from(d));
     }
     Some(canonical)
+}
+
+/// The island root the NATIVE SESSION HELPER (`bin/abito-private-session.rs`) writes into (T2/S6).
+/// K3-09 M-INST6 finding 5 (verifier, 26 Nov): the helper must NOT inherit an `ABITO_ISLAND_DIR` from the
+/// environment. The daemon that spawns it passes the island it resolved in `KODA_ISLAND_DIR`, so an inherited
+/// `ABITO_ISLAND_DIR` — inside the policy root or not — is a second, unverified answer to «which island», and the
+/// environment is the one input the policy cannot make safe: it would let a launched helper write `session.json`
+/// for one island into another. The value is therefore accepted here only to be IGNORED (cleared, never read),
+/// which this pure function exists to make explicit and testable outside Windows; the honoured override stays the
+/// one the daemon passes, under the same containment rule as [`island_root`].
+pub fn session_helper_island_root(abito: Option<&str>, koda: Option<&str>, local_app_data: Option<&str>) -> Option<std::path::PathBuf> {
+    // Cleared on purpose: the parameter exists so the refusal is EXPLICIT and testable, never so it can be honoured.
+    let _ = abito;
+    island_root(None, koda, local_app_data)
 }
 
 /// Installer owner policy: the current user, or BUILTIN\Administrators ONLY
@@ -156,23 +175,51 @@ mod tests {
     #[test]
     fn island_root_is_absolute_and_defaults_under_local_app_data() {
         let local = r"C:\Users\a\AppData\Local";
-        assert_eq!(island_root(None, Some(local)).unwrap(), std::path::Path::new(local).join("Koda"));
-        // An KODA_ISLAND_DIR override is honoured ONLY inside the canonical
+        assert_eq!(island_root(None, None, Some(local)).unwrap(), std::path::Path::new(local).join("Koda"));
+        // An ABITO_ISLAND_DIR / KODA_ISLAND_DIR override is honoured ONLY inside the canonical
         // protected root: anything else would bypass the profile ACLs that
         // guard the token file, so it is refused, never guessed.
         assert_eq!(
-            island_root(Some(r"C:\Users\a\AppData\Local\Koda\test-island"), Some(local)).unwrap(),
+            island_root(Some(r"C:\Users\a\AppData\Local\Koda\test-island"), None, Some(local)).unwrap(),
             std::path::PathBuf::from(r"C:\Users\a\AppData\Local\Koda\test-island")
         );
         assert_eq!(
-            island_root(Some(r"C:\Users\a\AppData\Local\Koda"), Some(local)).unwrap(),
+            island_root(None, Some(r"C:\Users\a\AppData\Local\Koda"), Some(local)).unwrap(),
             std::path::PathBuf::from(r"C:\Users\a\AppData\Local\Koda")
         );
+        // The engine's order: the Abito name wins when both are set, and an empty one falls through.
+        assert_eq!(
+            island_root(Some(r"C:\Users\a\AppData\Local\Koda\a"), Some(r"C:\Users\a\AppData\Local\Koda\k"), Some(local)).unwrap(),
+            std::path::PathBuf::from(r"C:\Users\a\AppData\Local\Koda\a")
+        );
+        assert_eq!(
+            island_root(Some(""), Some(r"C:\Users\a\AppData\Local\Koda\k"), Some(local)).unwrap(),
+            std::path::PathBuf::from(r"C:\Users\a\AppData\Local\Koda\k")
+        );
         for bad in [r"D:\x", r"rel\x", r"C:\Users\a\AppData\Local\KodaEvil", r"C:\other\Koda", r"C:\Users\a\AppData\Local\Abito", r"C:\Users\a\AppData\Local\Koda\\.."] {
-            assert!(island_root(Some(bad), Some(local)).is_none(), "{bad}");
+            assert!(island_root(Some(bad), None, Some(local)).is_none(), "{bad}");
         }
-        assert!(island_root(None, Some("rel")).is_none());
-        assert!(island_root(None, None).is_none());
+        assert!(island_root(None, Some("rel"), Some(local)).is_none());
+        assert!(island_root(None, None, Some("rel")).is_none());
+        assert!(island_root(None, None, None).is_none());
+    }
+    #[test]
+    fn the_session_helper_never_inherits_a_foreign_abito_island_dir() {
+        let local = r"C:\Users\a\AppData\Local";
+        let canonical: std::path::PathBuf = std::path::Path::new(local).join("Koda");
+        // The island the daemon RESOLVED and passed explicitly (KODA_ISLAND_DIR) is the one honoured.
+        assert_eq!(session_helper_island_root(None, Some(r"C:\Users\a\AppData\Local\Koda\i1"), Some(local)),
+            Some(r"C:\Users\a\AppData\Local\Koda\i1".into()));
+        assert_eq!(session_helper_island_root(None, None, Some(local)), Some(canonical.clone()));
+        // An INHERITED ABITO_ISLAND_DIR is cleared, even when the policy would accept it: it is still a different
+        // island than the one the daemon is running on (K3-09 M-INST6 finding 5).
+        assert_eq!(session_helper_island_root(Some(r"C:\Users\a\AppData\Local\Koda\foreign"), Some(r"C:\Users\a\AppData\Local\Koda\i1"), Some(local)),
+            Some(r"C:\Users\a\AppData\Local\Koda\i1".into()), "an inherited ABITO_ISLAND_DIR never moves the helper");
+        assert_eq!(session_helper_island_root(Some(r"C:\evil"), None, Some(local)), Some(canonical.clone()), "an out-of-policy inherited value is cleared too");
+        // The daemon's own value still obeys the policy: relative or outside the protected root is refused as a whole.
+        assert_eq!(session_helper_island_root(Some(r"C:\evil"), Some(r"C:\evil"), Some(local)), None);
+        assert_eq!(session_helper_island_root(None, Some("rel"), Some(local)), None);
+        assert_eq!(session_helper_island_root(None, None, None), None);
     }
     #[test]
     fn install_owner_admins_only_when_elevated() {
