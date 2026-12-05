@@ -682,17 +682,16 @@
   // pending fact, a cancel, any trusted engagement, a new reveal, a successful fold. An expand/autoClose completion captures it
   // when it starts and writes NOTHING unless it is still the current one, so callback order can never decide.
   let foldEpoch = 0;
-  const ANSWER_CONTROLS = 'button, input, textarea, select, form, [contenteditable="true"]';
-  // Only the answer GESTURE is exempt, and a real one is a sequence on the card's own controls: a button is pointerdown → click,
-  // the free-text answer is typing (input) → Enter/submit. A wheel, or any event over anything else, is the human touching the
-  // window, not answering it.
-  const ANSWER_EVENTS = new Set(['pointerdown', 'click', 'submit', 'input']);
+  const ANSWER_CONTROLS = 'button, input, textarea, select, [contenteditable="true"]';
+  // ONE rule: an event is part of the answer gesture iff its target is INSIDE #question and IS one of those controls (the target
+  // itself, never a container), and it is one of the five that compose and send an answer — any key, since typing fires keydown
+  // before input; `submit` is the one exception, its target IS the form. A wheel, or a press on the background/text, is not.
+  const ANSWER_EVENTS = ['pointerdown', 'click', 'input', 'keydown', 'submit'];
   const answerGesture = event => {
     const target = event && event.target;
-    if (!target || typeof target.closest !== 'function' || target.closest('#question') === null) return false;
-    if (!target.closest(ANSWER_CONTROLS)) return false;
-    if (event.type === 'keydown') return event.key === 'Enter' || /^[1-9]$/.test(String(event.key));
-    return ANSWER_EVENTS.has(event.type);
+    if (!target || typeof target.closest !== 'function' || typeof target.matches !== 'function') return false;
+    if (!ANSWER_EVENTS.includes(event.type) || target.closest('#question') === null) return false;
+    return target.matches(ANSWER_CONTROLS) || (event.type === 'submit' && target.matches('form'));
   };
   function clearAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } askFoldMs = 0; }
   function armAskFold() {

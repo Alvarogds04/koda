@@ -2644,8 +2644,8 @@ the UI sends these asks.
 
 - **When:** only a **confirmed** answer to the LAST question or permission of the whole app folds an island the ask NOTICE opened,
   3000 ms after «Recibida»: an expiry, a cancel or an agent-closed question never does (the inactivity fold covers those). Never an
-  island the human had open, nor one touched other than with the card's own answer gesture (pointerdown/click/submit/typing/Enter/digit), nor with
-  «Nunca» (`auto_close_seconds = 0`).
+  island the human had open, nor one touched other than on the card's own answer controls (pointerdown/click/typing/any key/submit;
+  a wheel or a press on the card's background is not), nor with «Nunca» (`auto_close_seconds = 0`).
 - **One merged fact:** `frontend/notify.js` publishes `abito:asks-pending` from BOTH lanes it draws (QP/1 question and
   `island-agent/1` asks); `frontend/island.js` owns the «the ask opened it» marker and the timer and folds through the same
   atomically guarded `autoClose` verb as every other fold — a refusal keeps the marker and re-arms from the CURRENT host facts (at

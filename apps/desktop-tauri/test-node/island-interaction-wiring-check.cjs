@@ -274,20 +274,18 @@ function engagementFixture(openOnHover, options) {
     compactView(detail) { fire(documentListeners, 'abito:compact-view', { type: 'abito:compact-view', detail }); },
     release() { fire(windowListeners, 'pointerup', pointer({ type: 'pointerup' })); },
     click() { fire(documentListeners, 'click', pointer({ type: 'click' })); },
-    // K3-11/R1-001: the REAL answer sequence on the card's own controls — a button is pointerdown → click, the free-text answer is
-    // typing (input) → Enter. Both selectors match: it is a control inside #question.
-    answer(kind = 'click') {
-      const control = { closest: () => ({}) };
-      const types = kind === 'text' ? ['input', 'keydown'] : ['pointerdown', 'click'];
-      for (const type of types) fire(documentListeners, type, pointer({ type, target: control, key: type === 'keydown' ? 'Enter' : undefined }));
+    // K3-11/R1-001: the REAL sequences on the card's OWN controls (the target itself, never an ancestor)
+    answer(kind = 'click') { // 'text' is keydown(letter) → input → keydown(Enter), 'wheel' the button gesture with a wheel inside
+      const control = { matches: sel => String(sel).includes('textarea') || String(sel).includes('button'), closest: () => ({}) };
+      const steps = kind === 'text' ? [['keydown', 'a'], ['input'], ['keydown', 'Enter']] : kind === 'wheel' ? [['pointerdown'], ['wheel'], ['click']] : [['pointerdown'], ['click']];
+      for (const [type, key] of steps) fire(documentListeners, type, pointer({ type, target: control, key }));
     },
-    // …and the same gesture with a wheel over the very same control in the middle: a wheel is never an answer
-    answerWithWheel() {
-      const control = { closest: () => ({}) };
-      for (const type of ['pointerdown', 'wheel', 'click']) fire(documentListeners, type, pointer({ type, target: control }));
-    },
+    // K3-11/TV-REG-001: a press on the form's background — inside #question, on NO control (the form is only an ancestor)
+    pressBackground() { fire(documentListeners, 'pointerdown', { type: 'pointerdown', isTrusted: true, target: { closest: sel => (sel === '#question' || String(sel).includes('form') ? {} : null), matches: () => false } }); },
     // K3-11/R1-002: a trusted gesture inside the card that is NOT one of its answer controls (a wheel, a click on the text)
-    gestureInCard(type, onControl = false) { fire(documentListeners, type, { type, isTrusted: true, target: { closest: sel => (sel === '#question' || (onControl && String(sel).startsWith('button')) ? {} : null) } }); },
+    gestureInCard(type, onControl = false) { fire(documentListeners, type, { type, isTrusted: true, target: {
+      closest: sel => (sel === '#question' || (onControl && String(sel).includes('button')) ? {} : null),
+      matches: sel => onControl && String(sel).startsWith('button') } }); },
     defer(kind) { defer(kind); },
     settle(kind, ok = true, at = 0) { const d = deferredLog[kind][at]; assert.ok(d, `a deferred ${kind} #${at} was really requested`); d[ok ? 'ok' : 'fail'](); },
     // K3-11: the merged pending fact notify.js publishes for both lanes, and a typed character in the chat field
@@ -690,13 +688,19 @@ test('K3-11 (R1-001/R3-001/R4-001): a REAL answer sequence arms the fold; a whee
   const armed = kind => {
     const f = engagementFixture(false); f.mutate(); f.seed('compact');
     revealOnFolded(f); f.seed('expanded');
-    if (kind === 'text') f.answer('text'); else if (kind === 'wheel') f.answerWithWheel(); else f.answer();
+    if (kind !== 'click') f.answer(kind); else f.answer();
     f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
     return f.desktopCalls.filter(c => c === 'autoClose').length;
   };
   assert.equal(armed('click'), 1, 'pointerdown → click on the button, then the confirmed answer: it folds');
   assert.equal(armed('text'), 1, 'typing in the answer field → Enter, then the confirmed answer: it folds');
   assert.equal(armed('wheel'), 0, 'a wheel over the same button in the middle of the gesture is not an answer');
+});
+test('K3-11 (TV-REG-001): a press on the card background (a container, not a control) is engagement', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded'); f.pressBackground(); // the form the controls live in: inside #question, on no control
+  f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+  assert.equal(f.desktopCalls.includes('autoClose'), false, 'the form is an ancestor, never the answer control');
 });
 test('K3-11 (R3-003/R4-002): an engagement during the reveal keeps the island the human\'s', () => {
   const f = engagementFixture(false); f.mutate(); f.seed('compact');
