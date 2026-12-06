@@ -445,6 +445,37 @@ html #capsule[data-notice-list="open"] #nusa :is(#nusa-dots, #nusa-prev, #nusa-n
 html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-body, #question-approval, #question-options) { animation: none; transform: none; }
 @media (prefers-reduced-motion: reduce) { #question[data-enter] :is(#question-asker, #question-body, #question-approval, #question-options) { animation: none; transform: none; } }
 
+/* ── K3-15 T1 (S1 · S3) «Isla Consola»: the island's rails ───────────────────────────────────────────────────────────────
+   The expanded island is three columns (Minikodas · centro · cola) and the two side ones are minimizable. The state is TWO
+   attributes of the island root — data-left and data-right, open|min (island-rails-mount.js) — so the whole look of a folded
+   rail is decided here, and nothing else decides it. The strip paints only in the one state whose columns the rails own: the
+   idle expanded overview (a take-over card and the chat keep their keys and their controls).
+   Both toggles and the fold are 24px, drawn from the header's CLOSED icon registry (one chevron, turned by CSS: no second icon
+   set, no sprite), and S11's «no decorative copy» is kept: their words live in aria-label and in the island's own tooltip. */
+#island-rails { position: absolute; inset: 0; z-index: 5; pointer-events: none; display: none; color: #fff; }
+#capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]):not([data-takeover]) #island-rails { display: block; }
+#island-rails .rail-btn { position: absolute; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.2); color: #fff;
+  display: grid; place-items: center; cursor: pointer; pointer-events: auto; transition: background .15s, transform .15s; }
+#island-rails .rail-btn:hover { background: rgba(255,255,255,.4); }
+#island-rails .rail-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#island-rails .rail-btn::after { content: ""; position: absolute; inset: -6px; } /* a 36px hit box inside the 44px gutter */
+#island-rails .rail-btn:active { transform: scale(.94); }
+#island-rails .rail-btn .ico { display: grid; place-items: center; transition: transform .25s var(--nusa-spring, ease); }
+#rail-left { left: 8px; top: 30px; }
+#rail-right { right: 8px; top: 30px; }
+#rail-fold { left: 8px; top: 92px; } /* under the «previous» arrow (64..88), in the free left gutter: no existing control moves, and it does not travel when the notch grows for Hoy */
+#rail-left .ico, #capsule[data-right="min"] #rail-right .ico { transform: rotate(-90deg); }
+#rail-right .ico, #capsule[data-left="min"] #rail-left .ico { transform: rotate(90deg); }
+#capsule[data-fold="on"] #rail-fold .ico { transform: rotate(180deg); }
+/* S3: the counter rides the icon's top-right corner; 0 draws NOTHING (the mount hides it too) and the accessible name keeps the
+   number, so the badge is a picture of a count the name already says. 15px, tabular digits, never a growing pill. */
+#island-rails .rail-bdg { position: absolute; right: -5px; top: -5px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; text-align: center; }
+#island-rails .rail-bdg[hidden] { display: none; }
+html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #island-rails .rail-btn .ico { transition: none; }
+@media (prefers-reduced-motion: reduce) { #island-rails .rail-btn, #island-rails .rail-btn .ico { transition: none; } }
+
 /* ── K2-13 T6b-1 «Hoy» (design/k2-13-minikodas/02-hoy-todo-en-la-isla.html, the human's choice L38) ─────────────────────
    The island's day: three tabs (Propuestas · Resultados · Errores) over the daemon's stored items. The notch grows to 300
    — the height the chat already reaches (geometry::CHAT_MAX_H), so no new measure is invented — and the Hoy panel takes
@@ -494,7 +525,14 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
 #hoy-tabs [role="tab"]:hover { background: rgba(255,255,255,.12); color: #fff; }
 #hoy-tabs [role="tab"][aria-selected="true"] { background: #fff; color: #000; font-weight: 600; }
 #hoy-tabs [role="tab"]:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
-#hoy-tabs .hoy-n { font-variant-numeric: tabular-nums; min-width: 8px; text-align: center; }
+/* K3-15 T1 (S3): a pager counter is a badge, not an inline numeral: the count rides the tab's top-right corner (the pill is that
+   counter's own icon box, so its corner is where the design puts it) and at 0 nothing is drawn — the tab's accessible name keeps
+   the number either way. The 24px header discs (#open-hoy) keep the recorded decision: count in the name, no badge on a disc. */
+#hoy-tabs .hoy-n { position: absolute; right: -5px; top: -6px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; text-align: center; }
+#hoy-tabs [role="tab"][aria-selected="true"] .hoy-n { background: #000; color: #fff; box-shadow: 0 0 0 2px #fff; }
+#hoy-tabs .hoy-n[hidden] { display: none; }
 
 #hoy-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 #hoy-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;

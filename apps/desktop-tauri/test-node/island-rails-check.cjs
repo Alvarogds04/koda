@@ -1,0 +1,225 @@
+'use strict';
+/* K3-15 T1 (S1 · S3 · S11 · S13): the island's two rails and the fold to Koda, driven through the PUBLIC UI — real keys
+   and real clicks in a real Chromium on the real index.html + css + scripts — and never through internal storage: the
+   state is read from #capsule's data-* attributes and from the controls' a11y attributes, so every assertion here is
+   something a person or a screen reader would notice on the screen.
+   S1  three columns with two minimizable rails; keys `[` (left) `]` (right) `\` (fold to Koda)
+   S3  the counter rides the icon's top-right corner and nothing is drawn at 0, while the accessible name keeps the
+       number (the 24px discs keep the recorded decision: count in the accessible name, no badge on the disc)
+   S11 no decorative copy: the new controls are icon + accessible name only
+   S13 nothing lost: the island's own keys still win (question/approval), and a key is never swallowed while typing,
+       while untrusted or outside the idle expanded overview.
+   Run: node test-node/island-rails-check.cjs */
+const assert = require('node:assert/strict');
+const H = require('./island-geometry-harness.cjs');
+if (!H.findPlaywright()) { console.log('SKIPPED island-rails-check: playwright is not installed here (no real layout engine) — NOT a pass'); process.exit(0); }
+
+let passed = 0;
+const test = async (name, fn) => { await fn(); passed += 1; console.log(`  ok ${name}`); };
+const attr = (page, name) => page.evaluate(n => document.getElementById('capsule').getAttribute(`data-${n}`), name);
+const css = (page, sel, prop) => page.evaluate(([s, p]) => { const el = document.querySelector(s); return el ? getComputedStyle(el).getPropertyValue(p) : null; }, [sel, prop]);
+const box = async (r, sel) => (await r.measure(sel))[0] || null;
+const press = async (page, key) => { await page.keyboard.press(key); await page.waitForTimeout(320); };
+const realClick = async (r, sel) => { const b = await box(r, sel); assert.ok(b && b.shown, `${sel} is on screen`); await r.page.mouse.click(b.left + b.w / 2, b.top + b.h / 2); await r.page.waitForTimeout(320); };
+
+(async () => {
+  // ── S1: the two rails and the fold control are real, named buttons inside the island ─────────────────────────────────
+  {
+    const r = await H.open({});
+    const page = r.page;
+    try {
+      await test('S1: the left rail, the right rail and the fold are buttons inside the island, each with its accessible name', async () => {
+        const island = await box(r, '#island');
+        for (const [sel, label] of [['#rail-left', 'Minimizar Minikodas'], ['#rail-right', 'Minimizar la cola'], ['#rail-fold', 'Minimizar todo a Koda']]) {
+          const b = await box(r, sel);
+          assert.ok(b && b.shown, `${sel} is on screen`);
+          // the rails carry their counter in the accessible name (S3), so the design's words are the name's beginning
+          assert.match(await page.getAttribute(sel, 'aria-label'), new RegExp(`^${label}( · \\d+ (activa|activas|espera|esperan))?$`), `${sel} says «${label}»`);
+          assert.equal(await page.getAttribute(sel, 'aria-expanded'), 'true', `${sel} starts expanded`);
+          assert.ok(b.left >= island.left && b.right <= island.right && b.top >= island.top && b.bottom <= island.bottom, `${sel} sits inside the island`);
+          // S11: no decorative copy — the only text a rail control can hold is the counter itself
+          const copy = await page.evaluate(id => [...document.getElementById(id).childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join(''), sel.slice(1));
+          assert.equal(copy, '', `${sel} carries no decorative copy (S11)`);
+        }
+        assert.equal(await page.getAttribute('#rail-left', 'aria-controls'), 'col-status', 'the left rail names the column it folds');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-controls'), 'blobs', 'the right rail names the queue column it folds');
+      });
+
+      await test('S1: the rails never cover another control (arrows, clock, pager)', async () => {
+        const over = (a, b) => !!a && !!b && Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+        const rails = [await box(r, '#rail-left'), await box(r, '#rail-right'), await box(r, '#rail-fold')].filter(b => b && b.shown);
+        const others = [];
+        for (const sel of ['#nusa-next', '#nusa-prev', '#nusa-head', '#nusa-tab-inicio', '#nusa-tab-agentes', '#nusa-tab-avisos']) { const b = await box(r, sel); if (b && b.shown && b.w >= 4) others.push({ sel, ...b }); }
+        for (const rail of rails) for (const o of others) assert.ok(!over(rail, o), `${o.sel} is covered by ${rail.id}`);
+      });
+
+      // ── S1: the keys ────────────────────────────────────────────────────────────────────────────────────────────────
+      await test('S1: `[` minimizes the left rail and back: the state lives on the island root, the control says so', async () => {
+        assert.equal(await attr(page, 'left'), 'open', 'the left rail starts open');
+        await press(page, '[');
+        assert.equal(await attr(page, 'left'), 'min', '`[` minimized the left rail');
+        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'false');
+        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /^Ampliar Minikodas( · \d+ activas?)?$/, 'the toggle now offers to enlarge');
+      });
+      await test('S1: the left rail column really collapses and its room goes to the centre', async () => {
+        assert.equal(await css(page, '#col-status', 'display'), 'none', 'the status/Minikodas column is folded');
+        assert.equal(await css(page, '#capsule', '--rail-left'), '24px', 'the rail keeps only its own 24px toggle strip');
+        await press(page, '[');
+        assert.equal(await attr(page, 'left'), 'open', '`[` opens it again');
+        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /^Minimizar Minikodas( · \d+ activas?)?$/);
+        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'true');
+        assert.notEqual(await css(page, '#col-status', 'display'), 'none', 'the column is back');
+        assert.equal(await css(page, '#capsule', '--rail-left'), '108px', 'and its width is the layout model\'s own');
+      });
+      await test('S1: `]` minimizes the right rail (the queue column) and back', async () => {
+        assert.equal(await attr(page, 'right'), 'open');
+        await press(page, ']');
+        assert.equal(await attr(page, 'right'), 'min', '`]` minimized the right rail');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-expanded'), 'false');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Ampliar la cola');
+        assert.equal(await css(page, '#blobs', 'display'), 'none', 'the queue column is folded');
+        await press(page, ']');
+        assert.equal(await attr(page, 'right'), 'open', '`]` opens it again');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Minimizar la cola');
+        assert.notEqual(await css(page, '#blobs', 'display'), 'none', 'the queue column is back');
+      });
+      await test('S1: the two buttons do exactly what the two keys do (a real click, not a script)', async () => {
+        await realClick(r, '#rail-left');
+        assert.equal(await attr(page, 'left'), 'min');
+        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'false');
+        await realClick(r, '#rail-right');
+        assert.equal(await attr(page, 'right'), 'min');
+        await realClick(r, '#rail-left');
+        await realClick(r, '#rail-right');
+        assert.equal(await attr(page, 'left'), 'open');
+        assert.equal(await attr(page, 'right'), 'open');
+      });
+
+      // ── S3: the counter rides the icon's top-right corner, hidden at 0 ─────────────────────────────────────────────
+      await test('S3: a badge is drawn only when there is something to count, and the accessible name keeps the number', async () => {
+        // the harness runs one session: the status column counts «1 activa», nothing waits yet
+        const active = await box(r, '#rail-left-badge');
+        assert.ok(active && active.shown, 'the left rail shows its pending counter');
+        assert.equal((await page.textContent('#rail-left-badge')).trim(), '1', 'the badge says how many');
+        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /1 activa/, 'the count is in the accessible name too');
+        const b = await box(r, '#rail-left-badge'), icon = await box(r, '#rail-left .ico');
+        assert.ok(b.left >= icon.left + icon.w / 2, 'the badge sits on the icon\'s top-right corner');
+        assert.ok(b.top <= icon.top + icon.h / 2, 'above the icon\'s middle');
+        assert.equal(await page.getAttribute('#rail-left-badge', 'aria-hidden'), 'true', 'the badge is a picture of the count, not a second reading');
+        // nothing waits: the right rail must draw NOTHING at 0 (hidden, not a «0»)
+        const none = await box(r, '#rail-right-badge');
+        assert.ok(!none || !none.shown, 'nothing waiting: no badge is drawn');
+        assert.equal(await page.getAttribute('#rail-right-badge', 'hidden'), '', 'the badge is hidden at 0');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Minimizar la cola', 'and the name carries no «0»');
+        const font = await css(page, '#rail-right-badge', 'font-variant-numeric');
+        assert.equal(font, 'tabular-nums', 'digits do not dance while the count changes');
+      });
+
+      // ── S13: a key is never swallowed outside its own state ────────────────────────────────────────────────────────
+      await test('S13: an untrusted key changes nothing and is not swallowed', async () => {
+        const prevented = await page.evaluate(() => {
+          const ev = new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true });
+          document.body.dispatchEvent(ev);
+          return ev.defaultPrevented;
+        });
+        assert.equal(prevented, false, 'a script\'s key is never prevented');
+        assert.equal(await attr(page, 'left'), 'open', 'and changes no rail');
+      });
+    } finally { await r.close(); }
+  }
+
+  // ── S13: the fold to Koda, and back ────────────────────────────────────────────────────────────────────────────────
+  {
+    const r = await H.open({ closeFolds: true });
+    const page = r.page;
+    try {
+      await test('S1/S13: `\\` folds the island to Koda through the host\'s own verb, and `\\` brings it back', async () => {
+        assert.equal(await attr(page, 'fold'), 'off', 'the island starts unfolded');
+        await press(page, '\\');
+        await page.waitForFunction(() => document.getElementById('capsule').dataset.phase === 'compact', null, { timeout: 15000 });
+        assert.equal(await attr(page, 'fold'), 'on', 'the state says the island is folded to Koda');
+        assert.equal(await page.getAttribute('#rail-fold', 'aria-expanded'), 'false');
+        const folds = await page.evaluate(() => (window.__desktopCalls || []).map(c => c && c.action));
+        assert.ok(folds.includes('close'), 'the fold is the host\'s own close, not a page invention');
+        const rails = await box(r, '#island-rails');
+        assert.ok(!rails || !rails.shown, 'the rails own no room on the folded disc');
+        await press(page, '\\');
+        await page.waitForFunction(() => document.getElementById('capsule').dataset.phase === 'expanded', null, { timeout: 15000 });
+        assert.equal(await attr(page, 'fold'), 'off', 'the island is back');
+        assert.equal(await page.getAttribute('#rail-fold', 'aria-expanded'), 'true');
+        const calls = await page.evaluate(() => (window.__desktopCalls || []).map(c => c && c.action));
+        assert.ok(calls.includes('expand'), 'and it comes back through the host\'s own expand');
+      });
+      await test('S1: the fold button does the same as the key, and the state survives it', async () => {
+        assert.equal(await page.getAttribute('#rail-fold', 'aria-label'), 'Minimizar todo a Koda');
+        await realClick(r, '#rail-fold');
+        await page.waitForFunction(() => document.getElementById('capsule').dataset.phase === 'compact', null, { timeout: 15000 });
+        assert.equal(await attr(page, 'fold'), 'on');
+        assert.equal(await page.getAttribute('#rail-fold', 'aria-label'), 'Desplegar la isla desde Koda', 'the same control offers to bring it back');
+      });
+    } finally { await r.close(); }
+  }
+
+  // ── S13: typing, and the island's own keys still win ──────────────────────────────────────────────────────────────
+  {
+    const r = await H.open({ question: 'approvalPi' });
+    const page = r.page;
+    try {
+      await test('S13: with a permission on screen the rails are gone and their keys are not swallowed', async () => {
+        const rails = await box(r, '#island-rails');
+        assert.ok(!rails || !rails.shown, 'no rail strip over a take-over card');
+        const prevented = await page.evaluate(() => {
+          const ev = new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true });
+          document.body.dispatchEvent(ev);
+          return ev.defaultPrevented;
+        });
+        assert.equal(prevented, false, 'the rail key is left to the card');
+        assert.equal(await attr(page, 'left'), 'open', 'and no rail moves');
+      });
+      await test('S13: Y still approves exactly as before (the question keys keep precedence)', async () => {
+        await page.keyboard.press('y');
+        await page.waitForTimeout(600);
+        assert.equal(await page.evaluate(() => window.__answered === true), true, 'the approval reached the host');
+      });
+    } finally { await r.close(); }
+  }
+  {
+    const r = await H.open({ chat: true });
+    const page = r.page;
+    try {
+      await test('S13: a key typed into the chat field is a character, never a rail command', async () => {
+        await page.click('#chat-input');
+        await press(page, '[');
+        await press(page, ']');
+        await press(page, '\\');
+        assert.equal(await page.inputValue('#chat-input'), '[]\\', 'the three keys landed in the field');
+        assert.equal(await attr(page, 'left'), 'open', 'no rail moved');
+        assert.equal(await attr(page, 'right'), 'open', 'no rail moved');
+        assert.equal(await attr(page, 'fold'), 'off', 'nothing folded');
+      });
+    } finally { await r.close(); }
+  }
+
+  // ── S3: the pager counters (Hoy) are badges too, and 0 draws nothing ──────────────────────────────────────────────
+  {
+    const today = new Date().toISOString();
+    const r = await H.open({ hoyTab: true, hoy: [{ id: 'r1', kind: 'result', text: 'Resumen del día listo', createdAt: today, minikoda: 'finanzas' }], hoyWait: 900 });
+    const page = r.page;
+    try {
+      await test('S3: a Hoy pager counter is a badge, and the tab at 0 draws nothing while its name keeps the 0', async () => {
+        assert.equal(await attr(page, 'hoy'), 'open', 'Hoy is open');
+        const one = await box(r, '#hoy-tab-resultados .hoy-n');
+        assert.ok(one && one.shown, 'the tab with one result shows its badge');
+        assert.equal((await page.textContent('#hoy-tab-resultados .hoy-n')).trim(), '1');
+        assert.match(await page.getAttribute('#hoy-tab-resultados', 'aria-label'), /1 resultado/, 'the name carries the count');
+        const zero = await box(r, '#hoy-tab-propuestas .hoy-n');
+        assert.ok(!zero || !zero.shown, 'the tab with nothing in it draws no «0» badge');
+        assert.equal(await page.getAttribute('#hoy-tab-propuestas', 'aria-label'), 'Propuestas, 0 esperan tu sí', 'and its name still says 0');
+        const font = await css(page, '#hoy-tab-resultados .hoy-n', 'font-variant-numeric');
+        assert.equal(font, 'tabular-nums');
+      });
+    } finally { await r.close(); }
+  }
+
+  console.log(`island-rails-check: ${passed} passed`);
+})().catch(e => { console.error('FAIL', e && e.message ? e.message : e); process.exit(1); });

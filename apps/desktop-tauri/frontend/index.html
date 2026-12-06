@@ -50,6 +50,11 @@
   <script defer src="island-nusa.js"></script>
   <script defer src="island-nusa-bodies.js"></script>
   <script defer src="island-nusa-mount.js"></script>
+  <!-- K3-15 T1 (S1/S3): the two rails of the island and the fold to Koda. The pure model first (it takes its widths from
+       island-layout.js, so it loads after it), then its mount. No host verb is added: the fold is the same
+       window.desktop.close / .expand the header and Escape already use. -->
+  <script defer src="island-rails.js"></script>
+  <script defer src="island-rails-mount.js"></script>
   <script defer src="paused.js"></script>
   <script defer src="spotify-view.js"></script>
   <!-- K2-10 T5 (S12): the Gmail card of the icon row — read-only mail, shown only while Gmail is really connected (S3). -->
@@ -178,6 +183,16 @@
           <button id="nusa-tab-avisos" type="button" role="tab" data-tab="avisos" aria-selected="false" aria-label="Avisos" tabindex="-1"><i class="nd"></i><span class="ni" aria-hidden="true"></span></button>
         </div>
       </section>
+      <!-- K3-15 T1 (S1 · S3): the island's rails. Two real buttons fold the left column (the status/Minikodas rail) and the
+           right one (the blobs/queue rail), and the third folds the whole island to Koda. The state lives on #capsule as
+           data-left / data-right (open|min) and data-fold (on|off); the keys are [ ] \ (island-rails.js is the model,
+           island-rails-mount.js paints). Labels are accessible names only (S11): the icons come from the header's closed
+           registry and the counters are the island's own (AbitoIslandLayout.statusCounts), drawn only when N > 0. -->
+      <div id="island-rails" role="group" aria-label="Barras de la isla">
+        <button id="rail-left" class="rail-btn" type="button" aria-controls="col-status" aria-expanded="true" aria-label="Minimizar Minikodas"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-left-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+        <button id="rail-fold" class="rail-btn" type="button" aria-expanded="true" aria-label="Minimizar todo a Koda"><span class="ico" data-cc-icon="chevronUp"></span></button>
+        <button id="rail-right" class="rail-btn" type="button" aria-controls="blobs" aria-expanded="true" aria-label="Minimizar la cola"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-right-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+      </div>
       <!-- K2-13 T6b-1 «Hoy»: the island's day, from the daemon's folded `hoy` items (agentclient.rs). It is a SIBLING of
            #nusa — the notch keeps its own three-tab pager — and shows only in the idle expanded overview. Rows and their
            Aprobar / Rechazar buttons are built at runtime by island-nusa-bodies.js with textContent: the item text comes

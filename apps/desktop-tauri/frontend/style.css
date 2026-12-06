@@ -722,6 +722,14 @@ body { color: var(--ink); -webkit-font-smoothing: antialiased; }
 
 #overview-view { position: absolute; opacity: 0; visibility: hidden; pointer-events: none; }
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #overview-view { opacity: 1; visibility: visible; }
+/* K3-15 T1 (S1): the two rails of the three-column overview collapse. The state is data-left / data-right (open|min) on the
+   island root (island-rails-mount.js); the width a minimized rail releases is the A+E model's own number, published as
+   --rail-left / --rail-right by island-rails.js from AbitoIslandLayout.columnWidths, so no second width model lives in this
+   file: only the card's own 12px inset is added. The centre keeps reading its left/right edges either way. */
+#capsule[data-left="min"] #overview-view .col-status { display: none; }
+#capsule[data-left="min"] #overview-view .col-centre { left: calc(var(--rail-left, 24px) + 12px); }
+#capsule[data-right="min"] #blobs { display: none; }
+#capsule[data-right="min"] #overview-view .col-centre { right: calc(var(--rail-right, 24px) + 12px); }
 .card { overflow: hidden; }
 .card-left { position: absolute; }
 .agentline { position: absolute; display: flex; align-items: center; font-size: 12px; }

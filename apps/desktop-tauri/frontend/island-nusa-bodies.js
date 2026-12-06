@@ -327,7 +327,9 @@
         b.tabIndex = on ? 0 : -1;
         b.setAttribute('aria-label', `${t.title}, ${n} ${t.id === 'propuestas' ? (n === 1 ? 'espera tu sí' : 'esperan tu sí') : t.id === 'errores' ? (n === 1 ? 'aviso' : 'avisos') : (n === 1 ? 'resultado' : 'resultados')}`);
         const num = b.querySelector('.hoy-n');
-        if (num) num.textContent = String(n);
+        // K3-15 T1 (S3): the counter is a badge on the tab's top-right corner and 0 draws NOTHING (the tab's accessible name
+        // above already says the number: the badge is a picture of it, never the only reading)
+        if (num) { num.textContent = String(n); num.hidden = n === 0; }
       }
       if (parts.panel) parts.panel.setAttribute('aria-labelledby', 'hoy-tab-' + active.id);
       // the order is the page's own while the panel stays on this tab: a decided row (or a row the daemon moved) keeps
