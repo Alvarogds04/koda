@@ -2654,9 +2654,10 @@ the UI sends these asks.
   reveal calls `fold_engaged` (a lock-free `FOLD_GEN`), and the ask fold sends the generation it saw, so a fold whose timer already
   left the page is refused by Rust when the human resumed in between — the page cannot unsend a request. **Host safety net:** `auto_close_verdict` protects the island-agent lane
   too (`chathost::ask_pending`, fed from the `chat:state` projection the card reads) and the tray's «Espera tu sí» covers both.
-- **Host mutual exclusion (R3-001):** ONE small lock, `FOLD_GATE`, makes the fold's `[ask fact + generation → collapse]` indivisible
-  against the publisher's `[set the ask fact → emit]`; it is the OUTERMOST lock (before transport → approval → core → phase, and in
-  `chathost` only with none of those held — verified, no cycle) so `SeqCst` ordering alone is no longer the argument.
+- **Host mutual exclusion (R3-001):** ONE small lock, `FOLD_GATE`, makes the ask FACT update (`ASK_PENDING`) and the generation bump
+  indivisible against the fold's check + collapse; the `chat:state` EMIT happens after the gate is released, so the fold can be
+  refused a moment before the card is drawn (fail closed). It is the OUTERMOST lock (before transport → approval → core → phase,
+  and in `chathost` only with none of those held — verified, no cycle).
 - **Honest limits:** Linux only, over a fake DOM (`test-node/question-queue-check.cjs`,
   `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`); the fold was never
   observed in a real window, and Windows/macOS are `cargo check` only, **UNVERIFIED**.

@@ -1616,8 +1616,8 @@ static FOLD_GEN: AtomicU64 = AtomicU64::new(0);
 /// held) and no path takes them before it, so there is no cycle. Never held across an emit: the ask is protected by its atomic.
 pub(crate) static FOLD_GATE: Mutex<()> = Mutex::new(());
 
-/// K3-11/R1-002: the saved auto-close preference, loaded through the same public path the settings host uses. A missing or
-/// unreadable file is the default (15 s): the fold is admitted only when the human really chose «Nunca».
+/// K3-11/R1-002: the saved auto-close preference, loaded through the same public path the settings host uses. A saved 0 («Nunca»)
+/// DISABLES the ask fold; a missing or unreadable file is the default (15 s), which admits it.
 fn persisted_auto_close_seconds(app: &AppHandle) -> u16 {
     app.path()
         .app_config_dir()
@@ -2597,12 +2597,17 @@ mod auto_close_tests {
     /// it proceeds — check-then-collapse is indivisible against set-then-publish.
     #[test]
     fn the_fold_gate_makes_the_ask_check_and_the_collapse_indivisible() {
-        let held = std::thread::spawn(|| {
+        // No sleeps: the worker SIGNALS that it owns the gate and only then is the contention asserted.
+        let (acquired_tx, acquired) = std::sync::mpsc::channel();
+        let (release_tx, release) = std::sync::mpsc::channel::<()>();
+        let held = std::thread::spawn(move || {
             let _gate = FOLD_GATE.lock().expect("fold gate");
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            acquired_tx.send(()).expect("signal acquisition");
+            release.recv().expect("hold until released");
         });
-        std::thread::sleep(std::time::Duration::from_millis(15));
+        acquired.recv().expect("the publisher owns the gate");
         assert!(FOLD_GATE.try_lock().is_err(), "the fold cannot read while the ask fact is being published");
+        release_tx.send(()).expect("release the publisher");
         held.join().expect("publisher thread");
         assert!(FOLD_GATE.try_lock().is_ok(), "and it proceeds once the publisher is done");
         // …and both sides really use it: the publisher's set and the fold's read are under this one gate.
