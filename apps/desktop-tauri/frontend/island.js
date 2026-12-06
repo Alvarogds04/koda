@@ -670,6 +670,89 @@
     new MutationObserver(() => idleFold.setExpanded(capsule.dataset.phase === 'expanded')).observe(capsule, { attributes: true, attributeFilter: ['data-phase'] });
     idleFold.setExpanded(capsule.dataset.phase === 'expanded');
   }
+  // ---- K3-11 «Koda se minimiza sola si no queda nada pendiente» -------------------------------
+  // notify.js publishes the merged pending fact of BOTH question lanes (`abito:asks-pending`); the fold is decided HERE, where the
+  // saved preference, the reveal and the human's own engagement live. Only an island the ask NOTICE opened is folded: one the human
+  // had open, or touched in any way other than the card's OWN answer gesture (a wheel or a key on its text is engagement), is theirs
+  // and stays open. The fold is the same atomically guarded `autoClose` verb every other fold uses: the host still refuses while
+  // any protected lane waits, and it never hides or closes.
+  let openedByAsk = false; // the ask notice revealed this island for the batch waiting now
+  let askFoldMs = 0, askFoldTimer = null;
+  // K3-11/R1-001: the host's fold generation, as the host last answered it, and the refusal cap (R4-001). Every event that takes
+  // the fold away from the ask bumps the HOST counter too, so a fold the timer already sent is refused by the host itself — the
+  // page can clear its own marker but it cannot unsend a request.
+  let hostGen = 0, refusedFacts = '', refusedTimes = 0, lastAskDelay = null;
+  const FOLD_REFUSAL_CAP = 3;
+  const askFoldFacts = () => (current ? `${pendingCard(current.card)}|${!!current.request}` : 'none');
+  function bumpHostFold() {
+    const facade = window.desktop;
+    if (!facade || typeof facade.foldEngaged !== 'function') return;
+    // R3-002: answers can arrive out of order; the page only ever moves forward.
+    facade.foldEngaged().then(gen => { if (Number.isFinite(gen)) hostGen = Math.max(hostGen, gen); }, () => {});
+  }
+  // ONE guard for every asynchronous completion: `foldEpoch` is bumped by EVERY event that changes who owns the fold — a new
+  // pending fact, a cancel, any trusted engagement, a new reveal, a successful fold. An expand/autoClose completion captures it
+  // when it starts and writes NOTHING unless it is still the current one, so callback order can never decide.
+  let foldEpoch = 0;
+  const ANSWER_CONTROLS = 'button, input, textarea, select, [contenteditable="true"]';
+  // ONE rule: an event is part of the answer gesture iff its target is INSIDE #question and IS one of those controls (the target
+  // itself, never a container), and it is one of the five that compose and send an answer — any key, since typing fires keydown
+  // before input; `submit` is the one exception, its target IS the form. A wheel, or a press on the background/text, is not.
+  const ANSWER_EVENTS = ['pointerdown', 'click', 'input', 'keydown', 'submit'];
+  const answerGesture = event => {
+    const target = event && event.target;
+    if (!target || typeof target.closest !== 'function' || typeof target.matches !== 'function') return false;
+    if (!ANSWER_EVENTS.includes(event.type) || target.closest('#question') === null) return false;
+    return target.matches(ANSWER_CONTROLS) || (event.type === 'submit' && target.matches('form'));
+  };
+  function clearAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } askFoldMs = 0; }
+  function armAskFold() {
+    // No controller means no known preference: fail closed, never fold on a guess. A close in flight has no wanted delay left
+    // (the refusal restores it), and a host fact that still waits re-arms here from the snapshot that clears it.
+    if (!openedByAsk || askFoldMs === 0 || askFoldTimer !== null || !interaction) return;
+    if (interaction.snapshot().preferences.autoCloseSeconds === 0) return; // «Nunca»: also after answering
+    if (current && (pendingCard(current.card) || !!current.request)) return;
+    // R4-001: a host that keeps refusing the same facts is not retried forever — three consecutive refusals, then silence until the
+    // facts move or a genuinely new fold request arrives.
+    if (refusedTimes >= FOLD_REFUSAL_CAP && askFoldFacts() === refusedFacts) return;
+    const epoch = foldEpoch, ms = askFoldMs;
+    askFoldMs = 0; // the request is consumed now; a refusal restores it
+    askFoldTimer = setTimeout(() => {
+      askFoldTimer = null;
+      // R1-002: «Nunca» can be saved DURING the countdown; the timer re-reads the live preference and never folds on a stale one.
+      if (!interaction || interaction.snapshot().preferences.autoCloseSeconds === 0) { askFoldMs = 0; return; }
+      const close = window.desktop && window.desktop.autoClose;
+      if (typeof close !== 'function') { askFoldMs = ms; return; }
+      // Both completions read the epoch and, for a refusal, the CURRENT host facts — never an earlier callback's guess. The fold
+      // names the generation the page holds; if a bump is still in flight the host refuses a stale one (the safe direction).
+      const folded = () => { if (epoch === foldEpoch) { openedByAsk = false; foldEpoch += 1; } };
+      const refused = () => {
+        if (epoch !== foldEpoch) return;
+        // R4-001: a host that keeps refusing the same facts must not be hammered: three consecutive refusals, then silence until
+        // a new fact (a new `foldAfterAsk`) or an engagement (which bumps the epoch and this branch stops applying).
+        const facts = askFoldFacts();
+        refusedTimes = facts === refusedFacts ? refusedTimes + 1 : 1;
+        refusedFacts = facts;
+        if (refusedTimes < FOLD_REFUSAL_CAP) { askFoldMs = ms; armAskFold(); }
+      };
+      close.call(window.desktop, hostGen).then(folded, refused);
+    }, ms);
+  }
+  // ONE number: notify.js sends `foldAfterMs` only for a CONFIRMED answer; anything else arrives as `null` and cancels. Every
+  // call is a new owner, so every completion still in flight is stale from here on.
+  const foldAfterAsk = delayMs => {
+    clearAskFold(); foldEpoch += 1; bumpHostFold();
+    // Only a request that is not the SAME fact republished (the notice re-dispatches on every render) restarts the refusal cap.
+    if (delayMs !== lastAskDelay) { refusedFacts = ''; refusedTimes = 0; }
+    lastAskDelay = delayMs;
+    if (!Number.isFinite(delayMs)) return;
+    askFoldMs = delayMs; armAskFold();
+  };
+  document.addEventListener('abito:asks-pending', event => foldAfterAsk((event && event.detail || {}).foldAfterMs));
+  for (const type of ['click', 'keydown', 'input', 'pointerdown', 'wheel']) document.addEventListener(type, event => {
+    if (!event || event.isTrusted !== true || answerGesture(event)) return;
+    openedByAsk = false; clearAskFold(); foldEpoch += 1; bumpHostFold();
+  }, true);
   const TEXT_FIELD = 'input, textarea, [contenteditable="true"]';
   const NON_TEXT_INPUT = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
   function interactionFacts() {
@@ -741,6 +824,8 @@
     if (Number.isInteger(p.autoCloseSeconds) && typeof p.openOnHover === 'boolean') {
       try { interaction.setPreferences({ autoCloseSeconds: p.autoCloseSeconds, openOnHover: p.openOnHover }); }
       catch { /* an invalid pair never reaches the module */ }
+      // R1-002: «Nunca» cancels a countdown that is already running, not only future ones.
+      if (p.autoCloseSeconds === 0) { clearAskFold(); foldEpoch += 1; }
     }
   }
   if (interaction) {
@@ -950,8 +1035,11 @@
     if (action !== 'expand') return;
     if (!window.desktop || typeof window.desktop.expand !== 'function') return;
     revealFlight = true; // one host call at a time; the spring itself is interruptible
+    const epoch = foldEpoch; // K3-11: an engagement DURING the expand keeps the island the human's
     window.desktop.expand().then(snap => {
       revealFlight = false;
+      // K3-11: only a question that REVEALED the island opened it, and that reveal is the newest owner of the fold.
+      if (question && epoch === foldEpoch) { openedByAsk = true; foldEpoch += 1; bumpHostFold(); }
       if (snap) { current = snap; syncToggle(snap.state); }
     }, () => { revealFlight = false; });
   }
@@ -1214,8 +1302,8 @@
     $('card-conn-word').textContent = shown.word;
   }
   if (window.desktop) {
-    try { window.desktop.onState(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); syncInteraction(); }); } catch { /* facade optional */ }
-    try { window.desktop.snapshot().then(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); soundCue('firstSnapshotRendered'); syncInteraction(); }, () => {}); } catch { /* facade optional */ }
+    try { window.desktop.onState(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); syncInteraction(); armAskFold(); }); } catch { /* facade optional */ }
+    try { window.desktop.snapshot().then(snapshot => { current = snapshot; refreshHost(snapshot); renderNotices(snapshot); renderCard(); soundCue('firstSnapshotRendered'); syncInteraction(); armAskFold(); }, () => {}); } catch { /* facade optional */ }
   }
   // #305: the global shortcut status (READ only: changing it is the settings panel's job, #308).
   function paintHotkey(view) {
@@ -1595,7 +1683,9 @@
     leaveChat.then(() => {
       if (capsule.dataset.phase === 'expanded' && current?.state !== 'hidden') return;
       if (!window.desktop || typeof window.desktop.expand !== 'function') return;
-      return window.desktop.expand().then(snap => { if (snap) { current = snap; syncToggle(snap.state); } }, () => {});
+      // K3-11: the ask (its toast, its reveal) opened a folded island: answering folds it back once nothing waits.
+      const epoch = foldEpoch; // …unless the human engaged (or a newer ask took over) while this expand was in flight
+      return window.desktop.expand().then(snap => { if (epoch === foldEpoch) { openedByAsk = true; foldEpoch += 1; bumpHostFold(); } if (snap) { current = snap; syncToggle(snap.state); } }, () => {});
     });
   }
   // S2/S3 (02 compacta A, 03 alerta A): the compact pill's width follows what it shows; the layout module computes it from real data.

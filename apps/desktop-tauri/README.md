@@ -1821,7 +1821,7 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
   clean ring / dashed ring / ring + badge dot / dimmed ring + slash, in the
   §1.1 tokens `--go`, `--island-live`, `--sun`, `--faint`). The state derives
   from the same snapshot facts the page sees (`docs/desktop-visual-language.md`
-  §10.3): a pending approval card or question → *Espera tu sí*; a connection
+  §10.3): a pending approval card, question or `island-agent/1` ask → *Espera tu sí*; a connection
   that is not `connected`/`working` (or a failed transport) → *No disponible*
   (unknown names fail closed); `working` → *En curso*; otherwise *Listo*.
 - **Menu:** Mostrar Abito · Ocultar (the `Action::Hide` funnel) · Arrancar al
@@ -2642,3 +2642,25 @@ screen. Windows and macOS are `cargo check` only.
 answered these asks in this unit, and no real engine was run at all. Windows and macOS are `cargo check` only. The
 Settings button that would let a human click install or remove is **M6b-2b, NOT this unit**: until it lands, nothing in
 the UI sends these asks.
+
+## K3-11 — an island the ask notice opened folds itself back
+
+- **When:** only a **confirmed** answer to the LAST question or permission of the whole app folds an island the ask NOTICE opened,
+  3000 ms after «Recibida»: an expiry, a cancel or an agent-closed question never does (the inactivity fold covers those). Never an
+  island the human had open, nor one touched other than on the card's own answer controls (pointerdown/click/typing/any key/submit;
+  a wheel or a press on the card's background is not), nor with «Nunca» (`auto_close_seconds = 0`).
+- **One merged fact:** `frontend/notify.js` publishes `abito:asks-pending` from BOTH lanes it draws (QP/1 question and
+  `island-agent/1` asks); `frontend/island.js` owns the «the ask opened it» marker and the timer and folds through the same
+  atomically guarded `autoClose` verb as every other fold — a refusal keeps the marker and re-arms from the CURRENT host facts (at
+  once when nothing waits, else when the card/request clears; a stale completion never undoes a newer decision; three consecutive
+  refusals of the same facts stop the retry until a new fact). **The host also owns cancellation:** every engagement, new fact and
+  reveal calls `fold_engaged` (a lock-free `FOLD_GEN`), and the ask fold sends the generation it saw, so a fold whose timer already
+  left the page is refused by Rust when the human resumed in between — the page cannot unsend a request. **Host safety net:** `auto_close_verdict` protects the island-agent lane
+  too (`chathost::ask_pending`, fed from the `chat:state` projection the card reads) and the tray's «Espera tu sí» covers both.
+- **Host mutual exclusion (R3-001):** ONE small lock, `FOLD_GATE`, makes the ask FACT update (`ASK_PENDING`) and the generation bump
+  indivisible against the fold's check + collapse; the `chat:state` EMIT happens after the gate is released, so the fold can be
+  refused a moment before the card is drawn (fail closed). It is the OUTERMOST lock (before transport → approval → core → phase,
+  and in `chathost` only with none of those held — verified, no cycle).
+- **Honest limits:** Linux only, over a fake DOM (`test-node/question-queue-check.cjs`,
+  `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`); the fold was never
+  observed in a real window, and Windows/macOS are `cargo check` only, **UNVERIFIED**.

@@ -49,8 +49,15 @@
       respectSystemMotion: () => action('respectSystemMotion'),
       // #336: the island's inactivity close. Argument-free like `close`; the
       // atomic protected-state admission lives entirely on the Rust side and
-      // the legacy explicit `close()` contract is untouched.
-      autoClose: () => action('autoClose'),
+      // the legacy explicit `close()` contract is untouched. K3-11: the ASK
+      // fold names the host generation it observed, so an engagement during
+      // the flight still cancels it on the Rust side.
+      autoClose: expectGen => (expectGen === undefined
+        ? action('autoClose')
+        : invoke('desktop_action', { payload: { action: 'autoClose', expect_gen: expectGen } })),
+      // K3-11: every event that takes the ask fold away bumps the host
+      // generation; the answer is the NEW value, which the next ask fold sends.
+      foldEngaged: () => (invoke ? invoke('fold_engaged') : null),
       onState(callback) {
         if (typeof callback !== 'function') throw new TypeError('Callback required');
         if (!listen) return () => {};

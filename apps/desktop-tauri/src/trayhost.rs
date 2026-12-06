@@ -63,7 +63,8 @@ pub fn refresh(app: &AppHandle, snapshot: &Value) {
     let next = tray::derive(
         &connection_state(app),
         card_pending,
-        QUESTION_PENDING.load(Ordering::SeqCst),
+        // K3-11: both lanes that wait for the human count, exactly as they do for the auto-close verdict
+        waiting(QUESTION_PENDING.load(Ordering::SeqCst), crate::chathost::ask_pending()),
         unavailable,
     );
     if CURRENT.swap(next as u8, Ordering::SeqCst) == next as u8 {
@@ -275,3 +276,27 @@ pub fn start(app: &AppHandle) {
     // No tray on this platform: nothing is created, nothing is pretended.
 }
 // `refresh` and `note_question_change` above are platform-neutral (the icon redraw inside is Unix/Windows).
+
+/// K3-11 «Koda se minimiza sola si no queda nada pendiente»: the tray's «Espera tu sí» fact covers BOTH lanes that wait for the
+/// human — the QP/1 question slot (`QUESTION_PENDING`, fed by `note_question_change`) and the island-agent asks (`chathost`'s
+/// own fact). Pure so the OR (and its fail-closed direction) is pinned here instead of being inferred from the call site.
+fn waiting(question_pending: bool, ask_pending: bool) -> bool {
+    question_pending || ask_pending
+}
+
+#[cfg(test)]
+mod waiting_tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_ask_shows_the_same_attention_state_as_a_waiting_question() {
+        assert!(waiting(false, true), "an island-agent ask waits for the human");
+        assert!(waiting(true, false), "the question slot, exactly as before");
+        assert!(waiting(true, true));
+        assert!(!waiting(false, false), "nothing waits: the glyph comes from the connection, as before");
+        // the tray asks the SAME question the folder/state derivation answers, so an ask alone reaches «Espera tu sí»
+        assert_eq!(tray::derive("connected", false, waiting(false, true), false), tray::TrayState::NeedsAttention);
+        assert_eq!(tray::derive("connected", false, waiting(true, false), false), tray::TrayState::NeedsAttention);
+        assert_eq!(tray::derive("connected", false, waiting(false, false), false), tray::TrayState::Idle);
+    }
+}
