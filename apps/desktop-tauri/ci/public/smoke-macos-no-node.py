@@ -17,6 +17,9 @@ only there (it removes the runner's Node; nothing is restored):
       assertion that the installed .app carries no retired daemon CLI at all.
 S3 (no pi.dev) is proven for macOS by apps/desktop-daemon/test/pi-offline.test.cjs in the node-suites job (real
 Pi 1.4.0 launched with Koda's environment and a network recorder); macOS has no free connect() tracer usable here.
+That tree is retired in M6e, so this citation is a known debt: with no tracer usable on macOS, no ready
+replacement proof exists; the surviving S3 proof is the Linux smoke's tracer (ci/public/smoke-linux-no-node.sh,
+step (n): never pi.dev). macOS/Windows S3 after M6e is named as such in the merge record.
 """
 import contextlib
 import os

@@ -61,7 +61,10 @@ try {
     # K2-02 T5 (S1): NO Node and NO Pi on this disposable runner. Every node/npm/npx/pi/corepack the runner has is renamed
     # out of reach (nothing is restored: this is the last step that needs them) and the npm global prefix leaves PATH;
     # then the INSTALLED island must start its daemon on <install>\runtime\node.exe. S3 (no pi.dev) for Windows is
-    # proven by apps/desktop-daemon/test/pi-offline.test.cjs in the node-suites job (no free connect() tracer here).
+    # proven by apps/desktop-daemon/test/pi-offline.test.cjs in the node-suites job (no free connect() tracer here);
+    # that tree is retired in M6e and, with no free connect() tracer on Windows, no ready replacement proof exists —
+    # the surviving S3 proof is the Linux smoke's tracer (ci/public/smoke-linux-no-node.sh, step (n): never pi.dev).
+    # Windows S3 after M6e is a known debt, named as such in the merge record.
     foreach ($tool in @('node', 'npm', 'npx', 'pi', 'corepack')) {
         foreach ($hit in @(Get-Command $tool -All -ErrorAction SilentlyContinue | Where-Object { $_.Source } | ForEach-Object { $_.Source })) {
             if (Test-Path -LiteralPath $hit) { Rename-Item -LiteralPath $hit -NewName ((Split-Path -Leaf $hit) + '.k2-02-quarantined') -Force }
