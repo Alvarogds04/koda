@@ -26,8 +26,7 @@ const SECTIONS = [
 
 /* The two sections as they are written in the source notices file (while that tree exists): from one heading line
    through the last line before the next heading. */
-function sourceSection(name) {
-  const text = fs.readFileSync(SOURCE_NOTICES, 'utf8');
+function sourceSection(text, name) {
   const from = text.indexOf(`## ${name}\n`);
   assert.ok(from >= 0, `the source notices file carries a «${name}» section`);
   const rest = text.slice(from);
@@ -56,11 +55,16 @@ test('the generated runtime notices — the only notices file that ships — car
 test('the two sections ship word for word from the source notices file, hash-pinned in the builder', () => {
   const pinned = builder.LINKED_IN_TEXT;
   assert.ok(Array.isArray(pinned) && pinned.length >= SECTIONS.length, 'the builder pins the linked MIT sections');
+  // M6e retires apps/desktop-daemon, so its notices file will not always be there to compare against: only THAT
+  // word-for-word comparison is skipped when it is gone. Every other assertion stays unconditional — the pins still bind,
+  // because linkedNotices() (exercised by the fail-closed test below) refuses a copy whose text no longer matches its sha256.
+  const legacy = fs.existsSync(SOURCE_NOTICES) ? fs.readFileSync(SOURCE_NOTICES, 'utf8') : null;
+  if (!legacy) console.log('legacy source absent: word-for-word comparison skipped (the pinned sha256 still binds)');
   for (const { name } of SECTIONS) {
     const entry = pinned.find((s) => s.name === name);
     assert.ok(entry, `the builder pins a «${name}» section with its sha256`);
     assert.match(entry.sha256, /^[0-9a-f]{64}$/, `${name}: the pin is a sha256`);
-    assert.equal(`${entry.text.trimEnd()}\n`, sourceSection(name), `${name}: the pinned copy is word for word from apps/desktop-daemon/THIRD-PARTY-NOTICES.md`);
+    if (legacy) assert.equal(`${entry.text.trimEnd()}\n`, sourceSection(legacy, name), `${name}: the pinned copy is word for word from apps/desktop-daemon/THIRD-PARTY-NOTICES.md`);
   }
 });
 
