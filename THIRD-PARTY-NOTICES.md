@@ -5,7 +5,7 @@ travel with every installer.
 
 | Component | Where it ships | Licence | Full notice and text |
 | --- | --- | --- | --- |
-| Gentle Dot (adapted code), Coucou (mechanics, Copyright (c) 2026 Louis Raillé) | the daemon and the island, and the vendored frontend tree `apps/desktop-tauri/frontend/vendor/coucou` | MIT | `apps/desktop-daemon/THIRD-PARTY-NOTICES.md` (installed as `desktop-daemon/THIRD-PARTY-NOTICES.md`); the vendored tree carries its own `LICENSE` |
+| Gentle Dot (adapted code), Coucou (mechanics, Copyright (c) 2026 Louis Raillé) | the daemon and the island, and the vendored frontend tree `apps/desktop-tauri/frontend/vendor/coucou` | MIT | the runtime folder's generated `THIRD-PARTY-NOTICES.md`, sections «Gentle Dot (adapted code)» and «Coucou (mechanics only)», pinned verbatim in `apps/desktop-tauri/packaging/runtime/build-runtime.cjs` (`LINKED_IN_TEXT`); the vendored tree carries its own `LICENSE` |
 | sherpa-onnx 1.13.8 (speech to text, built without TTS on Linux and Windows: no espeak-ng or piper_phonemize) | statically linked into `koda` and `koda-transcribe` | Apache-2.0 | same file, «sherpa-onnx» |
 | ONNX Runtime (inside sherpa-onnx's static libraries) | the same binaries | MIT | same file, «ONNX Runtime» |
 | FFmpeg n9.0.2-49-gc179411bbb (revision `c179411bbb`), BtbN LGPL build (K2-13) | Linux and Windows: `runtime/ffmpeg[.exe]`; not shipped on macOS | LGPL-3.0-or-later | same file, «FFmpeg» (source location and §6(d) designated-place record); text in `runtime/LICENSE.ffmpeg.txt` |
@@ -65,5 +65,5 @@ before the first public release. As an additional measure — not a substitute �
 on request for at least three years after a release ships it, for no more than the cost of making and sending the copy.
 The licence review of FFmpeg (LGPL-3.0 obligations and the AAC/H.264 patent question) has **NOT** been done. This is an
 engineering record, not legal advice.
-The detailed text travels with every installer: `apps/desktop-daemon/THIRD-PARTY-NOTICES.md` and the runtime's
-generated `THIRD-PARTY-NOTICES.md` (`apps/desktop-tauri/packaging/runtime/build-runtime.cjs`).
+The detailed text travels with every installer in the runtime's generated `THIRD-PARTY-NOTICES.md`
+(`apps/desktop-tauri/packaging/runtime/build-runtime.cjs`, sections pinned verbatim in its `LINKED_IN_TEXT`).

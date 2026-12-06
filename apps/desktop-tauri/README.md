@@ -647,18 +647,21 @@ variable, `KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1`:
   `desktop-pi/` payload stays as it is, and `KODA_LEGACY_PI_EXTENSION=1`
   restores the whole install path.
 
-Tests: `apps/desktop-harness/test/legacy-pi-extension.test.cjs` (the exact-value
-switch, the default refusal with a byte-identical folder and no plan hash, and
-the opt-in end to end), the `legacy Pi extension` cases in
-`apps/desktop-daemon/test/agents.test.cjs`, and `src/agents_direct_tests.rs` for
+Tests: `src/agents_direct_tests.rs` for
 the forwarding AND for the Rust-side rule the engine does not have (switch off:
 a `pi` mutation runs nothing and the row reads disabled), plus
 `tests/agents_direct_engine.rs`, which spawns the real engine entry and proves
-the retired folder is untouched. The legacy suites
-(`test/install-pi.test.cjs`, `test/win-install-fake.test.cjs`,
-`apps/desktop-daemon/test/agents.test.cjs`) opt in explicitly instead of being
-weakened. The Windows smoke step still exercises the installer with the switch
-set to `1`; that step is UNVERIFIED on Windows from here.
+the retired folder is untouched. The unit-level `.cjs` suites this section used
+to cite — `apps/desktop-harness/test/legacy-pi-extension.test.cjs` (the
+exact-value switch, the default refusal with a byte-identical folder and no plan
+hash, and the opt-in end to end), the `legacy Pi extension` cases in
+`apps/desktop-daemon/test/agents.test.cjs`, and the opt-in legacy suites
+(`test/install-pi.test.cjs`, `test/win-install-fake.test.cjs`) — retire with
+their trees in M6e (K3-09 M6c-1 already stopped shipping them), and no
+replacement exists today for the exact-value switch or the byte-identical
+default refusal at unit level: what remains then is the Rust suites above and
+the Windows smoke step, which still exercises the installer with the switch set
+to `1`; that step is UNVERIFIED on Windows from here.
 
 Tests: `tests/transport_receiver.rs` covers the default refusal, the untouched
 notice lane and the explicit opt-in; `src/handoff_tests.rs` covers the switch
