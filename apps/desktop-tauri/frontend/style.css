@@ -12,6 +12,10 @@
   --focus-ring: rgba(255, 255, 255, 0.55); /* the text fields' focus edge: thin and muted, like Coucou's; the lime --go stays for controls */
   --sun: #ffe100;        /* waits for your yes */
   --red-11: #ff5c75;     /* real error */
+  /* K3-15 L6 (human, 6-dic: «igual que claude naranja, si»): the CLAUDE identity colour is Claude orange — never the system
+     purple (--dot-purple-2) and never the Compras orange (--dot-orange-2, #ff8a00). It is an identity, not a state: the JS
+     tables hold the literal, and this ONE token is the CSS source for the only surface CSS paints a Claude identity on. */
+  --agent-claude: #d97757;
   --island-live: #2eb4ff; /* in progress */
   --faint: #6f6d66;      /* off / inert: shapes only, never words */
   /* #384: the Dot's own colour family. These are IDENTITY colours (who the Dot is), not the
@@ -982,6 +986,12 @@ html[data-motion="reduce"] #overview-view { transition: none !important; }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(1) { stop-color: var(--dot-purple-1); }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(2) { stop-color: var(--dot-purple-2); }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(3) { stop-color: var(--dot-purple-3); }
+/* K3-15 S4/L6: Claude's mascot is Claude orange, not the Compras palette orange its default pill colour resolves to
+   (sessions-ticker.js tags the Claude rows with data-agent="claude"; the three tones keep the same light/mid/dark ramp as
+   every other skin). It requires data-color="orange", so a human palette choice (purple / blue / …) still wins unchanged. */
+.island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(1) { stop-color: color-mix(in oklab, var(--agent-claude) 64%, #fff); }
+.island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(2) { stop-color: var(--agent-claude); }
+.island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(3) { stop-color: color-mix(in oklab, var(--agent-claude) 72%, #000); }
 
 /* ---- #346 F033: per-pill palette override — closed data-color set (avatar-colors.js PALETTE);
    the identity colours are NEVER themed, so both #380 palettes paint the same name. Only an

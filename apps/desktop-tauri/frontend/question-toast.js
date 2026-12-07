@@ -20,7 +20,8 @@
 
   // Direction B (HU-063 S3): the accent is the ASKER's colour; amber = permission / waiting for a yes, red = error outcome, neutral = finished.
   // Closed hex tables (same values as island-nusa AGENT_HEX / --sun / --red-11): nothing from the data ever reaches a style.
-  const AGENT_ACCENT = Object.freeze({ pi: '#2dffac', 'claude-code': '#b04dff', codex: '#f472b6' });
+  // K3-15 L6: Claude's identity is Claude orange #d97757 (never the system purple, never the Compras orange).
+  const AGENT_ACCENT = Object.freeze({ pi: '#2dffac', 'claude-code': '#d97757', codex: '#f472b6' });
   const DEFAULT_ACCENT = '#4d9fff';
   const ROLE_ACCENT = Object.freeze({ sun: '#ffe100', red: '#ff5c75', neutral: '#d4d4d8', agent: DEFAULT_ACCENT });
   // SN1: the TITLE is coloured by STATE (the Abito palette: --sun waiting for a yes, --go finished, --red-11 error); the asker's colour stays secondary (dot, bar).

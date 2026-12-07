@@ -42,7 +42,7 @@ const covered = list => list.filter(c => !c.ok);
       await r.screenshot('/tmp/nusa-t4-permission.png');
     } finally { await r.close(); }
   }
-  for (const [agent, hex] of [['pi', '#2dffac'], ['claude-code', '#b04dff'], ['codex', '#f472b6']]) {
+  for (const [agent, hex] of [['pi', '#2dffac'], ['claude-code', '#d97757'], ['codex', '#f472b6']]) {
     const r = await H.open({ finishedCard: agent, sessions: [], quick: true });
     try {
       const st = await state(r); assert.equal(st.take, 'finished', 'finished takeover');

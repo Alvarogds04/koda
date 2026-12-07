@@ -638,3 +638,29 @@ html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule
 #nusa-home:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #nusa[data-home="on"] #nusa-dots { right: calc(50% + 22px); justify-content: flex-end; }
 @media (prefers-reduced-motion: reduce) { #nusa-home { transition: none; } }
+
+/* ── K3-15 S4 (human, 6-dic, verbatim: «esto me gustaria que sea mas un boton real de aprobar o denegar y que sea rojo y
+   verde», «como he dicho antes de como tienen que ser entre permitir y denegar en todas las pantallas», «el denegar y
+   aprobar que estes arriba mas pegado a lo que va a denegar y aprobar», «esto que no sea un cuadro tan grande»).
+   ONE idiom wherever the island asks a yes/no — the permission card (#permission #allow/#deny) and the approval look of a
+   question (#question[data-look="approval"] .q-approve/.q-reject): the negative control on the LEFT in --red-11, the positive
+   one on the RIGHT in --go, dark ink on both role faces, the board's 14px radius on the visible fill instead of a big pill
+   (a row, never a square), and the pair right under the command/question it decides. Colours, radius and the air between the
+   pair and what it decides, only: DOM order, handlers, the Y/N keys (aria-keyshortcuts), the expiry, the fold chevron and the
+   queue depth are untouched, and the 44px hit area plus each surface's pinned visible fill (40px question, 30px card) stay
+   exactly as their own checks define them. Written at the end so it wins over the vendor/legacy layers.
+   (island-controls-check keeps its style.css/vendor reading-order assertions: this layer never edits those declarations.) */
+#capsule[data-phase="expanded"] :is(#permission #allow, #permission #deny, #question .q-approval-btn)::after { border-radius: 14px; }
+#capsule[data-phase="expanded"] #permission #allow::after { background: var(--go); }
+#capsule[data-phase="expanded"] #permission #deny::after { background: var(--red-11); }
+#capsule[data-phase="expanded"] #question .q-approval-btn.q-approve::after { background: var(--go); }
+#capsule[data-phase="expanded"] #question .q-approval-btn.q-reject::after { background: var(--red-11); }
+#capsule[data-phase="expanded"] :is(#permission #allow, #permission #deny, #question .q-approval-btn.q-approve, #question .q-approval-btn.q-reject) { color: #000; }
+/* WCAG AA (island-nusa-contrast-check): the «N»/«Y» chip is 10.5px text painted at the vendor's 55% opacity, and a black hint
+   at 55% over --red-11 composites to 3.35:1 (< 4.5:1). On the role faces the hint carries FULL-STRENGTH ink on a dark chip
+   border instead: 7.07:1 on --red-11 and 17.4:1 on --go, and the chip still reads as a chip. Nothing here changes a size, a
+   hit area or a role colour. The chip edge is mixed from #000 (an accepted notch token) so this file keeps the closed
+   colour set island-hoy-check pins — no new raw colour enters the stylesheet. */
+#capsule[data-phase="expanded"] :is(#permission #allow, #permission #deny, #question .q-approval-btn) :is(.kbd, .q-kbd) { opacity: 1; color: #000; border-color: color-mix(in srgb, #000 55%, transparent); }
+/* «el denegar y aprobar que estes arriba mas pegado a lo que va a denegar y aprobar»: 8px of air under the command box (was 12) */
+#capsule[data-phase="expanded"][data-takeover="waiting"] #permission #card-actions { margin-top: 4px; }

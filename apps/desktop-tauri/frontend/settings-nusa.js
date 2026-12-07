@@ -22,7 +22,9 @@
   const pageVoice = id => (has(id) ? VOICES[id] : VOICES.general);
 
   const DEFAULT_VEIL = '#4d9fff';
-  const AGENT_VEIL = Object.freeze({ pi: '#2dffac', 'claude-code': '#b04dff', 'claude code': '#b04dff', claude: '#b04dff', codex: '#f472b6' });
+  // K3-15 L6 (human, 6-dic: «igual que claude naranja, si»): Claude's identity is Claude orange #d97757, under every
+  // spelling the agent list uses — never the system purple and never the Compras orange (#ff8a00).
+  const AGENT_VEIL = Object.freeze({ pi: '#2dffac', 'claude-code': '#d97757', 'claude code': '#d97757', claude: '#d97757', codex: '#f472b6' });
   const HEX = /^#[0-9a-fA-F]{6}$/;
   // A valid human hex (already validated against the palette by AbitoAvatarColors in the mount) wins; otherwise the agent's own colour.
   function agentVeil(agent, chosenHex) {

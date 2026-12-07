@@ -44,8 +44,10 @@
   const bound = (t, max) => { const a = Array.from(String(t == null ? '' : t)); return a.length > max ? `${a.slice(0, max - 1).join('')}…` : a.join(''); };
   const projectLabel = name => (typeof name === 'string' && /^sb-second-brain$/i.test(name.trim()) ? 'Koda' : name);
   const STATE_WORD = Object.freeze({ working: 'Trabaja', idle: 'En reposo', waiting: 'Te espera', error: 'Error' });
-  // S13: one hex per agent (design 01-notch-nusa-puro); a human-chosen hex wins, a palette name maps to its hex
-  const AGENT_HEX = Object.freeze({ Pi: '#2dffac', 'Claude Code': '#b04dff', Codex: '#f472b6', Gemini: '#5eead4', OpenCode: '#4d9fff' });
+  // S13: one hex per agent (design 01-notch-nusa-puro); a human-chosen hex wins, a palette name maps to its hex.
+  // K3-15 L6 (human, 6-dic: «igual que claude naranja, si»): Claude is Claude orange #d97757 — not the system purple
+  // --dot-purple-2 and not the Compras orange --dot-orange-2 (#ff8a00). It is Claude's identity, so it is a literal here.
+  const AGENT_HEX = Object.freeze({ Pi: '#2dffac', 'Claude Code': '#d97757', Codex: '#f472b6', Gemini: '#5eead4', OpenCode: '#4d9fff' });
   const PALETTE_HEX = Object.freeze({ green: '#2dffac', blue: '#4d9fff', mint: '#5eead4', orange: '#ff9a3c', purple: '#b04dff' });
   const HEX = /^#[0-9a-fA-F]{6}$/;
   const agentHex = (kindLabel, color) => (HEX.test(color) ? color : AGENT_HEX[kindLabel] || PALETTE_HEX[color] || '#4d9fff');

@@ -101,21 +101,21 @@ const ROWS = [
   { id: 's-0000000b', kindLabel: 'Claude Code', cwd: 'api', state: 'sleeping' },
   { id: 's-0000000c', kindLabel: 'Codex', cwd: 'web', state: 'sleeping' },
 ];
-test('S13: agent colours — Pi #2dffac, Claude #b04dff, Codex #f472b6; unknown falls back to a hex, never a name', () => {
-  assert.equal(N.agentHex('Pi'), '#2dffac'); assert.equal(N.agentHex('Claude Code'), '#b04dff'); assert.equal(N.agentHex('Codex'), '#f472b6');
+test('S13: agent colours — Pi #2dffac, Claude #d97757 (K3-15 L6: Claude orange), Codex #f472b6; unknown falls back to a hex, never a name', () => {
+  assert.equal(N.agentHex('Pi'), '#2dffac'); assert.equal(N.agentHex('Claude Code'), '#d97757'); assert.equal(N.agentHex('Codex'), '#f472b6');
   assert.match(N.agentHex('Otro'), /^#[0-9a-f]{6}$/i);
   assert.equal(N.agentHex('Pi', '#112233'), '#112233', 'a human-chosen hex wins');
   assert.ok(N.agentRows(ROWS).every(r => /^#[0-9a-f]{6}$/i.test(r.hex)));
 });
 test('S13: veilColor — waiting stays sun, error red-11, the rest take the focused agent colour', () => {
-  assert.equal(N.veilColor('waiting', '#b04dff'), 'var(--sun)'); assert.equal(N.veilColor('error', '#b04dff'), 'var(--red-11)');
-  for (const s of ['working', 'idle', 'finished']) assert.equal(N.veilColor(s, '#b04dff'), '#b04dff', s);
+  assert.equal(N.veilColor('waiting', '#d97757'), 'var(--sun)'); assert.equal(N.veilColor('error', '#d97757'), 'var(--red-11)');
+  for (const s of ['working', 'idle', 'finished']) assert.equal(N.veilColor(s, '#d97757'), '#d97757', s);
   assert.equal(N.veilColor('working', null), 'var(--island-live)'); assert.equal(N.veilColor('finished', null), 'var(--go)');
   assert.equal(N.veilColor('working', 'red;x'), 'var(--island-live)', 'only a hex is ever painted');
 });
 test('S13/S4: focusView follows focusId, then a working row; the texts name the FOCUSED agent', () => {
   const a = N.focusView(ROWS, 's-0000000b', {});
-  assert.deepEqual([a.agent, a.name, a.state, a.chip, a.color], ['Claude Code', 'api', 'idle', 'En reposo', '#b04dff']);
+  assert.deepEqual([a.agent, a.name, a.state, a.chip, a.color], ['Claude Code', 'api', 'idle', 'En reposo', '#d97757']);
   assert.ok(a.line.startsWith('Claude Code'), a.line);
   const b = N.focusView(ROWS, null, {});
   assert.deepEqual([b.agent, b.state, b.chip, b.live], ['Pi', 'working', 'Trabaja', 'Edit b.rs']);
@@ -144,9 +144,9 @@ test('S6: noticeLines keeps id/kind for the open action and ages from time or at
 });
 test('HU-063 T4: noticeAgentColor — finished takes the notice agent hex; waiting/error keep their role colour; unknown agent -> default', () => {
   assert.equal(N.noticeAgentColor({ agent: 'pi' }, 'finished'), '#2dffac');
-  assert.equal(N.noticeAgentColor({ agent: 'claude-code' }, 'finished'), '#b04dff');
+  assert.equal(N.noticeAgentColor({ agent: 'claude-code' }, 'finished'), '#d97757');
   assert.equal(N.noticeAgentColor({ agent: 'codex' }, 'finished'), '#f472b6');
-  assert.equal(N.noticeAgentColor({ agent: 'Claude Code' }, 'finished'), '#b04dff', 'label form too');
+  assert.equal(N.noticeAgentColor({ agent: 'Claude Code' }, 'finished'), '#d97757', 'label form too');
   assert.equal(N.noticeAgentColor({ agent: 'otro' }, 'finished'), 'var(--go)');
   assert.equal(N.noticeAgentColor(null, 'finished'), 'var(--go)');
   assert.equal(N.noticeAgentColor({}, 'finished'), 'var(--go)');

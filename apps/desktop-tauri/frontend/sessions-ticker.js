@@ -75,7 +75,12 @@
   // can share a source, and Pi is never relabeled as Claude Code.
   const SOURCES = { 'Claude Code': 'integration_claude', Codex: 'agent_codex', Gemini: 'agent_gemini', OpenCode: 'agent_opencode' };
   // H: each agent class has its own mascot colour (no four identical blue dots); the human's own pill colour always wins.
+  // K3-15 L6: Claude's DEFAULT is still the 'orange' palette entry that the rails and Ajustes share, but the colour that entry
+  // paints is Claude orange, not the Compras orange — the CSS keys that on data-agent (style.css --agent-claude).
   const AGENT_COLOR = Object.freeze({ Pi: 'green', 'Claude Code': 'orange', Codex: 'purple', Gemini: 'mint', OpenCode: 'blue' });
+  // The identity tag the stylesheet keys a Claude-only paint on (only the default orange is replaced). It rides the row
+  // because `mount` (the browser half) cannot see this closure: the pure model is the one place that knows the agent.
+  const AGENT_TAG = Object.freeze({ 'Claude Code': 'claude' });
   const PALETTE = new Set(['green', 'blue', 'mint', 'orange', 'purple']);
   function agentColor(kindLabel, prefs) {
     const chosen = prefs && prefs.pillColors ? prefs.pillColors[SOURCES[kindLabel]] : null;
@@ -86,6 +91,7 @@
     return (view?.state === 'ready' ? view.rows : []).map(row => ({
       ...row, session: true, name: row.cwd ?? row.kindLabel, sourcePill: SOURCES[row.kindLabel] || null,
       color: agentColor(row.kindLabel, prefs),
+      agent: AGENT_TAG[row.kindLabel] || null, // K3-15 L6: the mascot's identity tag (Claude paints Claude orange, not the palette orange)
       pose: row.tools?.steps.some(s => s.state === 'running') ? 'working' : row.tools?.steps.at(-1)?.state === 'error' ? 'error' : 'idle',
     })).sort((a, b) => Number(b.sourcePill === prefs.mainPill) - Number(a.sourcePill === prefs.mainPill) || Number(!!b.tools?.total) - Number(!!a.tools?.total));
   }
@@ -294,6 +300,7 @@ function mount(V) {
       if (typeof AbitoClay !== 'undefined') {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('class', 'island-agent-clay'); svg.dataset.color = st?.color || 'blue';
+        svg.dataset.agent = st?.agent || '';
         const stops = window.AbitoAvatarColors?.gradientStops(st?.color || 'blue');
         for (let i = 0; i < 3; i++) svg.style.setProperty(`--chosen-${i + 1}`, stops?.[i] || '');
         slot.append(svg);
@@ -397,6 +404,7 @@ function mount(V) {
       slot.addEventListener('click', event => { if (event.isTrusted === true && canFocus()) selectSession(r.id); });
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'island-agent-clay'); svg.dataset.color = r.color;
+      svg.dataset.agent = r.agent || '';
       const stops = window.AbitoAvatarColors?.gradientStops(r.color);
       for (let i = 0; i < 3; i++) svg.style.setProperty(`--chosen-${i + 1}`, stops?.[i] || '');
       slot.append(svg); grid.append(slot);

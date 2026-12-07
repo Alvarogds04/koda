@@ -137,13 +137,15 @@ html[data-motion="reduce"] .q-toast-progress { animation: none; transform: none;
   font: 600 12px/16px var(--font, system-ui, sans-serif); letter-spacing: 0; white-space: nowrap; background: transparent;
 }
 .q-toast-act::after { content: ""; position: absolute; inset: -6px -2px; } /* 44px hit area around the 32px control */
-.q-toast-approve { grid-column: 1; color: #b8ff2e; background: rgba(184, 255, 46, 0.08); border: 1px solid #b8ff2e; }
-.q-toast-reject { grid-column: 2; color: var(--ink, #fff); background: transparent; border: 1px solid rgba(255, 255, 255, 0.28); }
+.q-toast-approve { grid-column: 1; color: var(--go, #b8ff2e); background: color-mix(in srgb, var(--go, #b8ff2e) 8%, transparent); border: 1px solid var(--go, #b8ff2e); }
+/* K3-15 S4 (human, 6-dic: «que sea rojo y verde… en todas las pantallas»): the negative control of the pair wears the app's
+   red token, so the toast says «no» the same colour the permission card and the approval question do. */
+.q-toast-reject { grid-column: 2; color: var(--red-11, #ff5c75); background: color-mix(in srgb, var(--red-11, #ff5c75) 8%, transparent); border: 1px solid var(--red-11, #ff5c75); }
 .q-toast-viewall { grid-column: 1 / -1; justify-self: center; min-width: 120px; padding: 0 14px; text-align: center; }
 .q-toast-ord { position: relative; z-index: 2; grid-row: 1; align-self: center; justify-self: start; margin-left: 13px; pointer-events: none; font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .q-toast-ord[hidden] { display: none; }
-.q-toast-ord-approve { grid-column: 1; color: #b8ff2e; }
-.q-toast-ord-reject { grid-column: 2; color: #a1a1aa; }
+.q-toast-ord-approve { grid-column: 1; color: var(--go, #b8ff2e); }
+.q-toast-ord-reject { grid-column: 2; color: var(--red-11, #ff5c75); }
 .q-toast-act:hover:not(:disabled) { filter: brightness(1.08); }
 .q-toast-act:focus-visible { outline: 2px solid #fff; outline-offset: 1px; } /* the reference's focus ring: the border keeps its colour, a white ring surrounds it */
 .q-toast-act:disabled { opacity: .5; cursor: default; }

@@ -25,8 +25,8 @@ assert.ok(Object.isFrozen(N.pageVoice('chat')));
 // agent colour for the veil
 assert.equal(N.agentVeil('pi'), '#2dffac');
 assert.equal(N.agentVeil('Pi'), '#2dffac');
-assert.equal(N.agentVeil('claude-code'), '#b04dff');
-assert.equal(N.agentVeil('Claude Code'), '#b04dff');
+assert.equal(N.agentVeil('claude-code'), '#d97757');
+assert.equal(N.agentVeil('Claude Code'), '#d97757');
 assert.equal(N.agentVeil('codex'), '#f472b6');
 for (const x of ['', 'gemini', null, undefined, '__proto__', 7]) assert.equal(N.agentVeil(x), '#4d9fff');
 assert.equal(N.agentVeil('pi', '#F29B38'), '#f29b38', 'a valid human hex wins');
