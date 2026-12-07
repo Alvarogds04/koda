@@ -139,6 +139,24 @@ test('feed: repeated process metadata updates do not accumulate history', () => 
   assert.equal(r.who.count, '');
 });
 
+test('L6/R2-001: ONLY the agent DEFAULT paints the Claude identity — an explicit saved palette choice keeps the palette gradient', () => {
+  const claude = T.sessionsView(frame({ sessions: [row({ kind: 'claude-code', cwd: 'api', state: 'running', origin: null })] }));
+  const one = prefs => T.sessionRows(claude, prefs)[0];
+  const pair = prefs => { const r = one(prefs); return [r.color, r.agent]; };
+  // no saved colour: the agent's own colour, and the row is tagged so style.css paints Claude orange
+  assert.deepEqual(pair({}), ['orange', 'claude'], 'the default Claude row is tagged');
+  // a saved ORANGE is the human's explicit choice: same palette colour, but the standard orange gradient, never Claude orange
+  assert.deepEqual(pair({ pillColors: { integration_claude: 'orange' } }), ['orange', null], 'an explicit orange is the human choice, not the identity');
+  // any other explicit choice is not the identity either
+  assert.deepEqual(pair({ pillColors: { integration_claude: 'purple' } }), ['purple', null]);
+  assert.deepEqual(pair({ pillColors: { integration_claude: '#F29B38' } }), ['#F29B38', null], 'a saved hex is explicit too');
+  // a junk preference is not a choice: the default identity still paints
+  assert.deepEqual(pair({ pillColors: { integration_claude: 'not-a-colour' } }), ['orange', 'claude'], 'a junk pref never counts as a choice');
+  // the tag is Claude's alone: another agent class is never tagged, whatever its palette colour
+  const others = T.sessionsView(frame({ sessions: [row({ kind: 'codex' }), row({ kind: 'pi' })] }));
+  assert.deepEqual(T.sessionRows(others, {}).map(r => r.agent), [null, null]);
+});
+
 test('wiring: the mount feeds Coucou\'s Ticker through a dynamic import of the vendored module', () => {
   const src = require('node:fs').readFileSync(path.join(__dirname, '..', 'frontend', 'sessions-ticker.js'), 'utf8');
   assert.match(src, /import\('\.\/vendor\/coucou\/views\/ticker\.js'\)/);

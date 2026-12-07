@@ -82,18 +82,30 @@
   // because `mount` (the browser half) cannot see this closure: the pure model is the one place that knows the agent.
   const AGENT_TAG = Object.freeze({ 'Claude Code': 'claude' });
   const PALETTE = new Set(['green', 'blue', 'mint', 'orange', 'purple']);
+  /** The human's EXPLICIT saved colour for this agent class, or null. pills.js only writes a key when a colour was actually
+   *  chosen, so the presence of the class's OWN key is what makes it explicit — the default never lands here. */
+  function chosenColor(kindLabel, prefs) {
+    const key = SOURCES[kindLabel];
+    if (!key || !prefs || !prefs.pillColors || !Object.prototype.hasOwnProperty.call(prefs.pillColors, key)) return null;
+    const chosen = prefs.pillColors[key];
+    return typeof chosen === 'string' && (PALETTE.has(chosen) || /^#[0-9a-fA-F]{6}$/.test(chosen)) ? chosen : null;
+  }
   function agentColor(kindLabel, prefs) {
-    const chosen = prefs && prefs.pillColors ? prefs.pillColors[SOURCES[kindLabel]] : null;
-    if (typeof chosen === 'string' && (PALETTE.has(chosen) || /^#[0-9a-fA-F]{6}$/.test(chosen))) return chosen;
-    return AGENT_COLOR[kindLabel] || 'blue';
+    return chosenColor(kindLabel, prefs) || AGENT_COLOR[kindLabel] || 'blue';
   }
   function sessionRows(view, prefs = {}) {
-    return (view?.state === 'ready' ? view.rows : []).map(row => ({
-      ...row, session: true, name: row.cwd ?? row.kindLabel, sourcePill: SOURCES[row.kindLabel] || null,
-      color: agentColor(row.kindLabel, prefs),
-      agent: AGENT_TAG[row.kindLabel] || null, // K3-15 L6: the mascot's identity tag (Claude paints Claude orange, not the palette orange)
-      pose: row.tools?.steps.some(s => s.state === 'running') ? 'working' : row.tools?.steps.at(-1)?.state === 'error' ? 'error' : 'idle',
-    })).sort((a, b) => Number(b.sourcePill === prefs.mainPill) - Number(a.sourcePill === prefs.mainPill) || Number(!!b.tools?.total) - Number(!!a.tools?.total));
+    return (view?.state === 'ready' ? view.rows : []).map(row => {
+      const chosen = chosenColor(row.kindLabel, prefs);
+      return {
+        ...row, session: true, name: row.cwd ?? row.kindLabel, sourcePill: SOURCES[row.kindLabel] || null,
+        color: chosen || AGENT_COLOR[row.kindLabel] || 'blue',
+        // K3-15 L6 (review R2-001/R3-001): the Claude-orange paint is the agent's IDENTITY, so the row is tagged only when the
+        // colour is the default mapping. An explicit saved palette entry — orange included — is the human's choice and keeps
+        // the standard palette gradient.
+        agent: chosen ? null : AGENT_TAG[row.kindLabel] || null,
+        pose: row.tools?.steps.some(s => s.state === 'running') ? 'working' : row.tools?.steps.at(-1)?.state === 'error' ? 'error' : 'idle',
+      };
+    }).sort((a, b) => Number(b.sourcePill === prefs.mainPill) - Number(a.sourcePill === prefs.mainPill) || Number(!!b.tools?.total) - Number(!!a.tools?.total));
   }
 
   /** Copy for an over-cap frame, or null when the list was not cut. */

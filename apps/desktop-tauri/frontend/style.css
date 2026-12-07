@@ -987,8 +987,9 @@ html[data-motion="reduce"] #overview-view { transition: none !important; }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(2) { stop-color: var(--dot-purple-2); }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(3) { stop-color: var(--dot-purple-3); }
 /* K3-15 S4/L6: Claude's mascot is Claude orange, not the Compras palette orange its default pill colour resolves to
-   (sessions-ticker.js tags the Claude rows with data-agent="claude"; the three tones keep the same light/mid/dark ramp as
-   every other skin). It requires data-color="orange", so a human palette choice (purple / blue / …) still wins unchanged. */
+   (sessions-ticker.js tags a Claude row with data-agent="claude" ONLY when orange is the agent's own default; an explicit
+   saved palette choice — orange included — is untagged and keeps its standard gradient; the three tones keep the same
+   light/mid/dark ramp as every other skin). It also requires data-color="orange", so a human choice of purple / blue / … wins. */
 .island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(1) { stop-color: color-mix(in oklab, var(--agent-claude) 64%, #fff); }
 .island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(2) { stop-color: var(--agent-claude); }
 .island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(3) { stop-color: color-mix(in oklab, var(--agent-claude) 72%, #000); }
