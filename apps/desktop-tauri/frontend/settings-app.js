@@ -7,8 +7,11 @@ import './pills.js';
 import './specialists-view.js';
 import './theme.js';
 // HU-063 T1: additive «sidebar Koda» layer (classic UMD scripts, same pattern as theme.js; order matters; the hub's own script count stays 2).
+// K3-15 T2 (S12): the shared Koda driver rides in this same import list (never a third <script> tag in settings.html: settings-hub-check
+// pins that closed set of two), evaluated before the mount that paints the sidebar Koda.
 import './koda-catalog.js';
 import './koda-logic.js';
+import './koda-driver.js';
 import './settings-nusa.js';
 import './settings-nusa-mount.js';
 // HU-063 T2: additive «Isla» page (classic scripts; island-nusa.js is the island's own pure size model, no DOM at load).

@@ -12,7 +12,7 @@ const IDENTIFIER = 'com.abitog.Koda';
 const RESERVED = ['com.abitog.Abito', 'com.abitog.Abito.Preview', 'abito-desktop', 'abito-desktop-preview'];
 const FRONTEND_FILES = ['DESIGN.md', 'avatar-colors.js', 'character-desktop-logic.js', 'character-minibots.js', 'character-motion.js', 'chat-cards.js', 'chat-markdown.css', 'chat-markdown.js', 'chat-view.js', 'chat.js', 'clay-engine.js', 'desktop-character.css', 'desktop-character.html', 'desktop-character.js', 'desktop.js', 'gmail-view.css', 'gmail-view.js', 'icons.js', 'index.html', 'integrations-deployments.js', 'integrations-finance.js', 'integrations-mail.js', 'integrations-n8n.js',
   'integrations-notion.js', 'integrations-payments.js', 'integrations-view.js', 'minikodas-settings.js', 'island-idle.js', 'island-integrations.js', 'island-integrations.css', 'island-header.js', 'island-github.js', 'island-shortcuts.js', 'island-desktop.js', 'island-dictation.js', 'island-voice.js', 'island-voice.css', 'island-plan.js', 'island-interaction.js', 'island.js', 'notify-view.js', 'notify.js', 'overview-view.js', 'pill-catalog.js', 'pill-settings.js', 'pills-view.js', 'paused.js', 'spotify-view.js', 'pills.js', 'sessions-ticker.js', 'settings-view.js', 'settings.js', 'sound-engine.js', 'sound-wiring.js', 'specialists-view.js', 'specialists.js', 'style.css', 'theme.js'];
-FRONTEND_FILES.push('koda-catalog.js', 'koda-logic.js', 'koda-skin.js', 'koda-skin.css', 'koda/koda-chibi-24.png', 'koda/koda-chibi-32.png');
+FRONTEND_FILES.push('koda-catalog.js', 'koda-logic.js', 'koda-driver.js', 'koda-skin.js', 'koda-skin.css', 'koda/koda-chibi-24.png', 'koda/koda-chibi-32.png');
 // K2-11 S2/S6: the calendar card of the island's shortcuts row (its own line, next to the GitHub one).
 FRONTEND_FILES.push('calendar-view.js');
 FRONTEND_FILES.push('desktop-highlight.html', 'desktop-highlight.css', 'question-toast.css', 'question-toast.js', 'island-layout.js', 'island-nusa.js', 'island-nusa-bodies.js', 'island-nusa-mount.js', 'island-nusa.css', 'island-shortcuts-mount.js', 'island-minikodas.js', 'settings-nusa.css', 'settings-nusa.js', 'settings-nusa-mount.js', 'settings-isla.js', 'settings-isla-mount.js');
@@ -82,7 +82,7 @@ function checkR6(crate) {
 function checkFrontend(crate) {
   const root = path.join(crate, 'frontend');
   const walk = (prefix = '') => fs.readdirSync(path.join(root, prefix), { withFileTypes: true }).flatMap(entry => {
-    const rel = prefix + entry.name;
+    const rel = `${prefix}${entry.name}`;
     if (entry.isDirectory()) return walk(rel + '/');
     if (!entry.isFile()) throw new Error(`frontend/${rel} is not a regular file or directory`);
     return [rel];
@@ -254,7 +254,7 @@ function stageEntries(dir, problems, prefix = '', prune = '') {
     }
     if (stat.isDirectory()) {
       dirs.push(rel);
-      const nested = stageEntries(path.join(dir, name), problems, rel + '/');
+      const nested = stageEntries(path.join(dir, name), problems, `${rel}/`);
       files.push(...nested.files); dirs.push(...nested.dirs);
     } else if (stat.isFile()) files.push(rel);
     else problems.push(`${rel} is not a regular file or directory`);
