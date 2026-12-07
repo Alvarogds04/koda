@@ -21,6 +21,22 @@ const css = (page, sel, prop) => page.evaluate(([s, p]) => { const el = document
 const box = async (r, sel) => (await r.measure(sel))[0] || null;
 const press = async (page, key) => { await page.keyboard.press(key); await page.waitForTimeout(320); };
 const realClick = async (r, sel) => { const b = await box(r, sel); assert.ok(b && b.shown, `${sel} is on screen`); await r.page.mouse.click(b.left + b.w / 2, b.top + b.h / 2); await r.page.waitForTimeout(320); };
+// a TRUSTED key must never be swallowed while a card, the chat or a take-over owns the island: the last document listener
+// (registered after every island script) records whether the key's default survived, and the host's own log says what was called.
+const watchKeys = page => page.evaluate(() => {
+  window.__lastKey = null;
+  document.addEventListener('keydown', e => { window.__lastKey = { key: e.key, prevented: e.defaultPrevented }; });
+});
+const foldNotOurs = async (page, why) => {
+  await watchKeys(page);
+  await page.keyboard.press('\\');
+  await page.waitForTimeout(350);
+  const k = await page.evaluate(() => window.__lastKey);
+  const calls = await page.evaluate(() => (window.__desktopCalls || []).map(c => c && c.action));
+  assert.equal(k && k.prevented, false, `${why}: the fold key is left to the screen that owns it (no preventDefault)`);
+  assert.ok(!calls.includes('close'), `${why}: the host close verb is never called`);
+  assert.equal(await attr(page, 'fold'), 'off', `${why}: the island stays expanded`);
+};
 
 (async () => {
   // ── S1: the two rails and the fold control are real, named buttons inside the island ─────────────────────────────────
@@ -176,6 +192,9 @@ const realClick = async (r, sel) => { const b = await box(r, sel); assert.ok(b &
         assert.equal(prevented, false, 'the rail key is left to the card');
         assert.equal(await attr(page, 'left'), 'open', 'and no rail moves');
       });
+      await test('S13: `\\` over a permission card is NOT ours either (no close, no preventDefault)', async () => {
+        await foldNotOurs(page, 'permission');
+      });
       await test('S13: Y still approves exactly as before (the question keys keep precedence)', async () => {
         await page.keyboard.press('y');
         await page.waitForTimeout(600);
@@ -196,6 +215,33 @@ const realClick = async (r, sel) => { const b = await box(r, sel); assert.ok(b &
         assert.equal(await attr(page, 'left'), 'open', 'no rail moved');
         assert.equal(await attr(page, 'right'), 'open', 'no rail moved');
         assert.equal(await attr(page, 'fold'), 'off', 'nothing folded');
+      });
+      await test('S13: `\\` in the chat view (not typing) is NOT ours: the chat does not lose its fold key to the rails', async () => {
+        await page.evaluate(() => document.activeElement && document.activeElement.blur());
+        await page.mouse.click(10, 330); // a point outside the island: no text field has the focus any more
+        await foldNotOurs(page, 'chat view');
+      });
+    } finally { await r.close(); }
+  }
+
+  // ── S13: `\` is a rail key only where the rails own the island ───────────────────────────────────────────────────
+  {
+    const r = await H.open({ question: 'plain' });
+    const page = r.page;
+    try {
+      await test('S13: `\\` over a question is NOT ours (no close, no preventDefault)', async () => {
+        assert.equal(await attr(page, 'question'), 'pending', 'a question waits');
+        await foldNotOurs(page, 'question');
+      });
+    } finally { await r.close(); }
+  }
+  {
+    const r = await H.open({ finishedCard: 'pi' });
+    const page = r.page;
+    try {
+      await test('S13: `\\` over a take-over («Terminó») is NOT ours (no close, no preventDefault)', async () => {
+        assert.equal(await attr(page, 'takeover'), 'finished', 'a take-over owns the island');
+        await foldNotOurs(page, 'take-over');
       });
     } finally { await r.close(); }
   }

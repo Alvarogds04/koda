@@ -89,7 +89,9 @@
     if (ctx && ctx.typing) return null;
     if (!ctx || typeof ctx.phase !== 'string') return null;
     const k = e.key;
-    if (k === '\\') return ctx.phase === 'expanded' || ctx.phase === 'compact' ? 'fold' : null;
+    // the fold is subject to the SAME gates as the two rails while the island is expanded (a question, an approval, a take-over
+    // card, the chat or any other view keeps the key); only a folded island answers it unconditionally, to expand (restore)
+    if (k === '\\') return ctx.phase === 'compact' || idle(ctx) ? 'fold' : null;
     if (k !== '[' && k !== ']') return null;
     if (!idle(ctx)) return null;
     return k === '[' ? 'left' : 'right';
