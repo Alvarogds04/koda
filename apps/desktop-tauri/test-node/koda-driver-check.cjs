@@ -280,15 +280,52 @@ test('a data-* the placement reads re-measures once; the animation attribute its
   assert.ok(p.doc.getElementById('nusa-right').children.length === 1, 'the placement followed the event: Koda moved into #nusa-right');
   assert.equal(p.sprite.dataset.kodaSlot, 'nusa');
 });
-test('reduced motion shows a still frame: one write, then nothing on a timer', () => {
+test('reduced motion shows a still cell on a SLOW bounded cadence (every brain input is eventually re-evaluated)', () => {
   const p = islandPage();
   p.advance(600);
   p.doc.documentElement.dataset.motion = 'reduce';
-  p.advance(180); // the change itself is an event: it re-measures and paints once
-  const from = p.writes.length;
+  p.advance(300); // the change itself is an event: it re-measures, paints once and swaps to the slow timer
+  const stats = p.ctx.__kodaDriver.stats, t0 = stats.ticks, from = p.writes.length;
   p.advance(3000);
-  assert.ok(p.writes.length - from <= 1, `a still frame: ${p.writes.length - from} writes in 3 s of reduced motion`);
+  const perSecond = (stats.ticks - t0) / 3;
+  assert.ok(perSecond > 0, 'the brain keeps being re-evaluated (not every input is an observed event)');
+  assert.ok(perSecond <= 3, `a slow bounded cadence, at most ~3 ticks a second: ${perSecond}`);
+  assert.ok(p.writes.length - from <= 1, `a still cell: ${p.writes.length - from} writes in 3 s of reduced motion`);
   assert.match(p.sprite.style.backgroundPosition, /^-?\d+px -?\d+px$/, 'Koda is still drawn');
+  const t1 = stats.ticks, w1 = p.writes.length;
+  p.setHidden(true);
+  p.advance(2000);
+  assert.deepEqual({ ticks: stats.ticks - t1, writes: p.writes.length - w1 }, { ticks: 0, writes: 0 }, 'and it is silent while hidden');
+  p.setHidden(false);
+  p.advance(1200);
+  assert.ok(stats.ticks > t1, 'the slow cadence resumes on visibilitychange');
+});
+test('reduced motion: the composer focus and a bare poke reach the brain with no other event', () => {
+  const p = islandPage();
+  const cap = p.els.capsule;
+  cap.dataset.phase = 'expanded'; cap.dataset.view = 'chat';
+  p.doc.documentElement.dataset.motion = 'reduce';
+  p.advance(2000); // opening the island plays «saludar» (1400 ms) even with reduced motion: let it end
+  assert.equal(anim(p), 'respirar', 'awake and still, with nothing focused');
+  // focus is neither an attribute nor an event the driver watches: only the slow cadence can see it
+  p.doc.activeElement = p.els['chat-input'];
+  p.advance(1200);
+  assert.equal(anim(p), 'escucha', 'the composer focus reaches the brain');
+  p.doc.activeElement = null;
+  p.advance(1200);
+  assert.equal(anim(p), 'respirar');
+  // a key press and a pointer press only call brain.poke(): an asleep Koda has to wake on the slow cadence
+  cap.dataset.view = 'overview'; cap.dataset.phase = 'compact';
+  p.advance(50000); // 45 s of calm: it falls asleep (a still cell, the brain's decision)
+  assert.equal(anim(p), 'dormir', 'asleep');
+  p.dispatch('keydown', {});
+  const keys = new Set(); for (let i = 0; i < 14; i += 1) { p.advance(90); keys.add(anim(p)); }
+  assert.ok(keys.has('aparecer'), `a key press wakes it: ${[...keys].join()}`);
+  p.advance(50000);
+  assert.equal(anim(p), 'dormir', 'asleep again');
+  p.dispatch('pointerdown', {});
+  const clicks = new Set(); for (let i = 0; i < 14; i += 1) { p.advance(90); clicks.add(anim(p)); }
+  assert.ok(clicks.has('aparecer'), `a pointer press wakes it: ${[...clicks].join()}`);
 });
 test('the brain still reaches the sheet through the driver, on its own row (island animations preserved)', () => {
   const p = islandPage();
@@ -382,6 +419,25 @@ test('the Ajustes sidebar runs on the same driver: ~12 writes a second, still fr
   p.advance(2000);
   assert.ok(p.writes.length - still <= 1, `a still frame with reduced motion: ${p.writes.length - still} writes`);
 });
+test('reduced motion: the sidebar Koda still expires a non-looping mood back to breathing (R3-002)', () => {
+  const hub = { side: null, on: null };
+  const p = page({ query: sel => (sel === '#hub .hub-side' ? hub.side : sel === '#hub .hub-side .hub-item.on' ? hub.on : null) });
+  hub.side = p.doc.createElement('div'); hub.side.className = 'hub-side';
+  hub.on = p.doc.createElement('div'); hub.on.dataset.page = 'general';
+  for (const f of ['koda-catalog.js', 'koda-logic.js']) p.load(f);
+  if (has('koda-driver.js')) p.load('koda-driver.js');
+  // a one-shot mood («saltar» never loops): the real model only voices looping moods today, and this expiry must still work
+  p.run("window.AbitoSettingsNusa = { pageVoice: () => ({ phrase: 'x', mood: 'saltar' }), spriteLayout: () => ({ cell: 32, k: 3, px: 96 }), agentVeil: () => '#4d9fff' };");
+  p.doc.documentElement.dataset.motion = 'reduce';
+  p.load('settings-nusa-mount.js');
+  const sprite = p.created.find(e => e.className === 'nusa-sprite');
+  assert.ok(sprite, 'the mount builds its sprite');
+  const row = id => `-${C.CATALOG[id].row * 96}px`;
+  p.advance(300);
+  assert.ok(sprite.style.backgroundPosition.endsWith(row('saltar')), `the page mood is painted: ${sprite.style.backgroundPosition}`);
+  p.advance(2500); // «saltar» is over after 1.2 s: it must go back to breathing with no other event
+  assert.ok(sprite.style.backgroundPosition.endsWith(row('respirar')), `the one-shot mood expired on its own: ${sprite.style.backgroundPosition}`);
+});
 
 console.log(`koda-driver-check (fake page): ${passed} passed`);
 
@@ -467,8 +523,8 @@ const SETUP = () => {
         }, 1200);
       }, 400);
     }));
-    assert.equal(still.ticks, 0, `no timer under reduced motion: ${still.ticks} ticks`);
-    assert.ok(still.writes <= 1, `one still frame: ${still.writes} writes`);
+    assert.ok(still.ticks > 0 && still.ticks <= 4, `a slow bounded cadence under reduced motion, not zero and not 60: ${still.ticks} ticks in 1.2 s`);
+    assert.ok(still.writes <= 1, `one still cell: ${still.writes} writes`);
     assert.match(still.pos, /^-?\d+px -?\d+px$/, 'Koda is drawn on the still frame');
     const ids = await r.page.evaluate(() => ({ current: window.__koda.current, slots: [...document.querySelectorAll('.koda-sprite:not([hidden])')].map(e => e.dataset.kodaSlot) }));
     assert.ok(ids.current, 'window.__koda.current still names the animation');

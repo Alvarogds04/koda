@@ -4,7 +4,8 @@
    compact disc and the question toast; the Ajustes sidebar Koda; the desktop window), so the three of them can never drift apart again:
    · a ~90 ms timer, never a 60 Hz requestAnimationFrame — the sheets play at 6-12 fps, so a 60 Hz loop repainted the same cell 5-10 times;
    · nothing at all while the document is hidden, and a real resume on `visibilitychange`;
-   · a still frame under reduced motion: one draw, then events only, no timer;
+   · under reduced motion a still frame on a ~500 ms timer: no animation (frame 0, so nothing is written), but the brain keeps running,
+     because a pointer/keyboard poke or the composer focus is an input no attribute carries;
    · the placement is CACHED: paint() receives `{ fresh: true }` only when the layout may have changed (window resize, one of the island's
      data-* attributes, a ResizeObserver on the boxes the sprite sits in, or one slower refresh every ~0.9 s) and measures the DOM only then.
      A steady tick therefore costs no getComputedStyle and no getBoundingClientRect.
@@ -13,6 +14,8 @@
   if (window.KodaDriver) return;
   const doc = document;
   const INTERVAL_MS = 90;   // ~11 Hz: enough for a 12 fps sequence, and 5x cheaper than a 60 Hz rAF loop
+  const STILL_INTERVAL_MS = 500; // reduced motion: no animation, but the brain still runs — pointer/keyboard pokes and the composer
+                                 // focus are inputs no attribute carries, so a timer-less still frame would leave the sprite stale
   const PLACE_EVERY = 10;   // bounded slower cadence: at least one placement refresh every ~0.9 s, even with no event at all
   // Every state koda-skin.js reads through the DOM. Its OWN writes (data-koda-anim, data-koda, data-koda-slot, data-anim) are absent on
   // purpose: an observer that re-measured on its own paint would measure on every tick again.
@@ -27,7 +30,7 @@
     const mq = query();                                  // one MediaQueryList, not one per tick
     const reducedNow = () => (doc.documentElement && doc.documentElement.dataset.motion === 'reduce') || !!(mq && mq.matches);
     const stats = { ticks: 0, paints: 0, places: 0 };
-    let timer = 0, ticks = 0, pending = true;
+    let timer = 0, timerMs = 0, ticks = 0, pending = true;
 
     function flush() {
       const fresh = pending || ticks % PLACE_EVERY === 0;
@@ -37,15 +40,18 @@
       try { paint({ fresh }); } catch (e) { if (!flush.warned) { flush.warned = true; console.warn('[koda-driver]', e && e.message); } }
     }
     function tick() {
-      if (reducedNow()) { stop(); return; }               // reduced motion turned on mid-flight: freeze on a still frame
       ticks += 1; stats.ticks += 1;
-      flush();
+      flush();                                            // under reduced motion paint() shows frame 0: the same cell, so nothing is written
     }
+    // One timer, two cadences: the animation needs ~11 Hz, a still frame only needs to re-evaluate the brain (it writes only on a change).
     function start() {
-      if (timer || document.hidden || reducedNow()) return;
-      timer = setInterval(tick, INTERVAL_MS);
+      if (document.hidden) return;
+      const ms = reducedNow() ? STILL_INTERVAL_MS : INTERVAL_MS;
+      if (timer && timerMs === ms) return;
+      if (timer) clearInterval(timer);
+      timerMs = ms; timer = setInterval(tick, ms);
     }
-    function stop() { if (timer) { clearInterval(timer); timer = 0; } }
+    function stop() { if (timer) { clearInterval(timer); timer = 0; } timerMs = 0; }
     // The loop is (re)started here too, so turning reduced motion off resumes the animation without a reload.
     function invalidate() {
       pending = true;
