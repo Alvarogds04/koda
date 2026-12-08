@@ -73,9 +73,10 @@ const state = page => page.evaluate(() => {
     panel: (() => {
       const p = menu && menu.querySelector('.pm-sub');
       if (!p) return null;
-      return { ...box(p), role: p.getAttribute('role'), labelledby: p.getAttribute('aria-labelledby'), text: p.textContent.trim(), radius: getComputedStyle(p).borderRadius, roles: [...p.children].map(x => x.getAttribute('role')), actions: [...p.querySelectorAll('button, [tabindex]')].length };
+      const note = p.querySelector('.pm-empty');
+      return { ...box(p), id: p.id, role: p.getAttribute('role'), labelledby: p.getAttribute('aria-labelledby'), text: p.textContent.trim(), noteId: note ? note.id : null, radius: getComputedStyle(p).borderRadius, roles: [...p.children].map(x => x.getAttribute('role')), actions: [...p.querySelectorAll('button, [tabindex]')].length };
     })(),
-    rows: rows.map(row => ({ id: row.dataset.menuId, text: row.textContent.trim(), role: row.getAttribute('role'), disabled: row.getAttribute('aria-disabled'), popup: row.getAttribute('aria-haspopup'), focused: row === document.activeElement })),
+    rows: rows.map(row => ({ id: row.dataset.menuId, text: row.textContent.trim(), role: row.getAttribute('role'), disabled: row.getAttribute('aria-disabled'), popup: row.getAttribute('aria-haspopup'), controls: row.getAttribute('aria-controls'), describedby: row.getAttribute('aria-describedby'), focused: row === document.activeElement })),
     model: (() => { const m = document.getElementById('chat-model-line'); return { hidden: m.hidden, text: m.textContent.trim(), h: m.getBoundingClientRect().height, radius: getComputedStyle(m).borderRadius, bg: getComputedStyle(m).backgroundColor }; })(),
     chip: (() => { const s = document.getElementById('chat-attachments'); return { hidden: s.hidden, ...box(s), gap: getComputedStyle(s).gap }; })(),
   };
@@ -139,8 +140,11 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       // data. This REPLACES the previous «both rows are aria-disabled» pin on purpose; the cascade check below owns it.
       assert.equal(s.rows[1].disabled, null, 'Modelo opens its panel');
       assert.equal(s.rows[2].disabled, null, 'Minikodas opens its panel');
-      assert.equal(s.rows[1].popup, 'menu');
-      assert.equal(s.rows[2].popup, 'menu');
+      // REG-001: with no menuitems the popup is a group, so the trigger is a disclosure (expanded + controls), not a menu.
+      assert.equal(s.rows[1].popup, null, 'a group popup is not aria-haspopup=menu');
+      assert.equal(s.rows[2].popup, null);
+      assert.equal(s.rows[1].controls, 'pm-sub-model');
+      assert.equal(s.rows[2].controls, 'pm-sub-bot');
       assert.equal(s.rows[0].focused, true, 'the first row takes the focus');
       const cols = await page.evaluate(() => getComputedStyle(document.getElementById('composer-menu')).flexDirection);
       assert.equal(cols, 'row', 'the submenu column sits beside the main one');
@@ -186,7 +190,7 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
 
     await check('D2: «Modelo»/«Minikodas» open their CASCADE panel and say, in one line, that nothing is connected yet', async () => {
       const row = () => page.evaluate(() => (document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.menuId : null));
-      const arrows = () => page.evaluate(() => [...document.querySelectorAll('#composer-menu [data-menu-id][aria-haspopup]')].map(x => x.getAttribute('aria-expanded')));
+      const arrows = () => page.evaluate(() => [...document.querySelectorAll('#composer-menu [data-menu-id][data-menu-submenu]')].map(x => x.getAttribute('aria-expanded')));
       await ensureMenu(page);
       await page.click('[data-menu-id="model"]');
       await page.waitForTimeout(150);
@@ -194,11 +198,14 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(s.menu.hidden, false, 'opening a submenu never closes the menu');
       assert.equal(s.menu.cascade, true, 'the cascade layout');
       assert.ok(s.panel, 'the side panel is drawn next to the main column');
-      assert.equal(s.panel.role, 'menu');
+      assert.equal(s.panel.role, 'group', 'no menuitems, so no menu role');
+      assert.equal(s.panel.id, 'pm-sub-model');
       assert.equal(s.panel.labelledby, 'pm-label-model', 'labelled by its own row');
       assert.equal(s.panel.text, 'Aún no hay modelos conectados', 'the empty state is the one visible line');
-      assert.deepEqual(s.panel.roles, ['presentation'], 'one non-interactive row, nothing to choose');
+      assert.equal(s.panel.noteId, 'pm-note-model', 'the line has its own id, for the trigger to point at');
+      assert.deepEqual(s.panel.roles, [null], 'one plain text line, nothing to choose');
       assert.equal(s.panel.actions, 0, 'not focusable as an action');
+      assert.equal(s.rows[1].describedby, 'pm-note-model', 'the trigger keeps the focus and names the reason');
       assert.equal(s.panel.radius, '12px');
       assert.ok(s.panel.top <= s.menu.bottom && s.panel.bottom >= s.menu.top, 'beside the main column, not under it');
       assert.deepEqual(await arrows(), ['true', 'false'], 'aria-expanded reflects the open panel');
@@ -215,6 +222,7 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(s.panel, null, 'Left closes the panel');
       assert.equal(s.menu.hidden, false, 'the menu stays open');
       assert.equal(await row(), 'model', 'focus returns to the parent row');
+      assert.equal(s.rows[1].describedby, null, 'and the trigger stops describing a closed panel');
       await page.keyboard.press('ArrowDown');
       assert.equal(await row(), 'bot', 'Down moves again once no panel is open');
       await page.keyboard.press('ArrowRight');
@@ -232,6 +240,21 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       s = await state(page);
       assert.equal(s.menu.hidden, true, 'the second Escape closes the menu');
       assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'chat-plus', 'and focus returns to «+»');
+    });
+
+    await check('D2: the pure builder gives a GROUP while there are no items and a MENU of menuitemradio rows once there are', async () => {
+      const built = await page.evaluate(() => {
+        const M = window.AbitoComposerMenu;
+        const none = M.buildPanel(document, { id: 'model', label: 'Modelo', items: [], empty: 'x' });
+        const some = M.buildPanel(document, { id: 'model', label: 'Modelo', items: [{ label: 'Uno', checked: true }, { label: 'Dos' }] });
+        const roles = el => [...el.children].map(x => x.getAttribute('role'));
+        return { noneRole: none.getAttribute('role'), noneRoles: roles(none), someRole: some.getAttribute('role'), someRoles: roles(some), checked: [...some.children].map(x => x.getAttribute('aria-checked')) };
+      });
+      assert.equal(built.noneRole, 'group', 'an ARIA menu with no menuitems is not a menu');
+      assert.deepEqual(built.noneRoles, [null]);
+      assert.equal(built.someRole, 'menu', 'data turns the panel into a menu');
+      assert.deepEqual(built.someRoles, ['menuitemradio', 'menuitemradio']);
+      assert.deepEqual(built.checked, ['true', 'false'], 'the chosen one is checked');
     });
 
     await check('D2: a real click on «Adjuntar archivo» opens the page\'s own picker and the file becomes a chip', async () => {

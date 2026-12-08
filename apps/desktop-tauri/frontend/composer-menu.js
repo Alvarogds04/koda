@@ -36,7 +36,13 @@
       button.className = row.disabled ? 'pm-i pm-set' : 'pm-i';
       button.setAttribute('role', 'menuitem');
       button.dataset.menuId = row.id;
-      if (row.submenu) { button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false'); }
+      if (row.submenu) {
+        // REG-001: the popup is a MENU only once it holds menuitems; as a group the trigger is a disclosure.
+        if (Array.isArray(row.items) && row.items.length) button.setAttribute('aria-haspopup', 'menu');
+        button.setAttribute('aria-expanded', 'false');
+        button.setAttribute('aria-controls', 'pm-sub-' + row.id);
+        button.dataset.menuSubmenu = 'true';
+      }
       if (row.disabled) button.setAttribute('aria-disabled', 'true');
       const icon = typeof glyph === 'function' ? glyph(row.icon) : null;
       if (icon) { const slot = doc.createElement('span'); slot.className = 'ico'; slot.append(icon); button.append(slot); }
@@ -54,24 +60,35 @@
     return main;
   }
 
-  /** The side panel of one submenu row (S6: the human asked to SEE the submenus, so a row with no data still opens):
-   *  `role="menu"` labelled by that row, its items — or, while nothing is connected, ONE plain line that says so. */
+  /** The side panel of one submenu row (S6: a row with no data still opens). Its role follows its CONTENT: items →
+   *  `menu` of `menuitemradio` rows; none → a plain `group` with the one line that says so (an ARIA menu without
+   *  menuitems is not a menu), labelled by its row and described by the trigger while open (REG-001). */
   function buildPanel(doc, row) {
     const panel = doc.createElement('div');
     panel.className = 'pm-sub';
-    panel.setAttribute('role', 'menu');
-    panel.setAttribute('aria-labelledby', 'pm-label-' + row.id);
+    panel.id = 'pm-sub-' + row.id;
     const items = Array.isArray(row.items) ? row.items.filter(item => item && typeof item.label === 'string') : [];
+    panel.setAttribute('role', items.length ? 'menu' : 'group');
+    panel.setAttribute('aria-labelledby', 'pm-label-' + row.id);
     if (!items.length) {
-      const empty = doc.createElement('p');
-      empty.className = 'pm-empty';
-      empty.setAttribute('role', 'presentation');
-      empty.textContent = typeof row.empty === 'string' ? row.empty : ''; // the one visible line, from the page
-      panel.append(empty);
+      const line = doc.createElement('p');
+      line.className = 'pm-empty';
+      line.id = 'pm-note-' + row.id;
+      line.textContent = typeof row.empty === 'string' ? row.empty : ''; // the one visible line, from the page
+      panel.append(line);
       return panel;
     }
-    // the row's `items` are the ONE place a later unit draws its menuitemradio rows (green check on the chosen one);
-    // no source exists today — no list of connected models, no installed bots — so the panel stops at the empty line.
+    // a later unit's data fills `items`: one radio row each, the chosen one checked in green (no source exists today)
+    for (const item of items) {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = item.checked === true ? 'pm-i on' : 'pm-i';
+      button.setAttribute('role', 'menuitemradio');
+      button.setAttribute('aria-checked', item.checked === true ? 'true' : 'false');
+      const label = doc.createElement('span'); label.className = 'pm-l';
+      const word = doc.createElement('b'); word.textContent = item.label;
+      label.append(word); button.append(label); panel.append(button);
+    }
     return panel;
   }
 
@@ -95,6 +112,7 @@
       const panel = panelEl();
       if (panel) panel.remove();
       row.setAttribute('aria-expanded', 'false');
+      row.removeAttribute('aria-describedby');
       menu.classList.remove('pm-cascade');
       if (back) row.focus();
     };
@@ -103,10 +121,13 @@
       closePanel(false);
       const data = descriptor(row.dataset.menuId);
       if (!data) return;
-      menu.append(buildPanel(doc, data));
+      const panel = buildPanel(doc, data);
+      menu.append(panel);
       menu.classList.add('pm-cascade');
       panelRow = row;
       row.setAttribute('aria-expanded', 'true');
+      const line = panel.querySelector('.pm-empty');
+      if (line && line.id) row.setAttribute('aria-describedby', line.id); // the trigger keeps the focus: it says why
       row.focus();
     };
     const focusAt = at => {
@@ -133,8 +154,8 @@
     };
     const activate = row => {
       if (!row || row.getAttribute('aria-disabled') === 'true') return;
-      // a row with aria-haspopup opens its side panel; the panel is the row's own business, the menu stays open
-      if (row.getAttribute('aria-haspopup') === 'menu') { openPanel(row); return; }
+      // a submenu row opens its side panel — the panel is the row's own business, the menu stays open
+      if (row.dataset.menuSubmenu === 'true') { openPanel(row); return; }
       const id = row.dataset.menuId;
       hide(true);
       if (typeof opts.onSelect === 'function') opts.onSelect(id);
