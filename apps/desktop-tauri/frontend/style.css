@@ -883,6 +883,15 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
 }
 #capsule #composer-menu[hidden] { display: none; }
 #capsule #composer-menu .pm-main { display: flex; flex-direction: column; gap: 1px; width: 150px; flex: none; }
+/* the cascade (design 04 D2): the two columns become their own card panels, 150px + the rest, 6px apart */
+#capsule #composer-menu.pm-cascade { padding: 0; background: none; box-shadow: none; }
+#capsule #composer-menu.pm-cascade .pm-main,
+#capsule #composer-menu .pm-sub {
+  padding: 6px; border-radius: 12px; background: var(--card);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 14px 32px rgba(0, 0, 0, .5);
+}
+#capsule #composer-menu .pm-sub { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 168px; }
+#capsule #composer-menu .pm-empty { margin: 0; padding: 4px 7px; font: 500 10.5px/1.35 var(--font-ui); color: var(--island-muted); white-space: nowrap; }
 /* a row 24 tall: icon, the label column (name over its sub-line), a muted note and the green check */
 #capsule #composer-menu .pm-i {
   display: flex; align-items: center; gap: 7px; width: 100%; min-height: 24px; padding: 2px 7px;

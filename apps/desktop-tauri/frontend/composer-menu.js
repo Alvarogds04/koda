@@ -44,6 +44,7 @@
       label.className = 'pm-l';
       const word = doc.createElement('b');
       word.textContent = row.label; // text, never markup
+      if (row.submenu) word.id = 'pm-label-' + row.id; // the side panel is labelled BY this row
       label.append(word);
       button.append(label);
       const go = row.submenu && typeof glyph === 'function' ? glyph('arrow-right') : null;
@@ -51,6 +52,27 @@
       main.append(button);
     }
     return main;
+  }
+
+  /** The side panel of one submenu row (S6: the human asked to SEE the submenus, so a row with no data still opens):
+   *  `role="menu"` labelled by that row, its items — or, while nothing is connected, ONE plain line that says so. */
+  function buildPanel(doc, row) {
+    const panel = doc.createElement('div');
+    panel.className = 'pm-sub';
+    panel.setAttribute('role', 'menu');
+    panel.setAttribute('aria-labelledby', 'pm-label-' + row.id);
+    const items = Array.isArray(row.items) ? row.items.filter(item => item && typeof item.label === 'string') : [];
+    if (!items.length) {
+      const empty = doc.createElement('p');
+      empty.className = 'pm-empty';
+      empty.setAttribute('role', 'presentation');
+      empty.textContent = typeof row.empty === 'string' ? row.empty : ''; // the one visible line, from the page
+      panel.append(empty);
+      return panel;
+    }
+    // the row's `items` are the ONE place a later unit draws its menuitemradio rows (green check on the chosen one);
+    // no source exists today — no list of connected models, no installed bots — so the panel stops at the empty line.
+    return panel;
   }
 
   /** Wire one «+» button to one menu. Returns { open, close } (idempotent), or null when the page lacks the nodes. */
@@ -62,6 +84,31 @@
     let isOpen = false, index = -1;
 
     const rows = () => Array.prototype.slice.call(menu.querySelectorAll('[data-menu-id]'));
+    // the cascade: the row whose side panel is open (design 04 D2), never more than one
+    let panelRow = null;
+    const panelEl = () => menu.querySelector('.pm-sub');
+    const descriptor = id => (Array.isArray(opts.rows) ? opts.rows : []).find(row => row && row.id === id) || null;
+    const closePanel = back => {
+      if (!panelRow) return;
+      const row = panelRow;
+      panelRow = null;
+      const panel = panelEl();
+      if (panel) panel.remove();
+      row.setAttribute('aria-expanded', 'false');
+      menu.classList.remove('pm-cascade');
+      if (back) row.focus();
+    };
+    const openPanel = row => {
+      if (!row) return;
+      closePanel(false);
+      const data = descriptor(row.dataset.menuId);
+      if (!data) return;
+      menu.append(buildPanel(doc, data));
+      menu.classList.add('pm-cascade');
+      panelRow = row;
+      row.setAttribute('aria-expanded', 'true');
+      row.focus();
+    };
     const focusAt = at => {
       const list = rows();
       if (!list.length) return;
@@ -76,6 +123,7 @@
       focusAt(0);
     };
     const hide = back => {
+      closePanel(false);
       if (!isOpen) { if (back) button.focus(); return; }
       isOpen = false;
       menu.hidden = true;
@@ -85,8 +133,8 @@
     };
     const activate = row => {
       if (!row || row.getAttribute('aria-disabled') === 'true') return;
-      // a row with aria-haspopup opens its submenu: none of them has data yet (models in Rust, bots in the rail),
-      // so the row is declared disabled above and this branch is reached only by «Adjuntar archivo».
+      // a row with aria-haspopup opens its side panel; the panel is the row's own business, the menu stays open
+      if (row.getAttribute('aria-haspopup') === 'menu') { openPanel(row); return; }
       const id = row.dataset.menuId;
       hide(true);
       if (typeof opts.onSelect === 'function') opts.onSelect(id);
@@ -106,24 +154,38 @@
       const list = rows();
       const at = list.indexOf(doc.activeElement);
       const key = event.key;
+      const inside = panelRow && menu.contains(doc.activeElement);
       if (key === 'Tab') { hide(false); return; }
-      if (key === 'Escape') { event.preventDefault(); event.stopPropagation(); hide(true); return; }
+      if (key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        // the panel closes first; a second Escape closes the menu (and never folds the island: it stops here)
+        if (panelRow) closePanel(true); else hide(true);
+        return;
+      }
+      if (key === 'ArrowLeft') {
+        event.preventDefault();
+        if (panelRow) closePanel(true); else hide(true);
+        return;
+      }
       if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End') {
         event.preventDefault();
         event.stopPropagation();
+        // the open panel owns the arrows: they move among ITS rows, never back into the main column
+        if (inside) {
+          const items = Array.prototype.slice.call(panelEl().querySelectorAll('[role="menuitemradio"]'));
+          if (!items.length) return;
+          const here = items.indexOf(doc.activeElement);
+          const next = nextIndex(here < 0 ? 0 : here, items.length, key);
+          if (items[next]) items[next].focus();
+          return;
+        }
         focusAt(nextIndex(at, list.length, key));
         return;
       }
-      if (key === 'ArrowLeft') { event.preventDefault(); hide(true); return; }
       if (key === 'ArrowRight' || key === 'Enter' || key === ' ') {
         const row = list[at];
         if (!row) return;
-        if (row.getAttribute('aria-haspopup') === 'menu') {
-          // nothing to open while the row has no data: the menu stays where it is
-          if (row.getAttribute('aria-disabled') !== 'true') return;
-          event.preventDefault();
-          return;
-        }
         event.preventDefault();
         activate(row);
       }
@@ -138,5 +200,5 @@
     return { open: show, close: () => hide(false) };
   }
 
-  return { nextIndex, build, mount };
+  return { nextIndex, build, buildPanel, mount };
 });

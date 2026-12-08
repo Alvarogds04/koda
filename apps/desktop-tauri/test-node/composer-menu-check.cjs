@@ -49,6 +49,9 @@ async function openChat() {
   return r;
 }
 
+const ensureMenu = async page => {
+  if (!(await page.evaluate(() => !document.getElementById('composer-menu').hidden))) { await page.click('#chat-plus'); await page.waitForTimeout(120); }
+};
 const state = page => page.evaluate(() => {
   const box = el => { const b = el.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, w: b.width, h: b.height }; };
   const card = document.getElementById('chat-composer');
@@ -66,7 +69,12 @@ const state = page => page.evaluate(() => {
     plus: { ...box(plus), disc: disc(plus), label: plus.getAttribute('aria-label'), expanded: plus.getAttribute('aria-expanded') },
     send: { ...box(send), disc: disc(send), disabled: send.disabled },
     mic: { disc: disc(document.getElementById('chat-mic')) },
-    menu: menu ? { ...box(menu), hidden: menu.hidden, display: getComputedStyle(menu).display, role: menu.getAttribute('role'), radius: getComputedStyle(menu).borderRadius, z: getComputedStyle(menu).zIndex, bg: getComputedStyle(menu).backgroundColor } : null,
+    menu: menu ? { ...box(menu), hidden: menu.hidden, display: getComputedStyle(menu).display, role: menu.getAttribute('role'), radius: getComputedStyle(menu).borderRadius, z: getComputedStyle(menu).zIndex, bg: getComputedStyle(menu).backgroundColor, cascade: menu.classList.contains('pm-cascade') } : null,
+    panel: (() => {
+      const p = menu && menu.querySelector('.pm-sub');
+      if (!p) return null;
+      return { ...box(p), role: p.getAttribute('role'), labelledby: p.getAttribute('aria-labelledby'), text: p.textContent.trim(), radius: getComputedStyle(p).borderRadius, roles: [...p.children].map(x => x.getAttribute('role')), actions: [...p.querySelectorAll('button, [tabindex]')].length };
+    })(),
     rows: rows.map(row => ({ id: row.dataset.menuId, text: row.textContent.trim(), role: row.getAttribute('role'), disabled: row.getAttribute('aria-disabled'), popup: row.getAttribute('aria-haspopup'), focused: row === document.activeElement })),
     model: (() => { const m = document.getElementById('chat-model-line'); return { hidden: m.hidden, text: m.textContent.trim(), h: m.getBoundingClientRect().height, radius: getComputedStyle(m).borderRadius, bg: getComputedStyle(m).backgroundColor }; })(),
     chip: (() => { const s = document.getElementById('chat-attachments'); return { hidden: s.hidden, ...box(s), gap: getComputedStyle(s).gap }; })(),
@@ -127,8 +135,10 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.deepEqual(s.rows.map(x => x.text), ['Adjuntar archivo', 'Modelo', 'Minikodas']);
       assert.deepEqual(s.rows.map(x => x.role), ['menuitem', 'menuitem', 'menuitem']);
       assert.equal(s.rows[0].disabled, null, 'attaching is available');
-      assert.equal(s.rows[1].disabled, 'true', 'no list of connected models yet');
-      assert.equal(s.rows[2].disabled, 'true', 'no installed Minikodas yet (K3-12 rail data)');
+      // K3-15 T4a correction (native review R3-001): both rows are ENABLED — they open a panel that shows the missing
+      // data. This REPLACES the previous «both rows are aria-disabled» pin on purpose; the cascade check below owns it.
+      assert.equal(s.rows[1].disabled, null, 'Modelo opens its panel');
+      assert.equal(s.rows[2].disabled, null, 'Minikodas opens its panel');
       assert.equal(s.rows[1].popup, 'menu');
       assert.equal(s.rows[2].popup, 'menu');
       assert.equal(s.rows[0].focused, true, 'the first row takes the focus');
@@ -136,7 +146,7 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(cols, 'row', 'the submenu column sits beside the main one');
     });
 
-    await check('D2: Down/End/Home move, Right on a data-less row opens nothing, Left/Escape close and focus returns to «+»', async () => {
+    await check('D2: Down/End/Home move, Left/Escape close and focus returns to «+»', async () => {
       await page.keyboard.press('ArrowDown');
       let s = await state(page);
       assert.equal(s.rows[1].focused, true, 'Down moves to Modelo');
@@ -146,12 +156,8 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       await page.keyboard.press('Home');
       s = await state(page);
       assert.equal(s.rows[0].focused, true, 'Home goes back to the first');
+      // (the corregido: «Right» belongs to the cascade check below — here it would open the panel mid-way)
       await page.keyboard.press('ArrowDown');
-      await page.keyboard.press('ArrowRight');
-      await page.waitForTimeout(100);
-      s = await state(page);
-      assert.equal(s.menu.hidden, false, 'Right on a row with no data opens nothing and leaves the menu open');
-      assert.equal(s.rows[1].disabled, 'true');
       await page.keyboard.press('Escape');
       await page.waitForTimeout(100);
       s = await state(page);
@@ -178,9 +184,58 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal((await state(page)).menu.hidden, true, 'a click outside closes the menu');
     });
 
+    await check('D2: «Modelo»/«Minikodas» open their CASCADE panel and say, in one line, that nothing is connected yet', async () => {
+      const row = () => page.evaluate(() => (document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.menuId : null));
+      const arrows = () => page.evaluate(() => [...document.querySelectorAll('#composer-menu [data-menu-id][aria-haspopup]')].map(x => x.getAttribute('aria-expanded')));
+      await ensureMenu(page);
+      await page.click('[data-menu-id="model"]');
+      await page.waitForTimeout(150);
+      let s = await state(page);
+      assert.equal(s.menu.hidden, false, 'opening a submenu never closes the menu');
+      assert.equal(s.menu.cascade, true, 'the cascade layout');
+      assert.ok(s.panel, 'the side panel is drawn next to the main column');
+      assert.equal(s.panel.role, 'menu');
+      assert.equal(s.panel.labelledby, 'pm-label-model', 'labelled by its own row');
+      assert.equal(s.panel.text, 'Aún no hay modelos conectados', 'the empty state is the one visible line');
+      assert.deepEqual(s.panel.roles, ['presentation'], 'one non-interactive row, nothing to choose');
+      assert.equal(s.panel.actions, 0, 'not focusable as an action');
+      assert.equal(s.panel.radius, '12px');
+      assert.ok(s.panel.top <= s.menu.bottom && s.panel.bottom >= s.menu.top, 'beside the main column, not under it');
+      assert.deepEqual(await arrows(), ['true', 'false'], 'aria-expanded reflects the open panel');
+      assert.equal(await row(), 'model', 'the parent row keeps the focus');
+      // the arrows belong to the open panel: they never fall back into the main column
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await row(), 'model', 'Down stays with the open panel, it does not jump to the next row');
+      await page.keyboard.press('ArrowUp');
+      assert.equal(await row(), 'model', 'and neither does Up');
+      // Left closes the panel only, back on its row; the main column takes the arrows again
+      await page.keyboard.press('ArrowLeft');
+      await page.waitForTimeout(100);
+      s = await state(page);
+      assert.equal(s.panel, null, 'Left closes the panel');
+      assert.equal(s.menu.hidden, false, 'the menu stays open');
+      assert.equal(await row(), 'model', 'focus returns to the parent row');
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await row(), 'bot', 'Down moves again once no panel is open');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(150);
+      s = await state(page);
+      assert.equal(s.panel && s.panel.text, 'Aún no hay Minikodas para mencionar');
+      assert.equal(s.panel && s.panel.labelledby, 'pm-label-bot');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      s = await state(page);
+      assert.equal(s.panel, null, 'Escape closes the open panel FIRST');
+      assert.equal(s.menu.hidden, false, 'never the menu at that step');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      s = await state(page);
+      assert.equal(s.menu.hidden, true, 'the second Escape closes the menu');
+      assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.id), 'chat-plus', 'and focus returns to «+»');
+    });
+
     await check('D2: a real click on «Adjuntar archivo» opens the page\'s own picker and the file becomes a chip', async () => {
-      await page.click('#chat-plus');
-      await page.waitForTimeout(120);
+      await ensureMenu(page);
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
       await page.waitForTimeout(150);
       assert.equal((await state(page)).menu.hidden, true, 'picking a file closes the menu');
@@ -205,8 +260,7 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
     });
 
     await check('S7: an image attachment shows a real thumbnail (a data: URL the page draws), not a document tile', async () => {
-      await page.click('#chat-plus');
-      await page.waitForTimeout(120);
+      await ensureMenu(page);
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
       await chooser.setFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: PNG });
       await page.waitForTimeout(600);

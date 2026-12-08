@@ -1029,11 +1029,11 @@
     mic.addEventListener('click', e => { if (e.isTrusted === true) say('hands_free'); });
   }
   pickButton.addEventListener('click', () => fileInput.click());
-  // K3-15 T4a (S6): the green «+» opens the menu list above the card (composer-menu.js owns the keyboard contract).
-  // «Adjuntar archivo» runs the picker this page already had — one attach path, not a second one. The two submenus
-  // are declared with no data (see the ODD gaps): Rust has no per-turn model and no command that lists the connected
-  // models, and the installed Minikodas (the bots) arrive with K3-12's rail, so nothing is invented here. The bots row
-  // wears the app's own visible name for them: «Koda» is the only visible product name (koda-visible-name-island-check).
+  // K3-15 T4a (S6): the green «+» opens the menu list (composer-menu.js owns the keyboard contract) and «Adjuntar
+  // archivo» runs the picker this page already had — one attach path. Both submenus OPEN their cascade panel and say
+  // in one line that nothing is connected yet: no list of models and no per-turn model in Rust, no bots until K3-12's
+  // rail, so `items: []` is the shape a later unit fills and nothing is invented. The bots row wears the app's own
+  // visible name, «Minikodas»: «Koda» is the only visible product name (koda-visible-name-island-check).
   const ComposerMenu = window.AbitoComposerMenu;
   const plusButton = $('chat-plus'), menuBox = $('composer-menu');
   const composerMenu = ComposerMenu && plusButton && menuBox ? ComposerMenu.mount({
@@ -1042,8 +1042,8 @@
     menu: menuBox,
     rows: [
       { id: 'attach', label: 'Adjuntar archivo', icon: 'paperclip' },
-      { id: 'model', label: 'Modelo', submenu: true, disabled: true, icon: 'chip' },
-      { id: 'bot', label: 'Minikodas', submenu: true, disabled: true, icon: 'user' },
+      { id: 'model', label: 'Modelo', submenu: true, icon: 'chip', items: [], empty: 'Aún no hay modelos conectados' },
+      { id: 'bot', label: 'Minikodas', submenu: true, icon: 'user', items: [], empty: 'Aún no hay Minikodas para mencionar' },
     ],
     // every glyph comes from a closed source: the page's own icon registry, and the paperclip constant above
     glyph: name => (name === 'paperclip' ? paperclipNode() : iconNode(name)),
