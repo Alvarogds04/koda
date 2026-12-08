@@ -912,15 +912,25 @@
   async function declaredSize(file) {
     const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
     const tag = (at, n) => String.fromCharCode(...head.subarray(at, at + n));
-    const u32 = at => ((head[at] << 24) | (head[at + 1] << 16) | (head[at + 2] << 8) | head[at + 3]) >>> 0;
-    const u16 = at => (head[at] << 8) | head[at + 1];
-    if (head.length > 24 && head[0] === 0x89 && tag(1, 3) === 'PNG') return { width: u32(16), height: u32(20) };
-    if (head.length > 10 && tag(0, 3) === 'GIF') return { width: u16(6), height: u16(8) };
-    if (head.length > 30 && tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP') {
+    // R2-001/R3-002: each container keeps its own byte order — PNG IHDR and JPEG SOFn are BIG-endian, GIF and every
+    // WebP chunk are LITTLE-endian. Reading 400 (0x0190) as big-endian gives 36865, so a good GIF lost its thumbnail
+    // and a big one could slip under the cap. Named readers, never one shared helper.
+    const u16be = at => (head[at] << 8) | head[at + 1];
+    const u32be = at => ((head[at] << 24) | (head[at + 1] << 16) | (head[at + 2] << 8) | head[at + 3]) >>> 0;
+    const u16le = at => head[at] | (head[at + 1] << 8);
+    const u24le = at => head[at] | (head[at + 1] << 8) | (head[at + 2] << 16);
+    const u32le = at => (head[at] | (head[at + 1] << 8) | (head[at + 2] << 16) | (head[at + 3] << 24)) >>> 0;
+    if (head.length > 24 && head[0] === 0x89 && tag(1, 3) === 'PNG') return { width: u32be(16), height: u32be(20) };
+    if (head.length > 10 && tag(0, 3) === 'GIF') return { width: u16le(6), height: u16le(8) }; // logical screen, LE
+    if (head.length > 24 && tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP') {
       const kind = tag(12, 4);
-      if (kind === 'VP8X') return { width: 1 + (head[24] | (head[25] << 8) | (head[26] << 16)), height: 1 + (head[27] | (head[28] << 8) | (head[29] << 16)) };
-      if (kind === 'VP8 ') return { width: u16(26) & 0x3fff, height: u16(28) & 0x3fff };
-      if (kind === 'VP8L') { const b = head[21] | (head[22] << 8) | (head[23] << 16) | (head[24] << 24); return { width: 1 + (b & 0x3fff), height: 1 + ((b >> 14) & 0x3fff) }; }
+      // payload starts at 20. Each branch asks for the bytes IT reads: VP8L needs 25, VP8 and VP8X need 30
+      // VP8X: flags, 3 reserved bytes, then canvas-1 in 3 LE bytes at 24 and 27
+      if (kind === 'VP8X' && head.length > 29) return { width: 1 + u24le(24), height: 1 + u24le(27) };
+      // VP8: 3-byte frame tag (20-22), start code 9d 01 2a (23-25), then the 14-bit frame size LE at 26 and 28
+      if (kind === 'VP8 ' && head.length > 29) return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff };
+      // VP8L: 0x2f signature (20), then width-1 and height-1 packed in 14 bits each, LE, at 21
+      if (kind === 'VP8L' && head.length > 24) { const v = u32le(21); return { width: 1 + (v & 0x3fff), height: 1 + ((v >>> 14) & 0x3fff) }; }
       return null;
     }
     if (head[0] === 0xff && head[1] === 0xd8) { // JPEG: walk the markers up to the first SOFn, which carries the size
@@ -929,8 +939,9 @@
         if (head[at] !== 0xff) { at += 1; continue; }
         const marker = head[at + 1];
         if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
-        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: u16(at + 7), height: u16(at + 5) };
-        at += 2 + u16(at + 2);
+        // SOFn: precision at at+4, height at at+5, width at at+7, all BE
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: u16be(at + 7), height: u16be(at + 5) };
+        at += 2 + u16be(at + 2);
       }
       return null;
     }

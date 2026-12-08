@@ -259,26 +259,29 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
 
     await check('D2/R3-001: Right only steps INTO a submenu — on «Adjuntar archivo» it never fires the picker', async () => {
       await ensureMenu(page);
-      let fired = 0;
-      const onChooser = () => { fired += 1; };
-      page.on('filechooser', onChooser);
-      await page.click('#composer-menu [data-menu-id="attach"]', { trial: true }); // focus without activating
+      // the page's picker is its own hidden file input: count the clicks it receives instead of intercepting a real
+      // file chooser (a listener that ignores it leaves the chooser pending and makes the next one miss)
+      await page.evaluate(() => {
+        window.__origInputClick = HTMLInputElement.prototype.click;
+        window.__picker = 0;
+        HTMLInputElement.prototype.click = function () { if (this.type === 'file') window.__picker += 1; return window.__origInputClick.apply(this, arguments); };
+      });
       await page.evaluate(() => document.querySelector('#composer-menu [data-menu-id="attach"]').focus());
       const before = await state(page);
       assert.equal(before.rows[0].focused, true, 'the attach row has the focus');
       await page.keyboard.press('ArrowRight');
       await page.waitForTimeout(300);
-      page.off('filechooser', onChooser);
-      assert.equal(fired, 0, 'Right on «Adjuntar archivo» must not open the picker');
+      assert.equal(await page.evaluate(() => window.__picker), 0, 'Right on «Adjuntar archivo» must not open the picker');
       const after = await state(page);
       assert.equal(after.menu.hidden, false, 'and the menu stays open');
       assert.equal(after.rows[0].focused, true, 'with the focus where it was');
       assert.equal(after.panel, null, 'and no panel was opened');
-      // Enter and Space still activate an ordinary row: the picker opens, the menu closes
-      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')]);
-      assert.ok(chooser, 'Enter on the attach row opens the picker');
-      await page.waitForTimeout(150);
+      // Enter and Space still activate an ordinary row: the picker runs, the menu closes
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(250);
+      assert.equal(await page.evaluate(() => window.__picker), 1, 'Enter on the attach row opens the picker');
       assert.equal((await state(page)).menu.hidden, true);
+      await page.evaluate(() => { HTMLInputElement.prototype.click = window.__origInputClick; });
       while ((await chips(page)).length) { await page.click('#chat-attachments .composer-attachment-remove'); await page.waitForTimeout(150); }
     });
 
@@ -458,6 +461,57 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       await page.click('#chat-attachments .composer-attachment-remove');
       await page.waitForTimeout(200);
       await page.evaluate(() => { window.createImageBitmap = window.__origBmp || window.createImageBitmap; });
+    });
+
+    await check('S7/R1-001: each format is read with its OWN endianness — GIF and both WebPs included (400x300 decodes, 8000x6000 never does)', async () => {
+      // Fixtures built from the format specs here: only the declared size matters (the decode is stubbed below), so a
+      // header is enough. GIF stores its logical screen size LE; WebP VP8 the 14-bit frame size LE, VP8L and VP8X a
+      // packed value LE; PNG IHDR and JPEG SOFn are BE. A big-endian read of 400 is 36865 — that is the bug.
+      const gif = (w, h) => { const b = Buffer.alloc(32); b.write('GIF89a', 0, 'latin1'); b.writeUInt16LE(w, 6); b.writeUInt16LE(h, 8); return b; };
+      const webp = (kind, body) => { const b = Buffer.alloc(20 + body.length); b.write('RIFF', 0, 'latin1'); b.writeUInt32LE(12 + body.length, 4); b.write('WEBP', 8, 'latin1'); b.write(kind, 12, 'latin1'); b.writeUInt32LE(body.length, 16); body.copy(b, 20); return b; };
+      const vp8 = (w, h) => { const p = Buffer.alloc(12); p[3] = 0x9d; p[4] = 0x01; p[5] = 0x2a; p.writeUInt16LE(w & 0x3fff, 6); p.writeUInt16LE(h & 0x3fff, 8); return webp('VP8 ', p); };
+      const vp8l = (w, h) => { const p = Buffer.alloc(9); p[0] = 0x2f; p.writeUInt32LE(((w - 1) & 0x3fff) | (((h - 1) & 0x3fff) << 14), 1); return webp('VP8L', p); };
+      const vp8x = (w, h) => { const p = Buffer.alloc(10); p.writeUIntLE(w - 1, 4, 3); p.writeUIntLE(h - 1, 7, 3); return webp('VP8X', p); };
+      const png = (w, h) => { const b = Buffer.from(PNG); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+      // JPEG: SOI, one APP0 segment of length 16 (its marker at 2, so it covers 2..19), then SOF0 at 20: length 17,
+      // precision at 24, height at 25-26, width at 27-28, all BIG-endian
+      const jpeg = (w, h) => { const b = Buffer.alloc(48); b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; b[3] = 0xe0; b.writeUInt16BE(16, 4); b.write('JFIF\0', 6, 'latin1'); b[20] = 0xff; b[21] = 0xc0; b.writeUInt16BE(17, 22); b[24] = 8; b.writeUInt16BE(h, 25); b.writeUInt16BE(w, 27); return b; };
+      const mime = n => ({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' })[n.split('.').pop()];
+      const small = [['gif-400.gif', gif(400, 300)], ['vp8-400.webp', vp8(400, 300)], ['vp8l-400.webp', vp8l(400, 300)], ['vp8x-400.webp', vp8x(400, 300)], ['png-400.png', png(400, 300)], ['jpg-400.jpg', jpeg(400, 300)]];
+      const huge = [['gif-big.gif', gif(8000, 6000)], ['vp8-big.webp', vp8(8000, 6000)], ['vp8l-big.webp', vp8l(8000, 6000)], ['vp8x-big.webp', vp8x(8000, 6000)], ['png-big.png', png(8000, 6000)], ['jpg-big.jpg', jpeg(8000, 6000)]];
+      await page.evaluate(() => {
+        window.__bmpCalls = 0;
+        window.__origBmp = window.createImageBitmap;
+        window.createImageBitmap = function () {
+          window.__bmpCalls += 1;
+          const c = document.createElement('canvas'); c.width = 2; c.height = 2; // a drawable stand-in: the DRAW still runs
+          return Promise.resolve(c);
+        };
+      });
+      const attachOne = async ([name, buffer]) => {
+        const before = await page.evaluate(() => window.__bmpCalls);
+        await ensureMenu(page);
+        const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
+        await chooser.setFiles({ name, mimeType: mime(name), buffer });
+        await page.waitForTimeout(450);
+        const list = await chips(page);
+        const out = { name, calls: (await page.evaluate(() => window.__bmpCalls)) - before, thumb: list.length ? list[0].thumb : null, tile: list.length ? list[0].tile : null };
+        while ((await chips(page)).length) { await page.click('#chat-attachments .composer-attachment-remove'); await page.waitForTimeout(150); }
+        return out;
+      };
+      const decoded = [], skipped = [];
+      for (const fixture of small) decoded.push(await attachOne(fixture));
+      for (const fixture of huge) skipped.push(await attachOne(fixture));
+      await page.evaluate(() => { window.createImageBitmap = window.__origBmp; });
+      for (const r of decoded) {
+        assert.equal(r.calls, 1, `${r.name}: 400x300 is under the cap, so it IS decoded`);
+        assert.match(r.thumb || '', /^data:image\//, `${r.name}: and the thumbnail is drawn (got ${r.tile} tile instead)`);
+      }
+      for (const r of skipped) {
+        assert.equal(r.calls, 0, `${r.name}: 8000x6000 is over the cap, so it is NEVER decoded`);
+        assert.equal(r.thumb, null, `${r.name}: the type tile stands in`);
+        assert.ok(r.tile, `${r.name}: and it is a tile, not an empty chip`);
+      }
     });
 
     await check('S7/D1: the sent bubble carries the attachment card and the model chip shows the engine\'s model', async () => {
