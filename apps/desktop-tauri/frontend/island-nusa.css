@@ -241,6 +241,8 @@ html #capsule:is([data-phase="compact"], [data-compact-disc="true"]) #island::af
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question-asker { gap: 7px; padding: 0 6px; width: fit-content; border-radius: 9px; background: rgba(255,255,255,.12); }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question-asker[data-cli="on"] .dot { display: none; } /* the CLI's own mark replaces the plain dot */
 #question-cli { display: inline-flex; align-items: center; flex: none; }
+/* R3-001: the slot's own `display` is author CSS, so `hidden` needs a rule of its own (the UA `[hidden]` alone is not enough). */
+#question-cli[hidden] { display: none; }
 #question-cli[data-agent="claude-code"] { color: var(--agent-claude); }
 #question-cli[data-agent="codex"] { color: var(--pink); }
 #question-cli[data-agent="pi"] { color: var(--dot-mint-2); }

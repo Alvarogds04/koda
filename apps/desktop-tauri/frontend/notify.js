@@ -137,7 +137,15 @@
     const name = H && typeof H.cliIconFor === 'function' ? H.cliIconFor(agent) : null;
     const glyph = name && H.CLI_PATHS ? H.CLI_PATHS[name] : null;
     if (chip) chip.dataset.cli = glyph ? 'on' : 'off'; // the chip's own dot steps aside for the CLI mark
-    if (!glyph || typeof document.createElementNS !== 'function' || typeof cliEl.replaceChildren !== 'function') { cliEl.hidden = true; return; }
+    if (!glyph || typeof document.createElementNS !== 'function' || typeof cliEl.replaceChildren !== 'function') {
+      // R3-001: an agent this app does not draw clears the slot (mark AND its data-agent), so the PREVIOUS asker's glyph never
+      // stays beside a new one. `hidden` alone is not enough: the slot's own `display` is author CSS, so island-nusa.css pins
+      // `#question-cli[hidden] { display: none }` too.
+      if (typeof cliEl.replaceChildren === 'function') cliEl.replaceChildren();
+      else cliEl.textContent = '';
+      cliEl.dataset.agent = '';
+      cliEl.hidden = true; return;
+    }
     const svg = document.createElementNS(SVGNS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14'); svg.setAttribute('aria-hidden', 'true');
     const path = document.createElementNS(SVGNS, 'path');

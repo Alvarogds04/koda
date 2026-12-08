@@ -53,7 +53,7 @@ const read = r => r.page.evaluate(() => {
       mark: !!e.querySelector('.q-box') ? 'box' : !!e.querySelector('.q-dot') ? 'dot' : null, box: box(e),
     })),
     asker: document.getElementById('question-asker-name').textContent,
-    cli: { hidden: cli.hidden || !cli.getBoundingClientRect().width, agent: cli.dataset.agent || null, d: glyph ? glyph.getAttribute('d') : null, color: cs(cli).color, w: Math.round(cli.getBoundingClientRect().width) },
+    cli: { hidden: cli.hidden || !cli.getBoundingClientRect().width, agent: cli.dataset.agent || null, d: glyph ? glyph.getAttribute('d') : null, color: cs(cli).color, w: Math.round(cli.getBoundingClientRect().width), h: Math.round(cli.getBoundingClientRect().height), display: cs(cli).display, svg: !!cli.querySelector('svg'), children: cli.children.length },
     term: { hidden: term.hidden || !term.getBoundingClientRect().width, label: term.textContent.trim(), ...box(term) },
     freeOpen: !free.hidden, nav: !document.getElementById('question-nav').hidden,
     step: document.getElementById('question-step-header').textContent,
@@ -147,6 +147,24 @@ const calls = r => r.page.evaluate(() => (window.__allCalls || []).map(c => ({ c
         assert.equal(m.cli.hidden, true, `${agent}: no CLI mark (never a broken or generic glyph)`);
       }
     });
+    await atest('S5 CLI icon: an unknown agent after a known one leaves NO stale mark (empty slot, not displayed)', async () => {
+      await feed(r, ask({ agent: 'claude-code', agent_label: 'Claude Code' }), 400);
+      let m = await read(r);
+      assert.equal(m.cli.svg, true, 'Claude\'s mark is painted first');
+      await feed(r, ask({ agent: 'nope', agent_label: 'nope' }), 400);
+      m = await read(r);
+      assert.equal(m.cli.svg, false, 'the previous asker\'s mark is not left beside the new one');
+      assert.equal(m.cli.children, 0, 'the slot holds nothing at all');
+      assert.equal(m.cli.agent, null, 'and remembers no agent');
+      assert.equal(m.cli.display, 'none', 'the slot is not displayed');
+      assert.equal(m.cli.w, 0, 'zero width');
+      assert.equal(m.cli.h, 0, 'zero height');
+      await feed(r, ask({ agent: 'codex', agent_label: 'Codex' }), 400);
+      m = await read(r);
+      assert.equal(m.cli.svg, true, 'a known asker paints its mark again');
+      assert.equal(m.cli.d, HEADER.CLI_PATHS.cliCodex, 'and it is the Codex glyph');
+      assert.equal(m.cli.color, 'rgb(244, 114, 182)', 'in Codex pink');
+    });
     await atest('S5 a real digit key answers the rendered row it names', async () => {
       await feed(r, FAMILIES.single);
       await r.page.waitForTimeout(600); // past the head-change guard
@@ -224,6 +242,12 @@ const calls = r => r.page.evaluate(() => (window.__allCalls || []).map(c => ({ c
       assert.ok(m, 'the CLI mark is painted on the pill');
       assert.equal(m.d, HEADER.CLI_PATHS.cliClaude, 'the registry glyph');
       assert.equal(m.colour, 'rgb(217, 119, 87)', 'Claude orange');
+    });
+    await atest('S5 the toast drops the previous mark when the next asker has none', async () => {
+      await s.page.evaluate(p => window.__emit('question:state', p), ask({ id: uid(8), agent: 'nope', agent_label: 'nope', text: '¿Qué editor preferís?' }));
+      await s.page.waitForTimeout(900);
+      const m = await s.page.evaluate(() => { const c = document.querySelector('#question-toast .q-toast-cli'); return { hidden: c.hidden, svg: !!c.querySelector('svg'), display: getComputedStyle(c).display }; });
+      assert.deepEqual(m, { hidden: true, svg: false, display: 'none' }, 'no stale mark beside the new asker');
     });
   } finally { await s.close(); }
 
