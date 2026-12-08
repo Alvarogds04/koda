@@ -257,7 +257,32 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.deepEqual(built.checked, ['true', 'false'], 'the chosen one is checked');
     });
 
-    await check('D2: a real click on «Adjuntar archivo» opens the page\'s own picker and the file becomes a chip', async () => {
+    await check('D2/R3-001: Right only steps INTO a submenu — on «Adjuntar archivo» it never fires the picker', async () => {
+      await ensureMenu(page);
+      let fired = 0;
+      const onChooser = () => { fired += 1; };
+      page.on('filechooser', onChooser);
+      await page.click('#composer-menu [data-menu-id="attach"]', { trial: true }); // focus without activating
+      await page.evaluate(() => document.querySelector('#composer-menu [data-menu-id="attach"]').focus());
+      const before = await state(page);
+      assert.equal(before.rows[0].focused, true, 'the attach row has the focus');
+      await page.keyboard.press('ArrowRight');
+      await page.waitForTimeout(300);
+      page.off('filechooser', onChooser);
+      assert.equal(fired, 0, 'Right on «Adjuntar archivo» must not open the picker');
+      const after = await state(page);
+      assert.equal(after.menu.hidden, false, 'and the menu stays open');
+      assert.equal(after.rows[0].focused, true, 'with the focus where it was');
+      assert.equal(after.panel, null, 'and no panel was opened');
+      // Enter and Space still activate an ordinary row: the picker opens, the menu closes
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')]);
+      assert.ok(chooser, 'Enter on the attach row opens the picker');
+      await page.waitForTimeout(150);
+      assert.equal((await state(page)).menu.hidden, true);
+      while ((await chips(page)).length) { await page.click('#chat-attachments .composer-attachment-remove'); await page.waitForTimeout(150); }
+    });
+
+        await check('D2: a real click on «Adjuntar archivo» opens the page\'s own picker and the file becomes a chip', async () => {
       await ensureMenu(page);
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
       await page.waitForTimeout(150);
@@ -282,7 +307,33 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(discards, 1, 'the discarded file is named to the daemon');
     });
 
-    await check('S7: an image attachment shows a real thumbnail (a data: URL the page draws), not a document tile', async () => {
+    await check('S7/D1: with no attachments the strip leaves the LAYOUT (not just the «hidden» property) and the card does not move', async () => {
+      await page.waitForTimeout(200);
+      const r = await page.evaluate(() => {
+        const strip = document.getElementById('chat-attachments');
+        const card = document.getElementById('chat-composer');
+        const hidden = strip.hidden;
+        const display = getComputedStyle(strip).display;
+        const box = strip.getBoundingClientRect();
+        const rects = strip.getClientRects().length;
+        const visible = strip.checkVisibility ? strip.checkVisibility() : null;
+        const withStrip = card.getBoundingClientRect().top;
+        const parent = strip.parentNode, next = strip.nextSibling;
+        parent.removeChild(strip);
+        const without = card.getBoundingClientRect().top;
+        parent.insertBefore(strip, next);
+        return { hidden, display, height: box.height, width: box.width, rects, visible, withStrip, without };
+      });
+      assert.equal(r.hidden, true);
+      assert.equal(r.display, 'none', 'an explicit display:none, so [hidden] is honoured');
+      assert.equal(r.height, 0);
+      assert.equal(r.width, 0, 'it occupies no box at all');
+      assert.equal(r.rects, 0);
+      assert.equal(r.visible, false);
+      assert.equal(r.withStrip, r.without, 'the composer sits exactly where it sits with no strip in the DOM');
+    });
+
+        await check('S7: an image attachment shows a real thumbnail (a data: URL the page draws), not a document tile', async () => {
       await ensureMenu(page);
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
       await chooser.setFiles({ name: 'ticket.png', mimeType: 'image/png', buffer: PNG });
@@ -295,6 +346,53 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.deepEqual(box, { w: 40, h: 30 }, 'a 40x30 thumbnail');
       await page.click('#chat-attachments .composer-attachment-remove');
       await page.waitForTimeout(200);
+    });
+
+    await check('S7/R1-001: a picture above the pixel cap is never decoded — the chip keeps its type tile', async () => {
+      await page.evaluate(() => {
+        window.__bmpCalls = 0;
+        window.__origBmp = window.createImageBitmap;
+        window.createImageBitmap = function () { window.__bmpCalls += 1; const args = Array.prototype.slice.call(arguments); return window.__origBmp.apply(window, args); };
+      });
+      const huge = Buffer.from(PNG);
+      huge.writeUInt32BE(8000, 16); huge.writeUInt32BE(6000, 20); // its own header claims 48 MP
+      await ensureMenu(page);
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
+      await chooser.setFiles({ name: 'foto-enorme.png', mimeType: 'image/png', buffer: huge });
+      await page.waitForTimeout(800);
+      const list = await chips(page);
+      assert.equal(list.length, 1, JSON.stringify(list));
+      assert.equal(list[0].tile, 'PNG', 'the type tile stands in');
+      assert.equal(list[0].thumb, null, 'and no thumbnail was drawn');
+      assert.equal(await page.evaluate(() => window.__bmpCalls), 0, 'the 48 MP picture was never decoded (24 MP cap)');
+      await page.click('#chat-attachments .composer-attachment-remove');
+      await page.waitForTimeout(200);
+      await page.evaluate(() => { window.createImageBitmap = window.__origBmp; });
+    });
+
+    await check('S7/R1-001: the chip appears before its thumbnail is ready — the decode never delays the attachment', async () => {
+      await page.evaluate(() => {
+        const orig = window.createImageBitmap;
+        window.createImageBitmap = function () {
+          const args = Array.prototype.slice.call(arguments);
+          return new Promise((resolve, reject) => { window.__releaseBmp = () => orig.apply(window, args).then(resolve, reject); });
+        };
+      });
+      await ensureMenu(page);
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
+      await chooser.setFiles({ name: 'espera.png', mimeType: 'image/png', buffer: PNG });
+      await page.waitForTimeout(600);
+      let list = await chips(page);
+      assert.equal(list.length, 1, 'the chip is on screen while the preview is still pending');
+      assert.equal(list[0].tile, 'PNG', 'with its type tile');
+      assert.equal(list[0].thumb, null, 'and no thumbnail yet');
+      await page.evaluate(() => { if (window.__releaseBmp) window.__releaseBmp(); });
+      await page.waitForTimeout(700);
+      list = await chips(page);
+      assert.match(list[0].thumb || '', /^data:image\//, `the thumbnail swaps in when it is ready: ${list[0].thumb}`);
+      await page.click('#chat-attachments .composer-attachment-remove');
+      await page.waitForTimeout(200);
+      await page.evaluate(() => { window.createImageBitmap = window.__origBmp || window.createImageBitmap; });
     });
 
     await check('S7/D1: the sent bubble carries the attachment card and the model chip shows the engine\'s model', async () => {

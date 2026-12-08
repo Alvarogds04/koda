@@ -33,7 +33,7 @@
       if (!row || typeof row.id !== 'string' || typeof row.label !== 'string') continue;
       const button = doc.createElement('button');
       button.type = 'button';
-      button.className = row.disabled ? 'pm-i pm-set' : 'pm-i';
+      button.className = 'pm-i';
       button.setAttribute('role', 'menuitem');
       button.dataset.menuId = row.id;
       if (row.submenu) {
@@ -43,7 +43,6 @@
         button.setAttribute('aria-controls', 'pm-sub-' + row.id);
         button.dataset.menuSubmenu = 'true';
       }
-      if (row.disabled) button.setAttribute('aria-disabled', 'true');
       const icon = typeof glyph === 'function' ? glyph(row.icon) : null;
       if (icon) { const slot = doc.createElement('span'); slot.className = 'ico'; slot.append(icon); button.append(slot); }
       const label = doc.createElement('span');
@@ -78,7 +77,10 @@
       panel.append(line);
       return panel;
     }
-    // a later unit's data fills `items`: one radio row each, the chosen one checked in green (no source exists today)
+    // R2-001: what a later unit must still add, once a source exists (none does: no list of connected models, no
+    // installed bots): 1) a selection identifier per item and the onSelect payload that carries it; 2) the click and
+    // the Enter/Space activation of a menuitemradio row — this renderer only DRAWS them, they are focusable and inert;
+    // 3) the green check of the current choice. Nothing of that is built here.
     for (const item of items) {
       const button = doc.createElement('button');
       button.type = 'button';
@@ -153,7 +155,7 @@
       if (back) button.focus();
     };
     const activate = row => {
-      if (!row || row.getAttribute('aria-disabled') === 'true') return;
+      if (!row) return;
       // a submenu row opens its side panel — the panel is the row's own business, the menu stays open
       if (row.dataset.menuSubmenu === 'true') { openPanel(row); return; }
       const id = row.dataset.menuId;
@@ -204,7 +206,16 @@
         focusAt(nextIndex(at, list.length, key));
         return;
       }
-      if (key === 'ArrowRight' || key === 'Enter' || key === ' ') {
+      if (key === 'ArrowRight') {
+        // R3-001: Right only steps INTO a submenu. On «Adjuntar archivo» it used to run the row's action, so a stray
+        // Right opened the file picker; Enter and Space are the keys that activate an ordinary row.
+        const row = list[at];
+        if (!row || row.dataset.menuSubmenu !== 'true') return;
+        event.preventDefault();
+        activate(row);
+        return;
+      }
+      if (key === 'Enter' || key === ' ') {
         const row = list[at];
         if (!row) return;
         event.preventDefault();

@@ -905,18 +905,16 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
 #capsule #composer-menu .pm-i .ico svg { width: 14px; height: 14px; }
 #capsule #composer-menu .pm-i .pm-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #capsule #composer-menu .pm-i .pm-l b { font: 600 11.5px/1.2 var(--font-ui); }
-#capsule #composer-menu .pm-i .pm-note { flex: none; font: 500 10px/1.2 var(--font-ui); color: var(--island-muted); }
 #capsule #composer-menu .pm-i .pm-go { flex: none; display: grid; place-items: center; margin-left: 2px; color: var(--island-muted); }
 #capsule #composer-menu .pm-i .pm-go svg { width: 12px; height: 12px; }
-#capsule #composer-menu .pm-i .pm-ck { flex: none; color: var(--go); }
-/* a row with no data yet reads as a setting that cannot be chosen: muted, never hidden */
-#capsule #composer-menu .pm-i.pm-set { color: var(--island-muted); cursor: default; }
-#capsule #composer-menu .pm-i.pm-set b { font-weight: 500; }
 
 /* ── S7: the staged files above the card, one chip per row: type tile (or the image's thumbnail), name over size, × ── */
 /* the strip is the body's own child above the card now: the flex `order: 11` the old in-form strip carried (it was a
    wrapped row INSIDE the form) would send it back under the composer */
 #capsule #chat-attachments { order: 0; display: flex; flex-direction: column; flex-wrap: nowrap; gap: 5px; margin: 0 0 6px; max-height: 96px; }
+/* R3-002: the explicit flex above outranks the [hidden] the page sets, so the strip is switched off by name too: with
+   no attachments it must take no box at all (its bottom margin included), never sit there as an empty 6px band. */
+#capsule #chat-attachments[hidden] { display: none; }
 #capsule .att-ic {
   position: relative; flex: none; display: flex; flex-direction: column; justify-content: flex-end;
   width: 24px; height: 30px; border-radius: 5px; background: #fff; color: #0b0c0e; overflow: hidden;

@@ -906,9 +906,43 @@
   // K3-15 T4a (S7): the image's own thumbnail. A picked file's bytes are in the page, so a small data: URL is
   // drawn here (CSP allows data:, never blob:); a file the OS DROPPED is only a path — no bytes, no preview, the
   // type tile stands in. A 1x1 source keeps the aspect inside 80x60, the chip shows it at 40x30.
+  const PREVIEW_MAX_PIXELS = 24000000; // 24 MP: a phone photo is 12-50 MP and this chip shows it at 40x30
+  /** The pixel size a file declares in its own header, read from the first bytes: no decode, no bitmap, no memory.
+   *  null when the format is not one of the four we can size (its thumbnail is skipped, the type tile stands in). */
+  async function declaredSize(file) {
+    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    const tag = (at, n) => String.fromCharCode(...head.subarray(at, at + n));
+    const u32 = at => ((head[at] << 24) | (head[at + 1] << 16) | (head[at + 2] << 8) | head[at + 3]) >>> 0;
+    const u16 = at => (head[at] << 8) | head[at + 1];
+    if (head.length > 24 && head[0] === 0x89 && tag(1, 3) === 'PNG') return { width: u32(16), height: u32(20) };
+    if (head.length > 10 && tag(0, 3) === 'GIF') return { width: u16(6), height: u16(8) };
+    if (head.length > 30 && tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP') {
+      const kind = tag(12, 4);
+      if (kind === 'VP8X') return { width: 1 + (head[24] | (head[25] << 8) | (head[26] << 16)), height: 1 + (head[27] | (head[28] << 8) | (head[29] << 16)) };
+      if (kind === 'VP8 ') return { width: u16(26) & 0x3fff, height: u16(28) & 0x3fff };
+      if (kind === 'VP8L') { const b = head[21] | (head[22] << 8) | (head[23] << 16) | (head[24] << 24); return { width: 1 + (b & 0x3fff), height: 1 + ((b >> 14) & 0x3fff) }; }
+      return null;
+    }
+    if (head[0] === 0xff && head[1] === 0xd8) { // JPEG: walk the markers up to the first SOFn, which carries the size
+      let at = 2;
+      while (at + 9 < head.length) {
+        if (head[at] !== 0xff) { at += 1; continue; }
+        const marker = head[at + 1];
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: u16(at + 7), height: u16(at + 5) };
+        at += 2 + u16(at + 2);
+      }
+      return null;
+    }
+    return null;
+  }
+
   async function imagePreview(file) {
     try {
       if (typeof createImageBitmap !== 'function' || !file || typeof file.type !== 'string' || !file.type.startsWith('image/')) return '';
+      // R1-001: the chip shows 40x30, so a huge picture is measured from its header first and never decoded at all.
+      const size = await declaredSize(file);
+      if (!size || !size.width || !size.height || size.width * size.height > PREVIEW_MAX_PIXELS) return '';
       const bitmap = await createImageBitmap(file);
       const canvas = document.createElement('canvas');
       canvas.width = 80; canvas.height = 60;
@@ -921,6 +955,14 @@
       const url = canvas.toDataURL('image/jpeg', 0.72);
       return typeof url === 'string' && url.startsWith('data:image/') ? url : '';
     } catch { return ''; } // a picture that cannot be drawn is never a broken chip
+  }
+
+  /** Swap a chip's type tile for its thumbnail once the decode lands (the chip is already on screen by then). */
+  function setPreview(id, url) {
+    const att = attachments.find(other => other.id === id);
+    if (!att || typeof url !== 'string' || !url) return;
+    att.preview = url;
+    renderAttachments();
   }
 
   function addAttachment(att, since, preview) {
@@ -1010,9 +1052,10 @@
       const body = new Uint8Array(header.length + bytes.length);
       body.set(header, 0);
       body.set(bytes, header.length);
-      // the thumbnail is drawn while the daemon stores the file (one round trip, not two)
-      const [preview, stored] = await Promise.all([imagePreview(file), invoke('chat_attach_data', body)]);
-      addAttachment(stored, since, preview);
+      const stored = await invoke('chat_attach_data', body);
+      addAttachment(stored, since, ''); // the chip with its type tile, as soon as the daemon has the file
+      // R1-001: the thumbnail is drawn and swapped in afterwards, so a slow (or refused) decode never delays the chip
+      imagePreview(file).then(url => { if (url) setPreview(stored && stored.id, url); }).catch(() => {});
     } catch (error) {
       refuse(file.name, error);
     } finally {
