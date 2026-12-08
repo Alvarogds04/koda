@@ -282,7 +282,72 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       while ((await chips(page)).length) { await page.click('#chat-attachments .composer-attachment-remove'); await page.waitForTimeout(150); }
     });
 
-        await check('D2: a real click on «Adjuntar archivo» opens the page\'s own picker and the file becomes a chip', async () => {
+        await check('D2/R3-001: a `disabled` row keeps its contract — aria-disabled, the muted look and no action at all', async () => {
+      const r = await page.evaluate(() => {
+        const doc = document, M = window.AbitoComposerMenu;
+        const rows = [
+          { id: 'viva', label: 'Habilitada' },
+          { id: 'apagada', label: 'Apagada', disabled: true },
+          { id: 'panel', label: 'Apagada con panel', submenu: true, disabled: true, items: [] },
+        ];
+        const pure = M.build(doc, rows, null);
+        const of = id => pure.querySelector('[data-menu-id="' + id + '"]');
+        const host = doc.createElement('div');
+        const button = doc.createElement('button');
+        const menu = doc.createElement('div');
+        host.append(button, menu);
+        doc.body.append(host);
+        const picks = [];
+        const api = M.mount({ doc, button, menu, rows, glyph: null, onSelect: id => picks.push(id) });
+        api.open();
+        const row = id => menu.querySelector('[data-menu-id="' + id + '"]');
+        const key = (node, k) => node.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+        const out = {
+          pureDisabled: of('apagada').getAttribute('aria-disabled'),
+          pureClass: of('apagada').getAttribute('class'),
+          pureLive: of('viva').getAttribute('aria-disabled'),
+          mountedDisabled: row('apagada').getAttribute('aria-disabled'),
+          mountedClass: row('apagada').getAttribute('class'),
+          mountedLive: row('viva').getAttribute('aria-disabled'),
+        };
+        // a disabled ordinary row: click, Enter, Space and Right do nothing and the menu stays open
+        row('apagada').focus();
+        row('apagada').click();
+        key(row('apagada'), 'Enter');
+        key(row('apagada'), ' ');
+        out.afterOrdinary = { picks: picks.slice(), open: menu.hidden === false, focused: doc.activeElement === row('apagada') };
+        // a disabled submenu row: Right must not open its panel either
+        row('panel').focus();
+        key(row('panel'), 'ArrowRight');
+        row('panel').click();
+        out.afterSubmenu = { picks: picks.slice(), open: menu.hidden === false, focused: doc.activeElement === row('panel'), panel: !!menu.querySelector('.pm-sub'), expanded: row('panel').getAttribute('aria-expanded') };
+        // and an enabled row still works: Enter picks it and the menu closes
+        row('viva').focus();
+        key(row('viva'), 'Enter');
+        out.afterLive = { picks: picks.slice(), open: menu.hidden === false };
+        api.close();
+        host.remove();
+        return out;
+      });
+      assert.equal(r.pureDisabled, 'true', 'build() marks a disabled row');
+      assert.match(r.pureClass || '', /\bpm-set\b/, 'and gives it the muted look');
+      assert.equal(r.pureLive, null);
+      assert.equal(r.mountedDisabled, 'true');
+      assert.match(r.mountedClass || '', /\bpm-set\b/);
+      assert.equal(r.mountedLive, null, 'an enabled row is untouched');
+      assert.deepEqual(r.afterOrdinary.picks, [], 'click/Enter/Space never reach onSelect');
+      assert.equal(r.afterOrdinary.open, true, 'the menu stays open');
+      assert.equal(r.afterOrdinary.focused, true, 'with the focus where it was');
+      assert.deepEqual(r.afterSubmenu.picks, []);
+      assert.equal(r.afterSubmenu.panel, false, 'Right never opens a disabled row\'s panel');
+      assert.equal(r.afterSubmenu.expanded, 'false');
+      assert.equal(r.afterSubmenu.open, true);
+      assert.equal(r.afterSubmenu.focused, true);
+      assert.deepEqual(r.afterLive.picks, ['viva'], 'an enabled row still picks');
+      assert.equal(r.afterLive.open, false, 'and closes the menu');
+    });
+
+    await check('D2: a real click on «Adjuntar archivo» opens the page\'s own picker and the file becomes a chip', async () => {
       await ensureMenu(page);
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-menu-id="attach"]')]);
       await page.waitForTimeout(150);

@@ -33,8 +33,12 @@
       if (!row || typeof row.id !== 'string' || typeof row.label !== 'string') continue;
       const button = doc.createElement('button');
       button.type = 'button';
-      button.className = 'pm-i';
+      // R3-001 (T4b regression): `disabled` is part of this module's descriptor contract. A disabled row is drawn
+      // muted and declared aria-disabled, stays focusable (arrow navigation walks over it, as ARIA menus do) and
+      // never acts: no onSelect, no panel. The next unit's data-less rows rely on exactly this.
+      button.className = row.disabled === true ? 'pm-i pm-set' : 'pm-i';
       button.setAttribute('role', 'menuitem');
+      if (row.disabled === true) button.setAttribute('aria-disabled', 'true');
       button.dataset.menuId = row.id;
       if (row.submenu) {
         // REG-001: the popup is a MENU only once it holds menuitems; as a group the trigger is a disclosure.
@@ -155,7 +159,7 @@
       if (back) button.focus();
     };
     const activate = row => {
-      if (!row) return;
+      if (!row || row.getAttribute('aria-disabled') === 'true') return; // a disabled row never acts, and the menu stays
       // a submenu row opens its side panel — the panel is the row's own business, the menu stays open
       if (row.dataset.menuSubmenu === 'true') { openPanel(row); return; }
       const id = row.dataset.menuId;

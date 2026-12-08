@@ -906,6 +906,8 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
 #capsule #composer-menu .pm-i .pm-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 #capsule #composer-menu .pm-i .pm-l b { font: 600 11.5px/1.2 var(--font-ui); }
 #capsule #composer-menu .pm-i .pm-go { flex: none; display: grid; place-items: center; margin-left: 2px; color: var(--island-muted); }
+/* a row the descriptor declares disabled: muted and inert, never hidden (it stays focusable, as ARIA menus keep them) */
+#capsule #composer-menu .pm-i.pm-set { color: var(--island-muted); cursor: default; }
 #capsule #composer-menu .pm-i .pm-go svg { width: 12px; height: 12px; }
 
 /* ── S7: the staged files above the card, one chip per row: type tile (or the image's thumbnail), name over size, × ── */
