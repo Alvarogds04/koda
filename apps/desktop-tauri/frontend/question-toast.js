@@ -327,7 +327,11 @@ function mount(T) {
     const H = window.AbitoIslandHeader;
     const name = H && typeof H.cliIconFor === 'function' ? H.cliIconFor(agent) : null;
     const glyph = name && H.CLI_PATHS ? H.CLI_PATHS[name] : null;
-    if (!glyph || typeof doc.createElementNS !== 'function' || typeof cli.replaceChildren !== 'function') { cli.replaceChildren(); cli.hidden = true; return; } // R3-001: never leave the previous asker's mark behind
+    if (!glyph || typeof doc.createElementNS !== 'function' || typeof cli.replaceChildren !== 'function') { // R3-001: never leave the previous asker's mark behind
+      if (typeof cli.replaceChildren === 'function') cli.replaceChildren(); // mirrors notify.js: a DOM without it clears through textContent
+      else cli.textContent = '';
+      cli.hidden = true; return;
+    }
     const svg = sv('svg', { viewBox: '0 0 24 24', width: '13', height: '13', 'aria-hidden': 'true' });
     svg.append(sv('path', { d: glyph, fill: 'none', stroke: 'currentColor', 'stroke-width': String((H.STROKE && H.STROKE[name]) || 1.6),
       'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
