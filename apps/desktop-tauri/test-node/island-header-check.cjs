@@ -18,6 +18,19 @@ test('the only prefs verbs the header can send are the existing sound ones', () 
   for (const p of [{ sound: true }, { sound: false }]) assert.ok(['sound_on', 'sound_off'].includes(H.soundView(p).action));
 });
 
+test('K3-15 T3b: the CLI registry — three own glyphs in ICON_NAMES, each with a size and a stroke, mapped from the agent slug', () => {
+  for (const name of ['cliClaude', 'cliCodex', 'cliPi']) {
+    assert.ok(H.ICON_NAMES.includes(name), `${name} is part of the closed allowlist`);
+    assert.equal(typeof H.CLI_PATHS[name], 'string', `${name} has its own path (never a brand logo, never data)`);
+    assert.ok(!/[<>]/.test(H.CLI_PATHS[name]), `${name} is a plain path on the 24px grid`);
+    assert.ok(H.STROKE[name] > 0, `${name} is stroked with currentColor`);
+    assert.ok(new RegExp(`${name}: \\d+`).test(read('island-header.js')), `${name} has a size`);
+  }
+  assert.equal(new Set(Object.values(H.CLI_PATHS)).size, 3, 'three distinct glyphs');
+  assert.equal(H.cliIconFor('claude-code'), 'cliClaude'); assert.equal(H.cliIconFor('codex'), 'cliCodex'); assert.equal(H.cliIconFor('pi'), 'cliPi');
+  for (const bad of ['opencode', 'gemini', 'nope', '', null, undefined, 7, {}]) assert.equal(H.cliIconFor(bad), null, `no glyph for ${JSON.stringify(bad)}`);
+});
+
 test('markup: home / chat / + on the left, gear / mute on the right, each with an accessible name, drawn from Coucou icon names', () => {
   const html = read('index.html');
   const header = html.slice(html.indexOf('<header id="island-header"'), html.indexOf('</header>', html.indexOf('<header id="island-header"')));

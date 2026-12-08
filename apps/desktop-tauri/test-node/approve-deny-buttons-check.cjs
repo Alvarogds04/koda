@@ -76,9 +76,8 @@ const readPair = (page, sel) => page.evaluate(s => {
 }, sel);
 
 /** The shared half of the idiom: tokens, compact face, radius, semantics — identical on every surface.
- *  `order` is the one place the toast deviates: its reading order (Aprobar left, Rechazar right, «1.» then «2.») is pinned by
- *  question-toast-sileo-check, which is outside this task's edit surfaces, so that one surface keeps its order and only takes
- *  the role colours. The test says so out loud instead of hiding it.
+ *  `order` is skipped for the toast only because its pair is measured by its own test below (Rechazar left, Aprobar right,
+ *  «1.» then «2.», pinned too by question-toast-sileo-check).
  *  `hit` is the 44px island hit area: the toast's own 32px pill is its pinned size (its 44px ring lives on ::after). */
 function assertIdiom(name, m, { find = 'deny', order = true, hit = true } = {}) {
   assert.ok(m.deny && m.allow, `${name}: both decision buttons exist`);
@@ -228,7 +227,7 @@ function assertRoleColours(name, m) {
   });
 
   // ── 3. the question toast, outside the island (#question-toast-actions) ──────────────────────────────────────────────────
-  await test('S4 question toast: the decision pair is red/green and compact (its left/right order is pinned by question-toast-sileo-check)', async () => {
+  await test('S4 question toast: the pair is red/green and compact, with Rechazar on the LEFT and Aprobar on the RIGHT like every other surface', async () => {
     const r = await H.open({ question: 'plain', quick: true });
     try {
       await r.page.evaluate(() => window.__islandSetState('compact'));
@@ -239,7 +238,7 @@ function assertRoleColours(name, m) {
       const m = await readPair(r.page, { deny: '#question-toast-actions .q-toast-reject', allow: '#question-toast-actions .q-toast-approve', body: '#question-toast-actions' });
       assert.equal(await r.page.evaluate(() => document.getElementById('question-toast-actions').hidden), false, 'the toast offers its decision');
       assertIdiom('question toast', m, { order: false, hit: false });
-      assert.ok(m.allow.r <= m.deny.l + 0.5, 'question toast: keeps its pinned reading order (Aprobar, then Rechazar) — see question-toast-sileo-check');
+      assert.ok(m.deny.r <= m.allow.l + 0.5, 'question toast: Rechazar, then Aprobar — the same pair as every other surface');
       assertRoleColours('question toast', m);
       assert.equal(m.deny.face.text, m.tokens.red, 'question toast: the deny label is the red token');
       assert.equal(m.allow.face.text, m.tokens.go, 'question toast: the allow label is the green token');

@@ -21,11 +21,25 @@
       ? { on: true, icon: 'speakerOn', label: 'Silenciar', pressed: false, action: 'sound_off' }
       : { on: false, icon: 'speakerOff', label: 'Activar sonido', pressed: true, action: 'sound_on' };
   }
-  /** The closed icon names the header may draw (the paths come from the vendored module, never from the page). */
-  const ICON_NAMES = Object.freeze(['house', 'bubble', 'plus', 'gear', 'speakerOn', 'speakerOff', 'chevronUp', 'stack']);
+  /** The closed icon names the header may draw (the paths come from the vendored module, never from the page).
+   *  K3-15 T3b (S5): the three CLI glyphs join the same closed registry (see CLI_PATHS below). */
+  const ICON_NAMES = Object.freeze(['house', 'bubble', 'plus', 'gear', 'speakerOn', 'speakerOff', 'chevronUp', 'stack', 'cliClaude', 'cliCodex', 'cliPi']);
   /** Coucou draws chevrons as strokes (views.ts foldButton: svg(ICONS.chevronUp, 8, {stroke: 2.4})); every other glyph is a fill. */
-  const STROKE = Object.freeze({ chevronUp: 2.4 });
-  return { soundView, ICON_NAMES, STROKE };
+  const STROKE = Object.freeze({ chevronUp: 2.4, cliClaude: 1.6, cliCodex: 1.6, cliPi: 1.6 });
+  /** K3-15 T3b (S5, human: «Me gustaria que tenga sus iconos de acorde al CLI»): WHO asked is shown with the CLI's own
+   *  mark. Three small neutral monochrome glyphs of our own — a six-ray star, a prompt caret and a «π» — drawn with
+   *  currentColor on this registry's 24px grid. Original shapes: never a brand logo, nothing from the data. */
+  const CLI_PATHS = Object.freeze({
+    cliClaude: 'M12 3.5v17M4.6 7.75l14.8 8.5M19.4 7.75l-14.8 8.5', // six-ray star
+    cliCodex: 'M4.5 7.5l5 4.5-5 4.5M12.5 16.5h7', // a prompt caret and its line
+    cliPi: 'M4.5 8h15M8.5 8v10.5M15.5 8v10.5', // the «π» mark
+  });
+  // The asker's slug -> its CLI glyph, with the same closed slug grammar the question views already normalise
+  // (notify-view AGENT_SLUG: 'claude-code', 'codex', 'pi'). Any other agent — OpenCode, Gemini, an unknown one — has no
+  // glyph of its own, so no glyph is drawn (never a broken or generic mark in its place).
+  const CLI_AGENT = Object.freeze({ 'claude-code': 'cliClaude', codex: 'cliCodex', pi: 'cliPi' });
+  const cliIconFor = slug => (typeof slug === 'string' && Object.prototype.hasOwnProperty.call(CLI_AGENT, slug) ? CLI_AGENT[slug] : null);
+  return { soundView, ICON_NAMES, STROKE, CLI_PATHS, CLI_AGENT, cliIconFor };
 });
 
 function mount(api) {
@@ -42,15 +56,18 @@ function mount(api) {
   let ICONS = null;
 
   function draw(slot, name, size) {
-    if (!ICONS || !api.ICON_NAMES.includes(name) || typeof ICONS[name] !== 'string') return;
+    if (!api.ICON_NAMES.includes(name)) return;
+    // the vendored module's glyphs first, then this registry's own (the CLI marks); anything else draws nothing
+    const d = ICONS && typeof ICONS[name] === 'string' ? ICONS[name] : api.CLI_PATHS[name];
+    if (!d) return;
     const svg = doc.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', String(size)); svg.setAttribute('height', String(size)); svg.setAttribute('aria-hidden', 'true');
-    const path = doc.createElementNS(NS, 'path'); path.setAttribute('d', ICONS[name]);
+    const path = doc.createElementNS(NS, 'path'); path.setAttribute('d', d);
     if (api.STROKE[name]) { path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor'); path.setAttribute('stroke-width', String(api.STROKE[name])); path.setAttribute('stroke-linecap', 'round'); path.setAttribute('stroke-linejoin', 'round'); }
     else path.setAttribute('fill', 'currentColor');
     svg.append(path); slot.replaceChildren(svg);
   }
-  const SIZE = { house: 13, bubble: 13, plus: 13, gear: 14, speakerOn: 14, speakerOff: 14, chevronUp: 8, stack: 13 };
+  const SIZE = { house: 13, bubble: 13, plus: 13, gear: 14, speakerOn: 14, speakerOff: 14, chevronUp: 8, stack: 13, cliClaude: 14, cliCodex: 14, cliPi: 14 };
   const paint = () => { for (const slot of doc.querySelectorAll('[data-cc-icon]')) draw(slot, slot.dataset.ccIcon, SIZE[slot.dataset.ccIcon] || 14); };
 
   const mute = doc.getElementById('toggle-sound');

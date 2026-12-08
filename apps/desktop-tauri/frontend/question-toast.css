@@ -41,7 +41,10 @@
 .q-toast-header { position: absolute; z-index: 20; left: 0; top: 0; display: flex; align-items: center; justify-content: center; gap: 8px; height: var(--sileo-height); padding: 6px 8px; max-width: 100%; box-sizing: border-box; overflow: hidden; animation: q-toast-header-in var(--sileo-duration) var(--sileo-spring-easing) both; }
 /* T6: hanging above the disc, the pill sits on the toast box's BOTTOM edge — the one that touches the disc — and the body grows up from it */
 .q-toast[data-edge="bottom"] .q-toast-header { top: auto; bottom: 0; }
-.q-toast-badge { order: 0; } .q-toast-dot { order: 1; } .q-toast-title { order: 2; } .q-toast-queue { order: 3; }
+.q-toast-badge { order: 0; } .q-toast-dot { order: 1; } .q-toast-cli { order: 2; } .q-toast-title { order: 3; } .q-toast-queue { order: 4; }
+/* S5 (K3-15 T3b): the asking CLI's own mark, in the asker's colour (the toast's own accent), right after the dot */
+.q-toast-cli { display: flex; flex: none; align-items: center; color: var(--q-accent, #4d9fff); }
+.q-toast-cli[hidden] { display: none; }
 .q-toast-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--q-accent, #4d9fff); box-shadow: 0 0 8px var(--q-accent, #4d9fff); }
 .q-toast-badge { display: flex; width: 28px; height: 28px; flex: none; align-items: center; justify-content: center; padding: 0; box-sizing: border-box; border-radius: 9999px; color: var(--q-title, #fff); background: color-mix(in oklch, var(--q-title, #fff) 20%, transparent); }
 /* isla-cualquier-lado S7/S5 (T6): the badge is KODA, the same sprite/skin the folded disc draws — never the green clay Abito figure
@@ -130,22 +133,24 @@ html[data-motion="reduce"] .q-toast-progress { animation: none; transform: none;
   box-sizing: border-box; padding: 0 16px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 32px; gap: 8px; align-items: center;
 }
 .q-toast-actions[hidden] { display: none; }
-/* SN1: the reference's numbered rows, side by side (the 56px body has room for ONE row of 32px under the text line): «1. Aprobar» left, «2. Rechazar» right.
-   DOM order stays reject, approve (handlers and tests); the grid cell places them. */
+/* SN1: the reference's numbered rows, side by side (the 56px body has room for ONE row of 32px under the text line).
+   K3-15 S4 (human, 6-dic: «como he dicho antes de como tienen que ser entre permitir y denegar en todas las pantallas»): the toast
+   shows the SAME pair as every other surface — Rechazar (red) on the LEFT, Aprobar (green) on the RIGHT — so the two grid cells swap
+   and the decorative ordinals follow the reading order («1.» left, «2.» right); the toast has no digit shortcut, so no key moves. */
 .q-toast-act {
   position: relative; grid-row: 1; height: 32px; min-width: 0; padding: 0 10px 0 32px; box-sizing: border-box; border-radius: 16px; cursor: pointer; text-align: left;
   font: 600 12px/16px var(--font, system-ui, sans-serif); letter-spacing: 0; white-space: nowrap; background: transparent;
 }
 .q-toast-act::after { content: ""; position: absolute; inset: -6px -2px; } /* 44px hit area around the 32px control */
-.q-toast-approve { grid-column: 1; color: var(--go, #b8ff2e); background: color-mix(in srgb, var(--go, #b8ff2e) 8%, transparent); border: 1px solid var(--go, #b8ff2e); }
+.q-toast-approve { grid-column: 2; color: var(--go, #b8ff2e); background: color-mix(in srgb, var(--go, #b8ff2e) 8%, transparent); border: 1px solid var(--go, #b8ff2e); }
 /* K3-15 S4 (human, 6-dic: «que sea rojo y verde… en todas las pantallas»): the negative control of the pair wears the app's
    red token, so the toast says «no» the same colour the permission card and the approval question do. */
-.q-toast-reject { grid-column: 2; color: var(--red-11, #ff5c75); background: color-mix(in srgb, var(--red-11, #ff5c75) 8%, transparent); border: 1px solid var(--red-11, #ff5c75); }
+.q-toast-reject { grid-column: 1; color: var(--red-11, #ff5c75); background: color-mix(in srgb, var(--red-11, #ff5c75) 8%, transparent); border: 1px solid var(--red-11, #ff5c75); }
 .q-toast-viewall { grid-column: 1 / -1; justify-self: center; min-width: 120px; padding: 0 14px; text-align: center; }
 .q-toast-ord { position: relative; z-index: 2; grid-row: 1; align-self: center; justify-self: start; margin-left: 13px; pointer-events: none; font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .q-toast-ord[hidden] { display: none; }
-.q-toast-ord-approve { grid-column: 1; color: var(--go, #b8ff2e); }
-.q-toast-ord-reject { grid-column: 2; color: var(--red-11, #ff5c75); }
+.q-toast-ord-approve { grid-column: 2; color: var(--go, #b8ff2e); }
+.q-toast-ord-reject { grid-column: 1; color: var(--red-11, #ff5c75); }
 .q-toast-act:hover:not(:disabled) { filter: brightness(1.08); }
 .q-toast-act:focus-visible { outline: 2px solid #fff; outline-offset: 1px; } /* the reference's focus ring: the border keeps its colour, a white ring surrounds it */
 .q-toast-act:disabled { opacity: .5; cursor: default; }

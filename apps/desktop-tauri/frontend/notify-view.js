@@ -547,8 +547,8 @@
     const t = typeof text === 'string' ? text : '';
     return { picked: !item.multiSelect && t.trim() ? [] : draft.picked, text: t, other: draft.other || t.trim().length > 0 };
   }
-  const OTHER_LABEL = 'Otra cosa…';
-  // The vertical list the card draws: «1. label» (description below, smaller), then «N. Otra cosa…» last when free text is allowed.
+  const OTHER_LABEL = 'Otra'; // K3-15 T3b (S5): the last row, in the human's own word («una «Otra» free-text row»)
+  // The vertical list the card draws: a number tile + «label» (description below, smaller), then «N. Otra» last when free text is allowed.
   function optionRows(item, draft) {
     const control = item.multiSelect ? 'checkbox' : 'row';
     const rows = item.options.map((o, i) => ({ kind: 'option', index: o.index, number: i + 1, label: o.label, description: o.description || '',
@@ -556,6 +556,15 @@
     if (item.allowFreeText) rows.push({ kind: 'other', index: -1, number: rows.length + 1, label: OTHER_LABEL, description: '', checked: draft.other, control });
     return { rows, showText: !!item.allowFreeText && draft.other };
   }
+  // ---- S5 (K3-15 T3b): «Ver en la terminal» ---------------------------------------------------------------
+  // The finished-notice card already shows the agent's terminal through the closed host verb `focus_host` ({target:'terminal',
+  // origin:'notice', id}). A question reuses that SAME verb and payload shape with the host's own `origin:'pending'` selector
+  // and the question's id (focushost.rs OriginKind::Pending → transport.origin_for): no new command, no new capability, and no
+  // process identity ever leaves the page. The host admits exactly its own 36-char id grammar there (focushost.rs origin_uuid),
+  // and an island-agent ask (the chat lane) has no terminal origin at all — so there is no request and the page draws no button.
+  const HOST_ORIGIN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const terminalRequest = n => (n && typeof n.id === 'string' && !chatSourced(n) && HOST_ORIGIN_ID.test(n.id)
+    ? { target: 'terminal', origin: 'pending', id: n.id } : null);
   const singleItem = n => ({ header: '', text: n.text, options: n.options, multiSelect: false, allowFreeText: n.allowFreeText });
   const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
   const textFits = (text, max) => typeof text === 'string' && text.trim().length > 0 && !CONTROL.test(text) && Array.from(text).length <= max;
@@ -661,7 +670,7 @@
   // L5: a click on the blobs column while «Recibida» (the question outcome) shows ends the outcome early; nothing else is dismissible this way.
   const outcomeDismissible = d => !!d && d.question === 'outcome';
 
-  return { projectLabel, outcomeDismissible, sizeSync, optionRows, singleItem, toggleOther, OTHER_LABEL, newDraft, toggleOption, setDraftText, textFits, draftAnswered, itemPayload, multiView, manyPayload, formStart, formReduce, formView, formPayload, keyIntent, windowHeightFor, questionLayout, textareaHeight, QUESTION_MAX_ISLAND_H, QUESTION_MIN_CARD_H, replyIsCurrent, regressesToSent, MAX_OPTIONS, SOUND_ENABLED_DEFAULT, fromPending, askedBy, askerName, askerLine, queueLabel, whoSays, headAnnouncement, nextAnnouncement, hiddenExpired, hiddenExpiredAnnouncement, agentLabel, trusted, openPayload, onScreen, optionForKey, expired, expiryWord, fraction,
+  return { projectLabel, terminalRequest, HOST_ORIGIN_ID, outcomeDismissible, sizeSync, optionRows, singleItem, toggleOther, OTHER_LABEL, newDraft, toggleOption, setDraftText, textFits, draftAnswered, itemPayload, multiView, manyPayload, formStart, formReduce, formView, formPayload, keyIntent, windowHeightFor, questionLayout, textareaHeight, QUESTION_MAX_ISLAND_H, QUESTION_MIN_CARD_H, replyIsCurrent, regressesToSent, MAX_OPTIONS, SOUND_ENABLED_DEFAULT, fromPending, askedBy, askerName, askerLine, queueLabel, whoSays, headAnnouncement, nextAnnouncement, hiddenExpired, hiddenExpiredAnnouncement, agentLabel, trusted, openPayload, onScreen, optionForKey, expired, expiryWord, fraction,
     SAFE_ID, CHAT_ASK_MS, CHAT_MAX_OPTIONS, CHAT_MAX_PICKS, CHAT_ANSWER_UNITS, CHAT_ANSWER_TOO_LONG, chatAskPending, createChatChannel,
     answeredChatAsks, chatReply, chatReplyProblem, pickedLabels,
     outcomeView, phase, soundFor, outcomeEvent, createCueLimiter, createRevealGate, createFinishedCycle, FINISHED_MS, revealAction, NOTICE_SEEN_MAX, utf8Bytes, textWord, canSendText };

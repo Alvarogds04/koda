@@ -598,11 +598,11 @@ test('«Otra cosa…»: opening reveals the field, closing (Esc / un-ticking) di
   assert.deepEqual(N.toggleOther({ ...itemSingle, allowFreeText: false }, D()), D(), 'a question without free text has no «Otra cosa»');
   assert.deepEqual(N.setDraftText({ ...itemSingle, allowFreeText: false }, D(), 'x'), D(), 'and refuses text');
 });
-test('optionRows: a vertical numbered list, label with its description, and «N. Otra cosa…» LAST only when free text is allowed', () => {
+test('optionRows: a vertical numbered list, label with its description, and «N. Otra» LAST only when free text is allowed', () => {
   const item = { multiSelect: false, allowFreeText: true, options: [{ index: 0, key: '1', label: 'Café', description: 'con leche' }, { index: 1, key: '2', label: 'Té', description: '' }] };
   const v = N.optionRows(item, D([1]));
   assert.deepEqual(v.rows.map(r => [r.kind, r.number, r.label, r.description, r.checked]), [
-    ['option', 1, 'Café', 'con leche', false], ['option', 2, 'Té', '', true], ['other', 3, 'Otra cosa…', '', false]]);
+    ['option', 1, 'Café', 'con leche', false], ['option', 2, 'Té', '', true], ['other', 3, 'Otra', '', false]]);
   assert.equal(v.showText, false);
   assert.equal(N.optionRows(item, D([], 'hola', true)).showText, true, 'selecting «Otra cosa» reveals the growing textarea');
   assert.equal(N.optionRows(item, D([], 'hola', true)).rows[2].checked, true);
@@ -653,10 +653,10 @@ test('multi-select: «Hecho» needs >= 1 option or text; the payload is answer_m
   assert.equal(N.manyPayload(noText, D([1], 'nota', true)), null, 'a question without free text refuses text');
   assert.equal(N.manyPayload(N.fromPending(formP()), D([0])), null, 'not for a form');
 });
-test('plain single question: the rows come from the question itself; a row answers at once, «Otra cosa…» only opens the field', () => {
+test('plain single question: the rows come from the question itself; a row answers at once, «Otra» only opens the field', () => {
   const n = N.fromPending(pend({ options: [opt(0, 'Café'), opt(1, 'Té')], allow_free_text: true }));
   const v = N.optionRows(N.singleItem(n), D());
-  assert.deepEqual(v.rows.map(r => r.label), ['Café', 'Té', 'Otra cosa…']);
+  assert.deepEqual(v.rows.map(r => r.label), ['Café', 'Té', 'Otra']);
   const closed = N.fromPending(pend({ options: [opt(0, 'Café'), opt(1, 'Té')] }));
   assert.deepEqual(N.optionRows(N.singleItem(closed), D()).rows.map(r => r.label), ['Café', 'Té']);
   assert.deepEqual(N.singleItem(n), { header: '', text: n.text, options: n.options, multiSelect: false, allowFreeText: true });
