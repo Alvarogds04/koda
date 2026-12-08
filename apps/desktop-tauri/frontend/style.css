@@ -397,12 +397,15 @@ html[data-motion="full"] #chat-state[data-kind="busy"] .ico svg, html[data-motio
 #chat-log li.user { margin-left: 0; padding: 8px 12px; border-radius: 12px 12px 4px 12px; background: var(--bubble); color: var(--island-ink); width: fit-content; max-width: 88%; align-self: flex-end; }
 #chat-log li.assistant { max-width: 100%; color: var(--island-ink); }
 /* K2-05 attachments (Gentle Dot `message-attachments`): the files a message carried, as chips
-   under the user's bubble (right-aligned with it): name + size, text only, never a link. */
+   under the user's bubble (right-aligned with it): name + size, text only, never a link.
+   K3-15 T4a (S7, design 04 «adjuntos»): one padded block holds the card(s) — the type tile, the name over
+   its size — in the same language as the composer's chips. */
 #chat-log li.attachments { align-self: flex-end; max-width: 88%; white-space: normal; }
-#chat-log .message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0; padding: 0; list-style: none; }
-#chat-log .message-attachment { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 28px; margin: 0; padding: 0 10px; border-radius: 10px; background: var(--surface); font: 400 var(--fs-caption)/1.2 var(--font-ui); color: var(--island-ink); }
-#chat-log .message-attachment-name { min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#chat-log .message-attachment-size { color: var(--island-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#chat-log .message-attachments { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 6px; border-radius: 16px; background: rgba(255, 255, 255, .1); list-style: none; }
+#chat-log .message-attachment { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; align-items: center; column-gap: 8px; min-width: 0; max-width: 252px; margin: 0; padding: 0; border-radius: 0; background: none; font: 400 var(--fs-caption)/1.2 var(--font-ui); color: var(--island-ink); }
+#chat-log .message-attachment .att-ic { grid-row: 1 / 3; }
+#chat-log .message-attachment-name { grid-row: 1; grid-column: 2; min-width: 0; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px/1.3 var(--font-ui); color: var(--island-ink); }
+#chat-log .message-attachment-size { grid-row: 2; grid-column: 2; color: var(--island-muted); font: 400 10.5px/1.3 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
 #chat-log li.note, #chat-log li.error { display: flex; align-items: center; gap: 6px; font: 600 12px/1.2 var(--font-ui); color: var(--island-muted); white-space: normal; }
 #chat-log li.note .ico svg, #chat-log li.error .ico svg { width: 16px; height: 16px; }
 #chat-log li.error { color: var(--red-11); }
@@ -819,6 +822,134 @@ body { color: var(--ink); -webkit-font-smoothing: antialiased; }
 #settings-body { padding-right: 2px; }
 #settings-hint { text-wrap: pretty; }
 html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-header button { transition: none; scale: 1; }
+
+/* ══ K3-15 T4a · S6/S7 — Clave 04's composer, «+» menu and attachments ═══════════════════════════════════════════════
+   Reference: design/isla-consola/04-visual-permisos-y-chat.html (D1 composer, D2 «+» menu, «adjuntos»). The human's
+   words: «Mejora el diseño de esto, lo quiero igual que claude», «esto de color verde y muestrame tambien los submenu
+   … que sera, adjuntos, modelo o Abitobot», «esto prefiero un listado de un menu», «Adjuntos que se vea mucho mejor».
+   ONE card: the draft on top, one 30px bar under it («+», spacer, model chip, mic, send). The 44px hit rings and the
+   28px visual discs are the T6.1 pattern the vendored island.css draws and stay as they are — what changes here is the
+   CARD around them and the colour of the two primary discs (green --go, --faint while nothing can be sent).
+   Every rule is scoped under #capsule: island.css loads AFTER this file, so the chat's own look is only reachable with
+   one extra id. Radii, surfaces and type sizes are the artboard's. */
+#capsule #chat-composer {
+  display: flex; flex-direction: column; align-items: stretch; gap: 5px;
+  padding: 8px 8px 7px; border-radius: 18px; margin: 6px 0 0;
+  background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
+  /* the card is its own stacking context (the body raises every child with z-index 1) and the menu it opens is a
+     popover over the chat's header (absolute, z-index 3): the card has to sit above it while the menu is out. */
+  z-index: 5;
+}
+#capsule #chat-composer:focus-within { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .55); }
+#capsule #chat-composer #chat-input {
+  flex: none; min-height: 30px; padding: 1px 2px 0; border: 0; border-radius: 0; background: transparent;
+  font: 400 12.5px/1.35 var(--font-ui);
+}
+/* the card's ring IS the field's focus: a second white outline inside it would draw two */
+#capsule #chat-composer #chat-input:focus-visible { outline: none; }
+#capsule #composer-bar { display: flex; align-items: center; gap: 6px; min-height: 30px; margin: 0 0 0 2px; }
+#capsule #composer-bar .composer-spacer { flex: 1; }
+/* the 44px hit boxes hang 7px out of the 30px bar (the same trick island.css uses for #chat-history-controls) */
+#capsule #chat-composer .round { margin: -7px 0; }
+#capsule #chat-composer .round .ico svg { width: 15px; height: 15px; }
+#capsule #chat-composer #chat-plus::after { inset: 7px; border-radius: 50%; border: 0; background: var(--go); }
+#capsule #chat-composer #chat-plus { color: #0b0c0e; }
+#capsule #chat-composer #chat-plus:hover::after,
+#capsule #chat-composer #chat-plus[aria-expanded="true"]::after { background: color-mix(in srgb, var(--go) 82%, #fff); }
+#capsule #chat-composer #chat-plus:active { scale: .94; }
+#capsule #chat-composer #chat-send::after { inset: 7px; border: 0; border-radius: 50%; background: var(--go); opacity: 1; }
+#capsule #chat-composer #chat-send { color: #0b0c0e; }
+#capsule #chat-composer #chat-send:hover:not(:disabled)::after { background: color-mix(in srgb, var(--go) 82%, #fff); }
+#capsule #chat-composer #chat-send:active:not(:disabled) { scale: .94; }
+#capsule #chat-composer #chat-send:disabled::after { background: var(--faint); opacity: 1; }
+#capsule #chat-composer #chat-send:disabled { color: var(--island-muted); }
+/* the microphone is the green glyph alone (artboard: no disc behind it) */
+#capsule #chat-composer #chat-mic { color: var(--go); }
+#capsule #chat-composer #chat-mic::after { inset: 0; background: transparent; }
+/* the engine's read-only model, dressed as the bar's chip: no button, no picker */
+#capsule #chat-model-line {
+  display: inline-flex; align-items: center; flex: none; max-width: 40%; height: 24px; margin: 0; padding: 0 8px;
+  border-radius: 12px; background: rgba(255, 255, 255, .09); color: var(--island-muted);
+  font: 600 10.5px/1 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#capsule #chat-model-line[hidden] { display: none; }
+
+/* ── D2: the «+» menu, a LIST above the card (composer-menu.js builds it; nothing here decides a row) ── */
+#capsule #composer-menu {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 20;
+  display: flex; flex-direction: row; align-items: flex-start; gap: 6px;
+  padding: 6px; border-radius: 14px; background: var(--card-bg);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 18px 40px rgba(0, 0, 0, .6);
+}
+#capsule #composer-menu[hidden] { display: none; }
+#capsule #composer-menu .pm-main { display: flex; flex-direction: column; gap: 1px; width: 150px; flex: none; }
+/* a row 24 tall: icon, the label column (name over its sub-line), a muted note and the green check */
+#capsule #composer-menu .pm-i {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 24px; padding: 2px 7px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--island-ink);
+  font: 500 11.5px/1.2 var(--font-ui); text-align: left; cursor: pointer;
+}
+#capsule #composer-menu .pm-i:hover,
+#capsule #composer-menu .pm-i[aria-expanded="true"],
+#capsule #composer-menu .pm-i.on { background: rgba(255, 255, 255, .1); }
+#capsule #composer-menu .pm-i:focus-visible { outline: 2px solid var(--go); outline-offset: -2px; }
+#capsule #composer-menu .pm-i .ico svg { width: 14px; height: 14px; }
+#capsule #composer-menu .pm-i .pm-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#capsule #composer-menu .pm-i .pm-l b { font: 600 11.5px/1.2 var(--font-ui); }
+#capsule #composer-menu .pm-i .pm-note { flex: none; font: 500 10px/1.2 var(--font-ui); color: var(--island-muted); }
+#capsule #composer-menu .pm-i .pm-go { flex: none; display: grid; place-items: center; margin-left: 2px; color: var(--island-muted); }
+#capsule #composer-menu .pm-i .pm-go svg { width: 12px; height: 12px; }
+#capsule #composer-menu .pm-i .pm-ck { flex: none; color: var(--go); }
+/* a row with no data yet reads as a setting that cannot be chosen: muted, never hidden */
+#capsule #composer-menu .pm-i.pm-set { color: var(--island-muted); cursor: default; }
+#capsule #composer-menu .pm-i.pm-set b { font-weight: 500; }
+
+/* ── S7: the staged files above the card, one chip per row: type tile (or the image's thumbnail), name over size, × ── */
+/* the strip is the body's own child above the card now: the flex `order: 11` the old in-form strip carried (it was a
+   wrapped row INSIDE the form) would send it back under the composer */
+#capsule #chat-attachments { order: 0; display: flex; flex-direction: column; flex-wrap: nowrap; gap: 5px; margin: 0 0 6px; max-height: 96px; }
+#capsule .att-ic {
+  position: relative; flex: none; display: flex; flex-direction: column; justify-content: flex-end;
+  width: 24px; height: 30px; border-radius: 5px; background: #fff; color: #0b0c0e; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .16);
+}
+/* the two ruled lines of a page, then the extension in its red bar */
+#capsule .att-ic::before {
+  content: ""; display: block; margin: 5px 4px 3px; height: 11px; border-radius: 1.5px;
+  background: repeating-linear-gradient(180deg, rgba(0, 0, 0, .22) 0 1.5px, transparent 1.5px 5.5px);
+}
+#capsule .att-ic b {
+  display: block; padding: 2px 0; text-align: center; background: var(--red-11); color: #0b0c0e;
+  font: 700 7px/1 var(--font-ui); letter-spacing: .04em;
+}
+#capsule .thumb {
+  flex: none; display: block; width: 40px; height: 30px; border-radius: 6px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16);
+}
+#capsule .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#capsule .chip-att {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 22px; grid-template-rows: auto auto;
+  align-items: center; column-gap: 8px; row-gap: 1px; width: 100%; min-height: 0; padding: 5px 5px 5px 7px;
+  border-radius: 12px; background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+}
+#capsule .chip-att .att-ic, #capsule .chip-att .thumb { grid-row: 1 / 3; grid-column: 1; }
+#capsule .chip-att .composer-attachment-name {
+  grid-row: 1; grid-column: 2; min-width: 0; max-width: none;
+  font: 600 11.5px/1.3 var(--font-ui); color: var(--island-ink);
+}
+#capsule .chip-att .chip-att-size {
+  grid-row: 2; grid-column: 2; min-width: 0;
+  font: 400 10.5px/1.3 var(--font-ui); color: var(--island-muted); font-variant-numeric: tabular-nums;
+}
+#capsule .chip-att .composer-attachment-remove { grid-row: 1 / 3; grid-column: 3; background: rgba(255, 255, 255, .12); color: var(--island-ink); }
+#capsule .chip-att .composer-attachment-remove:hover { background: color-mix(in srgb, var(--red-11) 32%, transparent); }
+/* the card of a SENT message: the same tile, one size up (34x42, its label at 8.5px) */
+#chat-log .message-attachment .att-ic { width: 34px; height: 42px; border-radius: 7px; }
+#chat-log .message-attachment .att-ic::before { margin: 7px 6px 4px; height: 16px; }
+#chat-log .message-attachment .att-ic b { padding: 2.5px 0; font: 700 8.5px/1 var(--font-ui); }
+/* the paperclip button is gone from the bar: «Adjuntar archivo» in the «+» menu is the one visible way in (the element
+   itself stays, so the picker, the drop path and the paste path keep their single entry point) */
+#capsule #chat-attach { display: none; }
 
 /* ===================================================================
    Visual correction V1 (TaskView #328, VISUAL-AUDIT.md). Native geometry stays

@@ -610,15 +610,19 @@ test('U5c: the chat has NO model picker — no helper, no button, no picker mark
   assert.doesNotMatch(chatSrc, /models_action|set_chosen_models|chosenModels|setPicker|selectModel/);
 });
 
-test('U5c markup: the line sits between «Respuesta nueva» and the composer, hidden until a model is known, with no control inside', () => {
+test('U5c markup: the read-only model line is the composer bar\'s chip, hidden until a model is known, no control inside', () => {
+  // K3-15 T4a (S6, design 04 D1): the line left the row above the card and became the card bar's chip (the artboard's
+  // .model-btn slot). It is still read-only text — the engine owns the model — so no button and no picker.
   const tag = /<p[^>]*id="chat-model-line"[^>]*>/.exec(html);
   assert.ok(tag, 'the line exists');
   assert.match(tag[0], /hidden/, 'hidden until the engine reports a model');
   assert.doesNotMatch(tag[0], /<button|tabindex/);
-  const newer = html.indexOf('id="chat-new"');
   const line = html.indexOf('id="chat-model-line"');
+  const bar = html.indexOf('id="composer-bar"');
   const composer = html.indexOf('id="chat-composer"');
-  assert.ok(newer > -1 && line > newer && composer > line, 'between the new-answer button and the composer');
+  assert.ok(bar > -1 && composer > -1 && line > bar, 'inside the composer card\'s bar');
+  assert.ok(line < html.indexOf('</form>', composer), 'inside the form the card is');
+  assert.ok(html.indexOf('id="chat-new"') < line, 'still after the new-answer button');
 });
 
 test('B4: snapshot ordering uses per-turn sequence, never a global sequence across conversations', () => {

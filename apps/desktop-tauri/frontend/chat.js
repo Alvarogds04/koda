@@ -136,6 +136,8 @@
       for (const file of row.files) {
         const chip = document.createElement('li');
         chip.className = 'message-attachment';
+        // K3-15 T4a (S7): the same type tile as the composer's chips; the text is a grid column, name over size
+        chip.append(tile(extensionOf(file.name)));
         const name = document.createElement('span');
         name.className = 'message-attachment-name';
         name.textContent = file.name; // text, never markup
@@ -774,7 +776,9 @@
   const PAPERCLIP_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13.5 7l-5.2 5.2a1.8 1.8 0 0 0 2.5 2.5l5.7-5.7a4 4 0 0 0-5.7-5.7L5 9.1a6.2 6.2 0 0 0 8.8 8.8"/></svg>';
   const ATTACH_TOO_MANY = 'Demasiados archivos: hasta 5 por mensaje.';
   let attachments = []; // metadata only, page memory like the draft
-  const attachStrip = document.createElement('div');
+  // K3-15 T4a (S7): the strip lives ABOVE the card as the design draws it, so it is the page's own node (index.html)
+  // and not one chat.js appends to the form.
+  const attachStrip = $('chat-attachments') || document.createElement('div');
   attachStrip.id = 'chat-attachments';
   attachStrip.className = 'composer-attachments';
   attachStrip.setAttribute('role', 'list');
@@ -786,11 +790,14 @@
   pickButton.className = 'round';
   pickButton.setAttribute('aria-label', 'Adjuntar archivo');
   // Same rule as every icon: parsed from a source constant with DOMParser,
-  // never assigned as markup.
-  {
+  // never assigned as markup. Each slot gets its OWN node (the «+» menu draws the same glyph).
+  function paperclipNode() {
     const doc = svgParser.parseFromString(PAPERCLIP_SVG, 'image/svg+xml');
-    const node = doc.documentElement && doc.documentElement.nodeName === 'svg'
+    return doc.documentElement && doc.documentElement.nodeName === 'svg'
       ? document.importNode(doc.documentElement, true) : null;
+  }
+  {
+    const node = paperclipNode();
     if (node) pickButton.append(node);
   }
   const fileInput = document.createElement('input');
@@ -800,7 +807,7 @@
   fileInput.hidden = true;
   fileInput.setAttribute('tabindex', '-1');
   fileInput.setAttribute('aria-hidden', 'true');
-  form.append(attachStrip, pickButton, fileInput); // flex `order` places them
+  form.append(pickButton, fileInput); // the picker stays the one attach entry; K3-15 T4a reaches it from the «+» menu
 
   // T7.3 (design isla-chat-atterr): a refused file is shown as a display-only error chip + ONE
   // reason line. It is NOT an attachment: no id, never sent, never counted, cleared by the next
@@ -821,18 +828,50 @@
     reason.textContent = attachError.reason;
     return [chip, reason];
   }
+  // K3-15 T4a (S7, design 04 «adjuntos»): the chip of a staged file — a white type tile (or the image's own
+  // thumbnail), the name over its size, and the «×». The same tile language as the card of a sent message.
+  const EXT = /\.([A-Za-z0-9]{1,5})$/;
+  function extensionOf(name) {
+    const m = EXT.exec(typeof name === 'string' ? name : '');
+    return m ? m[1].toUpperCase() : '';
+  }
+  function tile(ext) {
+    const box = document.createElement('span');
+    box.className = 'att-ic';
+    box.setAttribute('aria-hidden', 'true');
+    if (!ext) return box;
+    const label = document.createElement('b');
+    label.textContent = ext;
+    box.append(label);
+    return box;
+  }
+  function thumbnail(url, name) {
+    const box = document.createElement('span');
+    box.className = 'thumb';
+    box.setAttribute('role', 'img');
+    box.setAttribute('aria-label', name);
+    if (url) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = url; // a data: URL the page drew from the bytes it read, never a remote or blob: source (CSP)
+      box.append(img);
+    }
+    return box;
+  }
   function renderAttachments() {
     attachStrip.replaceChildren();
     attachStrip.hidden = attachments.length === 0 && !attachError;
     for (const a of attachments) {
       const chip = document.createElement('span');
-      chip.className = 'composer-attachment';
+      chip.className = 'composer-attachment chip-att';
       chip.setAttribute('role', 'listitem');
+      chip.append(a.preview ? thumbnail(a.preview, a.name) : tile(extensionOf(a.name)));
       const name = document.createElement('span');
       name.className = 'composer-attachment-name';
       name.textContent = a.name; // text, never markup
+      name.setAttribute('title', a.name);
       const size = document.createElement('span');
-      size.className = 'composer-attachment-size';
+      size.className = 'chip-att-size';
       size.textContent = V.formatSize(a.size);
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -864,7 +903,27 @@
     setLive(reason);
   }
 
-  function addAttachment(att, since) {
+  // K3-15 T4a (S7): the image's own thumbnail. A picked file's bytes are in the page, so a small data: URL is
+  // drawn here (CSP allows data:, never blob:); a file the OS DROPPED is only a path — no bytes, no preview, the
+  // type tile stands in. A 1x1 source keeps the aspect inside 80x60, the chip shows it at 40x30.
+  async function imagePreview(file) {
+    try {
+      if (typeof createImageBitmap !== 'function' || !file || typeof file.type !== 'string' || !file.type.startsWith('image/')) return '';
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = 80; canvas.height = 60;
+      const ctx = canvas.getContext ? canvas.getContext('2d') : null;
+      if (!ctx || !bitmap.width || !bitmap.height) { if (bitmap.close) bitmap.close(); return ''; }
+      const scale = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
+      const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
+      ctx.drawImage(bitmap, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+      if (bitmap.close) bitmap.close();
+      const url = canvas.toDataURL('image/jpeg', 0.72);
+      return typeof url === 'string' && url.startsWith('data:image/') ? url : '';
+    } catch { return ''; } // a picture that cannot be drawn is never a broken chip
+  }
+
+  function addAttachment(att, since, preview) {
     if (!att || typeof att.id !== 'string' || typeof att.name !== 'string') return;
     if (since === undefined || since === refusals) attachError = null;
     if (attachments.some(other => other.id === att.id)) return;
@@ -873,6 +932,7 @@
       name: att.name,
       mime: typeof att.mime === 'string' ? att.mime : '',
       size: att.size,
+      preview: typeof preview === 'string' ? preview : '',
     });
     renderAttachments();
     renderControls();
@@ -950,7 +1010,9 @@
       const body = new Uint8Array(header.length + bytes.length);
       body.set(header, 0);
       body.set(bytes, header.length);
-      addAttachment(await invoke('chat_attach_data', body), since);
+      // the thumbnail is drawn while the daemon stores the file (one round trip, not two)
+      const [preview, stored] = await Promise.all([imagePreview(file), invoke('chat_attach_data', body)]);
+      addAttachment(stored, since, preview);
     } catch (error) {
       refuse(file.name, error);
     } finally {
@@ -967,6 +1029,28 @@
     mic.addEventListener('click', e => { if (e.isTrusted === true) say('hands_free'); });
   }
   pickButton.addEventListener('click', () => fileInput.click());
+  // K3-15 T4a (S6): the green «+» opens the menu list above the card (composer-menu.js owns the keyboard contract).
+  // «Adjuntar archivo» runs the picker this page already had — one attach path, not a second one. The two submenus
+  // are declared with no data (see the ODD gaps): Rust has no per-turn model and no command that lists the connected
+  // models, and the installed Minikodas (the bots) arrive with K3-12's rail, so nothing is invented here. The bots row
+  // wears the app's own visible name for them: «Koda» is the only visible product name (koda-visible-name-island-check).
+  const ComposerMenu = window.AbitoComposerMenu;
+  const plusButton = $('chat-plus'), menuBox = $('composer-menu');
+  const composerMenu = ComposerMenu && plusButton && menuBox ? ComposerMenu.mount({
+    doc: document,
+    button: plusButton,
+    menu: menuBox,
+    rows: [
+      { id: 'attach', label: 'Adjuntar archivo', icon: 'paperclip' },
+      { id: 'model', label: 'Modelo', submenu: true, disabled: true, icon: 'chip' },
+      { id: 'bot', label: 'Minikodas', submenu: true, disabled: true, icon: 'user' },
+    ],
+    // every glyph comes from a closed source: the page's own icon registry, and the paperclip constant above
+    glyph: name => (name === 'paperclip' ? paperclipNode() : iconNode(name)),
+    onSelect: id => { if (id === 'attach') pickButton.click(); },
+  }) : null;
+  // the menu never outlives the chat: leaving the view closes it (and hands the focus back to the «+»)
+  if (composerMenu) document.addEventListener('island:view', event => { if (event.detail !== 'chat') composerMenu.close(); });
   fileInput.addEventListener('change', () => {
     const files = Array.prototype.slice.call(fileInput.files || []);
     fileInput.value = '';

@@ -93,6 +93,7 @@
   <script defer src="chat-markdown.js"></script>
   <script defer src="chat-view.js"></script>
   <script defer src="chat-cards.js"></script>
+  <script defer src="composer-menu.js"></script>
   <script defer src="chat.js"></script>
   <!-- #306: settings panel (providers, connectors, general). -->
   <script defer src="specialists-view.js"></script>
@@ -373,20 +374,34 @@
           </div>
           <ol id="chat-log" tabindex="0" aria-label="Historial de la conversación"></ol>
           <button id="chat-new" type="button" hidden aria-label="Ir al final" title="Ir al final"><span class="ico" data-icon="arrow-down"></span><span class="dot"></span></button>
-          <!-- K2-05 U5c: which model the engine answers with — read-only text (chat:state.engine_model), hidden while
-               unknown. No button, no picker: the engine owns the model. -->
-          <p id="chat-model-line" hidden></p>
           <!-- welcome-home (human, 16-nov): the engine/account notice lives here, in the chat, not in the island. Filled from abito:engine-row (island.js). -->
           <div id="chat-engine-note" role="status" hidden><span id="chat-engine-note-label"></span><button id="chat-engine-note-btn" type="button"></button></div>
+          <!-- K3-15 T4a (S7, design 04 «adjuntos»): the files staged for the next message, ABOVE the card, as a column
+               of chips. chat.js fills it (createElement + textContent only) and asks the daemon to delete what is removed. -->
+          <div id="chat-attachments" class="composer-attachments" role="list" aria-label="Archivos adjuntos" hidden></div>
+          <!-- K3-15 T4a (S6, design 04 D1): Clave 04's composer — ONE card, the draft on top and the bar under it:
+               green «+» (the menu list), the engine's read-only model, the microphone and the green send disc. -->
           <form id="chat-composer" novalidate>
             <label for="chat-input" class="sr-only">Mensaje para Koda</label>
             <textarea id="chat-input" rows="1" maxlength="8000" spellcheck="true"
               aria-describedby="chat-help chat-problem" placeholder="Escribí…"></textarea>
             <span id="chat-draft-word" class="chip" data-tone="red" hidden></span>
             <span id="chat-help" class="sr-only">Enter envía. Mayúsculas más Enter agrega una línea. Escape sale del campo; otro Escape pliega la isla.</span>
-            <button id="chat-cancel" class="round" type="button" hidden aria-label="Cancelar"><span class="ico" data-icon="square"></span></button>
-            <button id="chat-mic" class="round" type="button" hidden aria-label="Dictar con el micrófono"><span class="ico" data-icon="mic"></span></button>
-            <button id="chat-send" class="round" type="submit" disabled aria-label="Enviar"><span class="ico" data-icon="arrow-up"></span></button>
+            <div id="composer-bar">
+              <button id="chat-plus" class="round" type="button" aria-label="Adjuntar archivo, elegir modelo o mencionar una Minikoda"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="composer-menu"><span class="ico" data-icon="plus"></span></button>
+              <span class="composer-spacer" aria-hidden="true"></span>
+              <!-- K2-05 U5c: which model the engine answers with — read-only text (chat:state.engine_model), hidden while
+                   unknown. No button, no picker: the engine owns the model. K3-15 T4a dresses it as the bar's chip. -->
+              <p id="chat-model-line" hidden></p>
+              <button id="chat-cancel" class="round" type="button" hidden aria-label="Cancelar"><span class="ico" data-icon="square"></span></button>
+              <button id="chat-mic" class="round" type="button" hidden aria-label="Dictar con el micrófono"><span class="ico" data-icon="mic"></span></button>
+              <button id="chat-send" class="round" type="submit" disabled aria-label="Enviar"><span class="ico" data-icon="arrow-up"></span></button>
+            </div>
+            <!-- K3-15 T4a (S6, design 04 D2): the «+» menu, a LIST above the card. composer-menu.js builds it from the
+                 closed descriptor chat.js hands over; role=menu + menuitem, nothing from the data. The bots row reads
+                 «Minikodas», the app's own visible name for them (koda-visible-name-island-check: no visible «Abito»). -->
+            <div id="composer-menu" role="menu" aria-label="Adjuntar archivo, modelo y Minikodas" hidden></div>
           </form>
           <p id="chat-problem" class="sr-only" aria-live="polite"></p>
         </div>
