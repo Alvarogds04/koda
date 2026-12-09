@@ -152,7 +152,7 @@ function boot(options = {}) {
   const desktopCalls = [], foldGens = [], autoCloseResults = [];
   // WHAT THE PAGE REALLY DID, in order and with its instant: the host verbs island.js called, the facts notify.js published
   // (its one public output on this lane) and the host's own publications. Nothing here reaches into either closure.
-  const calls = [], facts = [], hostViews = [];
+  const calls = [], facts = [], hostViews = [], confirmed = [];
   let hostFoldGen = 0;
   let expandResolver = null, expandSettled = false;
 
@@ -228,8 +228,10 @@ function boot(options = {}) {
       this.deliveries.push({ id, expires_at: head.expires_at, state: 'sent' });
       this.notice = 'sent';
       this.emit();
-      // apps/desktop-pi/questions.cjs:167-171: the producer resolves the answer over the socket afterwards
-      if (this.resolveDelayMs >= 0) after(() => this.resolved(id), this.resolveDelayMs);
+      // apps/desktop-pi/questions.cjs:167-171: the producer resolves the answer over the socket afterwards. The latency is per
+      // ANSWER (a number, or a function of the id): two answers can be in flight at once with independent round trips.
+      const latency = typeof this.resolveDelayMs === 'function' ? this.resolveDelayMs(id) : this.resolveDelayMs;
+      if (latency >= 0) after(() => this.resolved(id), latency);
       return Promise.resolve(this.view()); // questionhost.rs: "never return a stale view" — the view AFTER the mutation
     },
     // transport.rs:1135-1145 Inbound::Resolved → deliveries.remove + notice = Answered + a SECOND publication
@@ -237,6 +239,7 @@ function boot(options = {}) {
       const at = this.deliveries.findIndex(d => d.id === id);
       if (at < 0) return;
       this.deliveries.splice(at, 1);
+      confirmed.push({ at: clock, id, deliveries: this.deliveries.length }); // the instant the host confirmed THIS answer
       this.notice = status === 'answered' ? 'answered' : 'human_cancelled';
       this.emit();
     },
@@ -401,7 +404,7 @@ function boot(options = {}) {
   const mark = label => marks.push({ at: clock, label, phase: capsuleEl.dataset.phase || '', outcome: capsuleEl.dataset.outcome || '',
     question: capsuleEl.dataset.question || '' });
   return { sandbox, host, page, doc, capsuleEl, optionsEl, questionEl, desktopCalls, foldGens, autoCloseResults, marks, mark,
-    calls, facts, hostViews, advance, flush, mutate, pushNative, clock: () => clock, snapshot: () => snapshotState };
+    calls, facts, hostViews, confirmed, advance, flush, mutate, pushNative, clock: () => clock, snapshot: () => snapshotState };
 }
 
 // ---- the real chronology, driven only through public inputs ------------------------------------------------------------
@@ -438,10 +441,10 @@ async function realFlow(options = {}) {
   const row1 = f.page.row(0);
   if (!row1) throw new Error('no row drawn for s1');
   await f.page.click(row1.label);
-  // the host publishes {pending: s2, notice: 'sent'} immediately, then the producer` question_resolved (~40 ms)
-  await f.advance(300); // covers the producer round trip without any local interference
-  // t≈10700: 1700 ms later, the LAST answer on s2
-  await f.advance(1400);
+  // the host publishes {pending: s2, notice: 'sent'} immediately, then the producer` question_resolved (per-answer latency)
+  await f.advance(options.afterFirst === undefined ? 300 : options.afterFirst);
+  // t≈10700: the LAST answer on s2 (a race scenario answers it sooner: still past the card's own 500 ms head guard)
+  await f.advance(options.beforeLast === undefined ? 1400 : options.beforeLast);
   const row2 = f.page.row(0);
   if (!row2) throw new Error('no row drawn for s2');
   await f.page.click(row2.label);
@@ -517,6 +520,30 @@ async function main() {
       assert.equal(Number.isFinite(o.gen), true, `flow ${at}: the fold carries the generation the page holds (a stale one is refused)`);
       assert.deepEqual(o.accepted, ['ok'], `flow ${at}: the host accepted the fold — nothing waited any more (auto_close_verdict)`);
     }
+  });
+
+  // ---- R1-001/R3-001 (review of the H6 fix): two answers in flight at once -----------------------------------------
+  // An «answered» notice names NO answer (src/transport_view.rs:12-16, the `notice` field :52 is a bare word), while the
+  // snapshot does carry what is still in flight (`deliveries`, :50): human_with pushes one (transport.rs:139-144) and
+  // Inbound::Resolved removes exactly one (transport.rs:1135-1145). So A and B can both be answered before A's round trip
+  // completes, and the CONFIRMATIONS can arrive in either order. Only the LAST confirmation may own the fold.
+  const raceOf = async delays => realFlow({ resolveDelayMs: id => (id === S1 ? delays[0] : delays[1]), afterFirst: 600, beforeLast: 0 });
+  const races = [await raceOf([1500, 2000]), await raceOf([2600, 1500])];
+  test('(R1-001) two answers in flight: ONE fold, 3000 ms after the LAST confirmation, never from an earlier one', () => {
+    const observed = races.map(f => {
+      const folds = f.page.askFolds();
+      return { confirmed: f.confirmed.map(c => ({ id: c.id.slice(0, 8), at: c.at, left: c.deliveries })),
+        folds: folds.map(call => call.at), requests: f.facts.filter(fact => fact.foldAfterMs !== null).map(fact => fact.at) };
+    });
+    for (const [i, o] of observed.entries()) {
+      assert.equal(o.confirmed.length, 2, `race ${i}: both answers were confirmed by the host`);
+      assert.deepEqual(o.confirmed.map(c => c.left), [1, 0], `race ${i}: the FIRST confirmation still had the other answer in flight`);
+      assert.equal(o.folds.length, 1, `race ${i}: exactly one ask fold — observed ${JSON.stringify(o)}`);
+      assert.equal(o.folds[0] - o.confirmed[1].at, 3000,
+        `race ${i}: 3000 ms after the LAST confirmation (never earlier, never twice) — observed ${JSON.stringify(o)}`);
+    }
+    assert.equal(observed[0].confirmed[1].id, S2.slice(0, 8), 'race 0: A confirmed first, B (the last) owns the fold');
+    assert.equal(observed[1].confirmed[1].id, S1.slice(0, 8), 'race 1: B confirmed first, A (the last) owns the fold');
   });
 
   // ---- the two PRESERVE-only scenarios of the same chronology: the fact now really arrives, and nothing may fold ---------

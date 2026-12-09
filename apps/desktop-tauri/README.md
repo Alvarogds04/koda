@@ -2662,11 +2662,14 @@ the UI sends these asks.
   `question_resolved` round trip (`src/transport.rs:1138-1140`). The merged pending boolean therefore stops moving on «Enviada», and
   the confirmation — the only fact that asks for a fold — used to be spent on that render and never republished: the only fact the
   island got for that answer was a CANCELLATION (`foldAfterMs = null`), so it armed no timer and never folded. `frontend/notify.js`
-  (`publishPending`) now ALSO publishes the fold request on the OUTCOME edge: with the pending flag already false, when the outcome
-  becomes «answered», keyed by the head that was answered (`pendingHeadId`) and published exactly ONCE per answer
-  (`confirmedAnswer`) — so re-renders, repeated snapshots and unrelated frames never republish it and the island's 3000 ms timer is
-  never restarted. It asks for nothing on `sent`, expired, declined,
-  cancelled or problem outcomes, an answer this page never saw live (a boot replay of an old notice) is history, and a publication
+  (`publishPending`) now publishes the fold request on the OUTCOME edge, and — because an «answered» notice names NO answer
+  (`src/transport_view.rs:12-16`: `notice` is a bare word) — it keys it on the one thing the snapshot does say: **nothing waits and
+  nothing is in flight**. `deliveries` (`src/transport_view.rs:50`) is pushed by `human_with` (`src/transport.rs:139-144`) and
+  removed one at a time by `Inbound::Resolved` (`:1135-1145`), so while an answer is still unconfirmed an EARLIER answer's
+  «answered» is never authoritative: only the LAST confirmation publishes, exactly once (`confirmedPublished`), and re-renders of
+  that outcome never republish it or restart the island's 3000 ms timer (`island.js` clears and re-arms on every fact, but there is
+  now only one to re-arm). It asks for nothing on `sent`, expired, declined,
+  cancelled or problem outcomes, a boot replay of an old notice is history (`sawLive`), and a publication
   with another question still pending is unchanged (`pending = true`, no fold), so the island's own gates and the host's
   `ask_pending` stay exactly where they were.
 - **One merged fact:** `frontend/notify.js` publishes `abito:asks-pending` from BOTH lanes it draws (QP/1 question and
@@ -2685,8 +2688,9 @@ the UI sends these asks.
   `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`) plus one real-order
   replay, `test-node/k311-real-flow-check.cjs`: the shipped `island.js` + `notify.js`, a host model of the Rust chronology quoted
   above (two queued questions, real press→release on the row's label span, 40 ms and 0 ms producer latencies, pointer parked inside),
-  asserting the fold itself — RED, 0 ask folds before this correction, GREEN, exactly one `autoClose` 3000 ms after «Recibida» for
-  both latencies with nothing left waiting. That is a **replay, not a real window**: **the fold was never observed in a real window
+  plus the two-answers-in-flight race in both resolve orders (an earlier «answered» never owns the fold),
+  asserting the fold itself — RED, 0 ask folds before this correction, GREEN, exactly one `autoClose` 3000 ms after the LAST
+  «Recibida», with nothing left waiting. That is a **replay, not a real window**: **the fold was never observed in a real window
   before this correction** — what the real session showed is the opposite (46 s expanded, `why=puntero-dentro`, both acks
   `answered`), and the other RED is the two-question mouse sequence in `island-interaction-wiring-check.cjs` (MOUSE-001…006), not a
   native gesture. The real Wayland proof is still PENDING, and the H6 fix has not been retested on a desktop yet. Windows and macOS

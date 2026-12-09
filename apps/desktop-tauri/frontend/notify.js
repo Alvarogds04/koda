@@ -80,38 +80,41 @@
   const laneLive = s => !!s && s.available !== false && !!N.fromPending(s.pending);
   let mergedPending = null; // null until the first render: the boot state is not a transition
   // K3-11/H6: the host clears the head and sets `notice = sent` in ONE locked section (src/transport.rs:137 commit_delivery,
-  // :142 notice = Sent) and only publishes `notice = answered` AFTER the producer's round trip (:1138-1140 Inbound::Resolved).
-  // The merged boolean therefore stops moving on «Enviada», and the confirmation — the only fact that asks for a fold — would
-  // never be published. So the confirmed answer is an edge of its own: it is named by the head it belongs to (`pendingHeadId`,
-  // the card the human was answering) and published exactly once per answer (`confirmedAnswer`), however many times the
-  // «Recibida» outcome re-renders.
-  let pendingHeadId = null;
-  let confirmedAnswer = undefined; // the answer whose confirmed fold request is already published (undefined = none yet)
+  // :142 notice = Sent) and only publishes `notice = answered` AFTER the producer's round trip (:1135-1145 Inbound::Resolved).
+  // The merged boolean therefore stops moving on «Enviada», so the confirmation — the only fact that asks for a fold — needs an
+  // edge of its own. That edge cannot be the head: an «answered» notice names NO answer (src/transport_view.rs:12-16, the
+  // `notice` field :52 is a bare word), and two answers can be in flight at once. What the snapshot DOES say is what is still in
+  // flight (`deliveries`, transport_view.rs:50): human_with pushes one (transport.rs:139-144) and Inbound::Resolved removes
+  // exactly one (:1135-1145). So a confirmation is settled — authoritative — only when nothing waits AND nothing is in flight,
+  // and an earlier answer's «answered» can never own the fold while a later answer is still unconfirmed. `sawLive` keeps a boot
+  // replay of an old notice as history, `confirmedPublished` keeps one settled «answered» from republishing on re-renders.
+  let sawLive = false;
+  let confirmedPublished = false;
   function publishPending(view) {
     const pending = laneLive(questionSnap) || laneLive(chatSnap);
-    if (pending && view && view.notification) pendingHeadId = view.notification.id;
+    const inFlight = [questionSnap, chatSnap].reduce((n, s) => n + (s && Array.isArray(s.deliveries) ? s.deliveries.length : 0), 0);
+    const settled = !pending && inFlight === 0;
+    if (pending) sawLive = true; // a card really waited while this page was up
+    if (!settled) confirmedPublished = false; // work again (waiting or unconfirmed): the next settled «answered» is a NEW one
+    const confirmed = settled && !!view && !!view.outcome && view.outcome.outcome === 'answered';
     if (pending === mergedPending) {
-      // The pending flag did not move. The ONE fact still missing is the confirmation of the answer that already cleared it:
-      // «Enviada» published a cancellation and «Recibida» — the same answer, a later snapshot — asks for the fold. Only an answer
-      // this page saw live counts (a boot replay of an old notice is history), and only once per answer.
-      if (pending || !pendingHeadId || !view || !view.outcome || view.outcome.outcome !== 'answered') return;
-      if (pendingHeadId === confirmedAnswer) return;
-      confirmedAnswer = pendingHeadId;
+      // The pending flag did not move. The ONE fact still missing is the confirmation of the LAST answer that already cleared it:
+      // «Enviada» published a cancellation and «Recibida» asks for the fold once nothing is left in flight.
+      if (!confirmed || !sawLive || confirmedPublished) return;
+      confirmedPublished = true;
       document.dispatchEvent(new CustomEvent('abito:asks-pending', { detail: { pending: false, foldAfterMs: OUTCOME_MS } }));
       return;
     }
     const boot = mergedPending === null;
     mergedPending = pending;
     if (boot) return; // nothing happened yet: a boot replay never asks for a fold
-    // R1-001 (review-21f2add37040174f): only a CONFIRMED answer — the «Recibida» outcome after the human's own answer — asks for the
-    // fold, with the confirmation's own 3 s. An expiry, a cancel, an agent closing its question or a problem outcome leaves an idle
+    // R1-001 (review-21f2add37040174f): only a CONFIRMED answer — «Recibida», with nothing left in flight — asks for the fold, with
+    // the confirmation's own 3 s. An expiry, a cancel, an agent closing its question or a problem outcome leaves an idle
     // notice-opened island to the inactivity fold it already has.
-    const outcome = !pending && view && view.outcome ? view.outcome : null;
-    const confirmed = !!outcome && outcome.outcome === 'answered';
-    // a host that confirms without the intermediate «sent» render publishes the confirmation HERE: it counts as published
-    confirmedAnswer = confirmed ? pendingHeadId : undefined;
+    const asks = confirmed && sawLive;
+    confirmedPublished = asks; // a host that confirms without an intermediate «sent» render publishes it HERE
     document.dispatchEvent(new CustomEvent('abito:asks-pending', {
-      detail: { pending, foldAfterMs: confirmed ? OUTCOME_MS : null },
+      detail: { pending, foldAfterMs: asks ? OUTCOME_MS : null },
     }));
   }
   // an ask answered from this card sends ONCE: the id is marked before the write and a second gesture sends nothing

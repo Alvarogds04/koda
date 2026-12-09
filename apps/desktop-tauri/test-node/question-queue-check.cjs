@@ -578,6 +578,35 @@ test('K3-11 (H6-d): a boot replay of an old «answered» notice never asks for a
   assert.deepEqual(foldEvents(h), [], 'history, not a live answer: the page never saw this head, so it asks for nothing');
 });
 
+// ---- R1-001/R3-001 (review of the H6 fix): an «answered» notice names NO answer (the snapshot's `notice` is a bare word,
+// src/transport_view.rs:12-16/:52), but the snapshot DOES carry what is still in flight (`deliveries`, :50), pushed by
+// human_with (src/transport.rs:139-144) and removed ONE AT A TIME by Inbound::Resolved (:1135-1145). Two answers can therefore
+// be in flight at once, and an EARLIER «answered» must never own the fold while a later answer is still unconfirmed.
+const delivered = id => ({ id, expires_at: T0 + 120000, state: 'sent' });
+// only the facts that ASK for a fold: the cancellation that clears the head is a settled event too, and it is not a request
+const foldRequests = h => foldEvents(h).filter(d => d.foldAfterMs !== null);
+test('K3-11 (R1-001): with a second answer still in flight only the LAST confirmation asks for the fold — once, either order', async () => {
+  for (const finished of [B, A]) { // the answer whose confirmation arrives FIRST; the OTHER one is the last and owns the fold
+    const h = boot(state(pA(), [pB()]));
+    await h.settle();
+    h.advance(1000);
+    h.host.reply = () => state(pB(), [], { notice: 'sent', deliveries: [delivered(A)] }); // A answered, its delivery waits
+    h.key('y');
+    await h.settle();
+    h.advance(600); // past the card's own 500 ms head-change guard (not part of the timing under test)
+    h.host.reply = () => state(null, [], { notice: 'sent', deliveries: [delivered(A), delivered(B)] }); // B answered too
+    h.key('y');
+    await h.settle();
+    assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: null }], 'the pending flag clears on «Enviada»: no fold yet');
+    await h.push(state(null, [], { notice: 'answered', deliveries: [delivered(finished)] })); // one confirmed, one in flight
+    assert.deepEqual(foldRequests(h), [], 'an earlier answer\'s confirmation asks nothing while the other delivery still waits');
+    await h.push(state(null, [], { notice: 'answered', deliveries: [] })); // the LAST confirmation, nothing left
+    assert.deepEqual(foldRequests(h), [{ pending: false, foldAfterMs: 3000 }], 'the last confirmation owns the one fold request');
+    for (let i = 0; i < 3; i += 1) await h.push(state(null, [], { notice: 'answered', deliveries: [] }));
+    assert.equal(foldEvents(h).length, 2, 'and its re-renders never republish it');
+  }
+});
+
 // ---- part 2: the real CSS in headless Chromium ------------------------------------------------------------------------------
 async function browserChecks() {
   const H = require('./island-geometry-harness.cjs');
