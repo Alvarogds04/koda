@@ -26,14 +26,13 @@ pub fn growth_edge(card: Rect, area: Rect) -> Edge {
     if centre2 <= middle2 { Edge::Top } else { Edge::Bottom }
 }
 
+/// The page's settled report of the box it draws, when it really describes a card (the folded disc is not one).
+fn reported_card_height(reported: Option<i32>) -> Option<i32> { reported.filter(|&h| h > COMPACT_DOT.1) }
 /// The visible height of the OPEN card, for the drop-spot arithmetic (island_move_end): the page's last settled report of the box
-/// it DRAWS — a canvas card (460/520/540), a taller take-over or question card — else the chat's own height, else the rest canvas'.
-/// Never the native window height: it carries the card's air above and grows for a long question (state.window_h).
-pub fn visible_card_height(reported: Option<i32>, chat: bool, chat_height: i32) -> i32 {
-    match reported {
-        Some(h) if h > COMPACT_DOT.1 => h,
-        _ => if chat { chat_height.clamp(CHAT_MIN_H, CHAT_MAX_H) } else { CANVAS_REST.1 },
-    }
+/// it DRAWS — a canvas card (460/520/540), a taller take-over or question card — else the card the PLAN draws for THIS work area
+/// and scale (clamp_card_height), so the plan and its fallback never disagree (R4-001-REG-01). Never the native window height.
+pub fn visible_card_height(reported: Option<i32>, area_h_phys: i32, scale: f64) -> i32 {
+    reported_card_height(reported).unwrap_or_else(|| clamp_card_height(CHAT_MAX_H, area_h_phys, scale))
 }
 
 /// `area` shrunk by `gap` on every side, or `area` itself when it is too small to give the gap up (being on screen wins).
@@ -80,8 +79,10 @@ pub fn visible_top(window: Rect, edge: Edge, visible_h: i32) -> i32 {
 /// island is the disc, open it is the card the page draws, and geometry::visible_top puts that height on the edge the core chose.
 /// characterhost::island_origin is this rule plus the window and the core read, so the arithmetic lives here with its own test
 /// instead of only inside a function that needs a Tauri AppHandle (R3-wiring-source-grep-only, T7).
-pub fn island_visible_top(window: Rect, edge: Edge, expanded: bool, reported: Option<i32>, chat: bool, chat_height: i32, scale: f64) -> i32 {
-    let visible = if expanded { visible_card_height(reported, chat, chat_height) } else { COMPACT_DOT.1 };
+pub fn island_visible_top(window: Rect, edge: Edge, expanded: bool, reported: Option<i32>, _chat: bool, chat_height: i32, scale: f64) -> i32 {
+    // No report: the height the PLAN is drawing (Core::chat_height). This caller (characterhost::island_origin) has no work area in
+    // scope, so the plan's own number travels here instead of the area.
+    let visible = if expanded { reported_card_height(reported).unwrap_or_else(|| chat_height.clamp(CHAT_MIN_H, CHAT_MAX_H)) } else { COMPACT_DOT.1 };
     visible_top(window, edge, scaled_height(visible, scale))
 }
 /// A logical height in physical px, rounded exactly like every other native size.
@@ -789,9 +790,9 @@ mod tests {
         // open: the height the page draws wins
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(CANVAS_REST.1), false, CANVAS_REST.1, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1);
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(CANVAS_PAGE_H), true, CANVAS_REST.1, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_PAGE_H, "the taller Finanzas page card");
-        // no report: the chat's own height (the canvas, or the card a short work area leaves), else the rest canvas (no card height)
-        assert_eq!(island_visible_top(window, Edge::Bottom, true, None, true, 280, 1.0), 200 + ISLAND_WINDOW.1 - 280, "the chat's own height is the card a short screen draws");
-        assert_eq!(island_visible_top(window, Edge::Bottom, true, None, false, 280, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1);
+        // no report: the card the plan draws (the canvas, or the room a short work area leaves), never a raw constant
+        assert_eq!(island_visible_top(window, Edge::Bottom, true, None, true, 280, 1.0), 200 + ISLAND_WINDOW.1 - 280, "the chat's planned card");
+        assert_eq!(island_visible_top(window, Edge::Bottom, true, None, false, 280, 1.0), 200 + ISLAND_WINDOW.1 - 280, "the overview reads the same planned card");
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(COMPACT_DOT.1), false, CANVAS_REST.1, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1);
         // a stale report taller than the window never puts the island above its own window
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(900), false, CANVAS_REST.1, 1.0), 200);
@@ -805,6 +806,16 @@ mod tests {
         }
     }
 
+    // R4-001-REG-01: the no-report fallback is the card the plan draws for THIS work area (clamp_card_height), never the canvas.
+    #[test]
+    fn a_no_report_placement_reads_the_card_the_plan_draws_not_the_canvas() {
+        let area = Rect { x: 0, y: 32, w: 1920, h: 320 };
+        let window = island_window_rect(area, 1.0);
+        let card = chat_visible(area.h, 1.0).1; // 292: the height plan_view draws for this work area
+        // bottom-anchored and no report: the card's top meets the window's bottom edge, and the drop spot is one disc above it
+        assert_eq!((island_visible_top(window, Edge::Bottom, true, None, false, card, 1.0) + card, island_visible_top(window, Edge::Bottom, true, None, true, card, 1.0) + card, drop_spot(window, true, Edge::Bottom, card, area, 1.0)), (window.bottom(), window.bottom(), ((window.x, window.bottom() - COMPACT_DOT.1), Edge::Bottom)));
+        assert_eq!((visible_card_height(None, area.h, 1.0), visible_card_height(None, 1048, 1.0)), (card, CANVAS_REST.1), "the placement's own fallback: the planned card, and the canvas on a roomy screen");
+    }
     #[test]
     fn a_logical_visible_height_is_physical_px_like_every_native_size() {
         assert_eq!(scaled_height(COMPACT_DOT.1, 1.0), 32);
@@ -816,15 +827,13 @@ mod tests {
 
     #[test]
     fn the_drop_spot_uses_the_height_that_is_laid_out_not_a_guess() {
-        // island_move_end reads the page's last settled report (the box the page DRAWS) and falls back to the chat's own height or
-        // the rest canvas; the native window height is never it (it carries the air and grows for long questions).
-        assert_eq!(visible_card_height(Some(CANVAS_REST.1), false, CANVAS_REST.1), CANVAS_REST.1, "a rest canvas is its own height");
-        assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), true, CANVAS_REST.1), CANVAS_PAGE_H, "the drawn Finanzas card wins over the guess");
-        assert_eq!(visible_card_height(None, true, 280), 280, "no report: the chat's own height, the canvas or the room a short screen leaves");
-        assert_eq!(visible_card_height(None, false, 280), CANVAS_REST.1, "no report outside the chat: the rest canvas");
-        assert_eq!(visible_card_height(Some(COMPACT_DOT.1), false, CANVAS_REST.1), CANVAS_REST.1, "the folded disc is not a card height");
-        assert_eq!(visible_card_height(Some(10000), false, CANVAS_REST.1), 10000, "whatever the page really draws, no second rule");
-        assert_eq!(visible_card_height(None, true, 5), CHAT_MIN_H, "the chat height is the canvas, never the page's number");
+        // island_move_end reads the page's settled report, else the card the plan draws for that work area; never the window height.
+        assert_eq!(visible_card_height(Some(CANVAS_REST.1), 1048, 1.0), CANVAS_REST.1, "a rest canvas is its own height");
+        assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), 1048, 1.0), CANVAS_PAGE_H, "the drawn Finanzas card wins over the guess");
+        assert_eq!(visible_card_height(None, 1048, 1.0), CANVAS_REST.1, "no report on a roomy screen: the card the plan draws");
+        assert_eq!(visible_card_height(None, 320, 1.0), 320 - EDGE_GAP - CARD_BOTTOM_AIR, "no report on a short screen: the room the plan draws");
+        assert_eq!(visible_card_height(Some(COMPACT_DOT.1), 1048, 1.0), CANVAS_REST.1, "the folded disc is not a card height");
+        assert_eq!(visible_card_height(Some(10000), 1048, 1.0), 10000, "whatever the page really draws, no second rule");
     }
 
     #[test]
@@ -1222,8 +1231,8 @@ mod tests {
         assert_eq!(chat_visible(1048, 1.0), CANVAS_REST);
         assert_eq!(chat_visible_for(2096, 2.0, 300), CANVAS_REST);
         // the card that is drawn is the card the drop-spot arithmetic falls back to
-        assert_eq!(visible_card_height(None, false, 0), CANVAS_REST.1);
-        assert_eq!(visible_card_height(None, true, 0), CHAT_MIN_H, "an unset chat height reads as the floor, not the canvas");
-        assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), false, 0), CANVAS_PAGE_H, "a taller canvas the page really draws wins");
+        assert_eq!(visible_card_height(None, 1048, 1.0), CANVAS_REST.1);
+        assert_eq!(visible_card_height(None, 100, 1.0), CHAT_MIN_H, "a tiny work area keeps the floor");
+        assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), 1048, 1.0), CANVAS_PAGE_H, "a taller canvas the page really draws wins");
     }
 }

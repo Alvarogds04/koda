@@ -104,15 +104,17 @@ impl Core {
     pub fn plan_view(&mut self, io: &dyn WindowIo, area: Rect, chat: bool) -> Option<ViewPlan> {
         if !self.expanded || self.chat == chat { return None; }
         // K3-15 T10a: every view draws a canvas card, shortened on a short screen (clamp_card_height); no prompt-rule growth.
+        // The height the plan draws is KEPT: every no-report fallback (visible_card_height, island_visible_top, drop_spot) reads it.
+        self.chat_height = geometry::clamp_chat_height(self.chat_height(), area.h, io.scale());
         let visible = if chat {
-            self.chat_height = geometry::clamp_chat_height(self.chat_height(), area.h, io.scale());
             geometry::chat_visible_for(area.h, io.scale(), self.chat_height)
         } else { geometry::overview_visible(area.h, io.scale()) };
         self.chat = chat;
         Some(self.view_plan(io, area, visible))
     }
+    /// The height the plan draws for this work area (clamp_card_height). 0 = nothing planned yet: the canvas, the roomiest case.
     pub fn chat_height(&self) -> i32 {
-        self.chat_height.clamp(geometry::CHAT_MIN_H, geometry::CHAT_MAX_H)
+        if self.chat_height == 0 { geometry::CHAT_MAX_H } else { self.chat_height.clamp(geometry::CHAT_MIN_H, geometry::CHAT_MAX_H) }
     }
     /// The page's `height` action (chat.js). With the canvas (T10a) the chat card's height IS the canvas height where the work area
     /// fits it, so this only validates and then reports «nothing to change»: the growth rule that used to move it is gone, and the
@@ -349,6 +351,19 @@ mod tests {
             assert_eq!(overview.visible, card, "the overview draws the same card");
             assert!(chat.rect == overview.rect && chat.rect.bottom() <= short.bottom(), "the same one window, clamped to the work area");
             assert!(card.1 < geometry::CANVAS_REST.1 && card.1 >= geometry::CHAT_MIN_H, "the card is shortened, never above the canvas nor under the floor");
+        }
+    }
+    // R4-001-REG-01: the height a no-report placement reads is the card the plan draws for THIS work area, never the fixed canvas.
+    #[test]
+    fn the_planned_card_is_what_a_no_report_placement_reads() {
+        for (area_h, card) in [(1080, geometry::CANVAS_REST.1), (320, 320 - geometry::EDGE_GAP - 16), (200, geometry::CHAT_MIN_H)] {
+            let a = Rect { h: area_h, ..area() };
+            let (mut core, io) = expanded_top();
+            core.chat = true; // this area's first plan is the OVERVIEW's: nothing planned a chat here
+            let overview = core.plan_view(&io, a, false).unwrap();
+            let planned = core.chat_height();
+            let chat = core.plan_view(&io, a, true).unwrap();
+            assert_eq!((overview.visible.1, planned, chat.visible), (card, card, (geometry::CANVAS_REST.0, card)), "{area_h} px: one card, planned and drawn");
         }
     }
     #[test]

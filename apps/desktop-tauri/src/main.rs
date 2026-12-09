@@ -1179,7 +1179,7 @@ fn island_move_end(app: AppHandle, webview: tauri::Webview, state: State<AppStat
     let reported = islandshape::last_visible_height();
     let (edge, card_h) = {
         let core = state.core.lock().expect("core lock");
-        (core.edge, geometry::visible_card_height(reported, core.chat, core.chat_height()))
+        (core.edge, geometry::visible_card_height(reported, area.h, io.scale()))
     };
     let expanded = state.island_open.load(Ordering::SeqCst);
     let (spot, edge) = geometry::drop_spot(Rect { x: x + shift, y, w, h }, expanded, edge, card_h, area, io.scale());
