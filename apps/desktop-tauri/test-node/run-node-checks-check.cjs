@@ -301,12 +301,19 @@ try {
       assert.deepEqual(selected({ SHARD: '1/09' }), all.filter((_, idx) => idx % 9 === 1), '09 is nine');
       assert.deepEqual(selected({ SHARD: '00/08' }), selected({ SHARD: '0/8' }), '00/08 is 0/8, byte for byte');
       assert.deepEqual(selected({ SHARD: '007/010' }), all.filter((_, idx) => idx % 10 === 7), '007/010 too');
+      assert.deepEqual(selected({ SHARD: '0000000/0000002' }), selected({ SHARD: '0/2' }), 'zero-padded 0/2 is 0/2, byte for byte');
+      // six digits fit the bound (0/999999 = only the first check); a 7-digit count is refused instead of wrapping
+      const six = runSh(['--list'], { SHARD: '0/999999' });
+      assert.equal(six.status, 0, 'a six-digit count passes the bound');
+      assert.deepEqual(six.stdout.trim().split(/\r?\n/).map((l) => l.split(/\s+/)[1]), [all[0]], 'and selects only index 0');
     });
     test('run-node-checks.sh: a malformed SHARD is a usage error (exit 2) instead of a silent half run', () => {
-      for (const bad of ['1', '2/1', '0/0', 'a/b', '-1/2', '0/']) {
+      for (const bad of ['1', '2/1', '0/0', '0/00', 'a/b', '-1/2', '0/', '5/3', '018446744073709551616/2', '0/18446744073709551616', '1000000/2000000', '999999/1000000']) {
         const r = runSh(['--list'], { SHARD: bad });
         assert.equal(r.status, 2, `SHARD=${bad} → exit 2 (${r.stdout}${r.stderr})`);
         assert.match(r.stderr, /SHARD expects/, 'the usage error names SHARD');
+        // 2^64 and a 7-digit count would otherwise wrap in Bash's 64-bit arithmetic and run shard 0 in silence
+        assert.ok(r.stderr.includes(`'${bad}'`), `the usage error echoes the value as given (${r.stderr.trim()})`);
       }
     });
   }

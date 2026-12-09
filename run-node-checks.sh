@@ -30,8 +30,15 @@ if [ -n "$SHARD" ]; then
   if [ "$shard_i" = "$SHARD" ] || ! [[ $shard_i =~ ^[0-9]+$ && $n =~ ^[0-9]+$ ]]; then
     echo "SHARD expects <i>/<n> with 0 <= i < n (0-based), got '$SHARD'" >&2; exit 2
   fi
+  # Text first, arithmetic never: leading zeros are stripped by expansion (an all-zero component becomes `0`) and a component of more
+  # than 6 digits is refused — `10#18446744073709551616` wraps to 0 in Bash's 64-bit arithmetic and would silently run shard 0.
+  si=${shard_i#"${shard_i%%[!0]*}"}; sn=${n#"${n%%[!0]*}"}
+  [ -z "$si" ] && si=0; [ -z "$sn" ] && sn=0
+  if [ ${#si} -gt 6 ] || [ ${#sn} -gt 6 ]; then
+    echo "SHARD expects <i>/<n> with 0 <= i < n (0-based), got '$SHARD'" >&2; exit 2
+  fi
   # DECIMAL, explicitly: Bash arithmetic reads a leading zero as octal, so 010 would mean eight and 08 would be an arithmetic error.
-  shard_i=$((10#$shard_i)); n=$((10#$n))
+  shard_i=$((10#$si)); n=$((10#$sn))
   if [ "$n" -lt 1 ] || [ "$shard_i" -ge "$n" ]; then
     echo "SHARD expects <i>/<n> with 0 <= i < n (0-based), got '$SHARD'" >&2; exit 2
   fi
