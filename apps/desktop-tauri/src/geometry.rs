@@ -129,12 +129,16 @@ pub const CANVAS_MAX: (i32, i32) = (CANVAS_BOTH_OPEN.0, CANVAS_PAGE_H);
 /// conf and the native checks read (test-node/overview-view-check.cjs); geometry's own test proves the air (>= 16 / >= 40). The
 /// window never follows the view; it only grows for a long question (clamp_window_height, the 70 % cap).
 pub const ISLAND_WINDOW: (i32, i32) = (792, 580);
-/// The chat card is a canvas card too (T10a): it takes the canvas' own height and its rail-dependent width comes through the
-/// page's `island_shape` report, as before. The old prompt-rule growth (240 + 40 per message, capped at 300) is gone.
+/// The chat card is a canvas card too (T10a): the canvas' own height where the work area fits it (clamp_card_height), its
+/// rail-dependent width from the page's `island_shape` report. The old prompt-rule growth (240 + 40 per message) is gone.
 pub const CHAT_COLUMN_W: i32 = CANVAS_REST.0;
-/// The two bounds the core clamps the chat card with: both the canvas height, so the card is fixed.
-pub const CHAT_MIN_H: i32 = CANVAS_REST.1;
+/// The card's floor and ceiling on any work area: never shorter than the old chat minimum (240, below it the card's controls
+/// are unreachable) and never taller than the canvas.
+pub const CHAT_MIN_H: i32 = 240;
 pub const CHAT_MAX_H: i32 = CANVAS_REST.1;
+/// The air a canvas card keeps above the far edge of the work area (the old chat rule's CHAT_BOTTOM_AIR): laid out EDGE_GAP
+/// below the top, this is what is left below it before the card has to shrink.
+pub const CARD_BOTTOM_AIR: i32 = 16;
 pub const CLICK_THRESHOLD_PX: f64 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +148,7 @@ pub enum View { Compact, Overview, Chat }
 pub fn view_sizes(view: View, _area_w_phys: i32, area_h_phys: i32, scale: f64) -> ((i32, i32), (i32, i32)) {
     let visible = match view {
         View::Compact => COMPACT_DOT,
-        View::Overview => CANVAS_REST,
+        View::Overview => overview_visible(area_h_phys, scale),
         View::Chat => chat_visible(area_h_phys, scale),
     };
     (ISLAND_WINDOW, visible)
@@ -156,8 +160,22 @@ pub fn chat_prompt_height(_messages: u32) -> i32 { CANVAS_REST.1 }
 fn valid_scale(scale: f64) -> f64 {
     if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
 }
-/// The chat card's height in logical px: the canvas height on every work area and at every scale (see chat_prompt_height).
-pub fn clamp_chat_height(_desired: i32, _area_h_phys: i32, _scale: f64) -> i32 { CANVAS_REST.1 }
+/// A canvas card `canvas_h` tall on a work area `area_h_phys` tall: the canvas WHERE IT FITS, else the room the area leaves
+/// below its EDGE_GAP top and the CARD_BOTTOM_AIR at the far edge, never below CHAT_MIN_H and never above the canvas. The page
+/// scrolls its body inside a card shorter than the canvas (T10b).
+pub fn clamp_card_height(canvas_h: i32, area_h_phys: i32, scale: f64) -> i32 {
+    let area_h = (f64::from(area_h_phys.max(0)) / valid_scale(scale)).floor() as i32;
+    canvas_h.min((area_h - EDGE_GAP - CARD_BOTTOM_AIR).max(CHAT_MIN_H))
+}
+/// The chat card's height in logical px (`desired` is the page's `{h}` report: it never decides the height, see
+/// chat_prompt_height). The room a short work area leaves wins over the canvas; see clamp_card_height.
+pub fn clamp_chat_height(_desired: i32, area_h_phys: i32, scale: f64) -> i32 {
+    clamp_card_height(CANVAS_REST.1, area_h_phys, scale)
+}
+/// The overview card: the rest canvas' width and the SAME card height as the chat, so every view of one screen draws one card.
+pub fn overview_visible(area_h_phys: i32, scale: f64) -> (i32, i32) {
+    (CANVAS_REST.0, clamp_card_height(CANVAS_REST.1, area_h_phys, scale))
+}
 pub fn chat_visible(area_h_phys: i32, scale: f64) -> (i32, i32) {
     chat_visible_for(area_h_phys, scale, CANVAS_REST.1)
 }
@@ -771,8 +789,8 @@ mod tests {
         // open: the height the page draws wins
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(CANVAS_REST.1), false, CANVAS_REST.1, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1);
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(CANVAS_PAGE_H), true, CANVAS_REST.1, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_PAGE_H, "the taller Finanzas page card");
-        // no report: the chat's own height (the canvas, fixed), else the rest canvas (the folded disc is not a card height)
-        assert_eq!(island_visible_top(window, Edge::Bottom, true, None, true, 280, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1, "the chat card is the canvas whatever the page asked");
+        // no report: the chat's own height (the canvas, or the card a short work area leaves), else the rest canvas (no card height)
+        assert_eq!(island_visible_top(window, Edge::Bottom, true, None, true, 280, 1.0), 200 + ISLAND_WINDOW.1 - 280, "the chat's own height is the card a short screen draws");
         assert_eq!(island_visible_top(window, Edge::Bottom, true, None, false, 280, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1);
         assert_eq!(island_visible_top(window, Edge::Bottom, true, Some(COMPACT_DOT.1), false, CANVAS_REST.1, 1.0), 200 + ISLAND_WINDOW.1 - CANVAS_REST.1);
         // a stale report taller than the window never puts the island above its own window
@@ -802,7 +820,7 @@ mod tests {
         // the rest canvas; the native window height is never it (it carries the air and grows for long questions).
         assert_eq!(visible_card_height(Some(CANVAS_REST.1), false, CANVAS_REST.1), CANVAS_REST.1, "a rest canvas is its own height");
         assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), true, CANVAS_REST.1), CANVAS_PAGE_H, "the drawn Finanzas card wins over the guess");
-        assert_eq!(visible_card_height(None, true, 280), CANVAS_REST.1, "no report: the chat card, the canvas");
+        assert_eq!(visible_card_height(None, true, 280), 280, "no report: the chat's own height, the canvas or the room a short screen leaves");
         assert_eq!(visible_card_height(None, false, 280), CANVAS_REST.1, "no report outside the chat: the rest canvas");
         assert_eq!(visible_card_height(Some(COMPACT_DOT.1), false, CANVAS_REST.1), CANVAS_REST.1, "the folded disc is not a card height");
         assert_eq!(visible_card_height(Some(10000), false, CANVAS_REST.1), 10000, "whatever the page really draws, no second rule");
@@ -875,30 +893,50 @@ mod tests {
     #[test]
     fn the_chat_card_is_the_canvas_whatever_the_prompt_rule_used_to_say() {
         // K3-15 T10a: the prompt-rule growth (240 + 40 per message, capped at 300) is GONE; the chat card is a canvas card.
-        assert_eq!((CHAT_MIN_H, CHAT_MAX_H), (CANVAS_REST.1, CANVAS_REST.1));
+        assert_eq!((CHAT_MIN_H, CHAT_MAX_H), (240, CANVAS_REST.1), "the floor is the old chat minimum, the ceiling the canvas");
         for messages in [0,1,2,3,50,u32::MAX] { assert_eq!(chat_prompt_height(messages), CANVAS_REST.1, "{messages} messages never grow the card"); }
         assert_eq!(chat_visible(1048,1.0),CANVAS_REST);
     }
     #[test]
     fn the_desired_chat_height_never_moves_the_card_off_the_canvas() {
         for desired in [-5,0,239,240,270,300,301,656,i32::MAX] { assert_eq!(chat_visible_for(1048,1.0,desired),CANVAS_REST, "{desired}"); }
-        assert_eq!(chat_visible_for(320,1.0,300),CANVAS_REST, "a short work area no longer shrinks the card: the window is clamped instead");
+        assert_eq!(chat_visible_for(320,1.0,300).1, 320 - EDGE_GAP - 16, "a short work area shrinks the card to its room, whatever the page asks");
         assert_eq!(chat_visible_for(2096,2.0,280),chat_visible_for(1048,1.0,280));
     }
+    // K3-15 T10a correction (R4-001): a work area too short for the canvas shrinks the card to its room, floor 240; the page
+    // scrolls its body inside it (T10b).
     #[test]
-    fn the_chat_card_no_longer_shrinks_with_the_work_area() {
-        // #309's shrink-on-a-short-screen rule is retired with the canvas: the card is fixed and clamp_rect keeps the WINDOW on screen.
-        for area_h in [900,768,700,600,500,330] { assert_eq!(chat_visible_for(area_h,1.0,CHAT_MAX_H), CANVAS_REST, "work area {area_h}"); }
-        assert_eq!(chat_visible_for(320,1.0,CHAT_MAX_H).1, CANVAS_REST.1);
-        let mut last = 0;
-        for h in (300..1300).step_by(7) { let height = chat_visible_for(h,1.0,CHAT_MAX_H).1; assert_eq!(height, CANVAS_REST.1); last = height; }
-        assert_eq!(last, CANVAS_REST.1);
+    fn a_roomy_work_area_keeps_the_canvas_card_in_the_chat_and_in_the_overview() {
+        for area_h in [1080,1048,900,768,600] { assert_eq!((chat_visible(area_h,1.0), view_sizes(View::Overview,1920,area_h,1.0).1), (CANVAS_REST,CANVAS_REST), "on {area_h} px"); }
+        assert_eq!(chat_visible(2096,2.0), CANVAS_REST, "1080 logical at scale 2 is the same roomy screen");
+    }
+    #[test]
+    fn a_short_work_area_shrinks_the_card_to_the_room_it_leaves_and_never_below_the_floor() {
+        // EDGE_GAP (12) below the top plus 16 px of air at the far edge: 320 - 28 = 292, over the 240 floor
+        for area_h in [480,400,330,320] {
+            for card in [chat_visible(area_h,1.0).1, view_sizes(View::Overview,1920,area_h,1.0).1.1] {
+                assert_eq!(card, area_h - EDGE_GAP - 16, "work area {area_h}: the card is the room, not the canvas");
+                assert!(card < CANVAS_REST.1 && card >= CHAT_MIN_H, "work area {area_h}");
+            }
+        }
+        // the window still clamps to the work area and the shortened card fits inside it
+        let short = Rect { x: 0, y: 32, w: 1920, h: 320 }; let window = island_window_rect(short, 1.0);
+        assert_eq!((window.h, window.bottom(), chat_visible(320,1.0).1 <= window.h), (320, short.bottom(), true), "the window is clamped to a 320 px work area and holds the card");
+        // a tiny screen keeps the floor instead of collapsing the card (clamp_rect keeps the window clickable)
+        for area_h in [240,200,150,0] { assert_eq!((chat_visible(area_h,1.0).1, view_sizes(View::Overview,1920,area_h,1.0).1.1), (CHAT_MIN_H,CHAT_MIN_H), "work area {area_h}"); }
+    }
+    #[test]
+    fn the_card_never_exceeds_the_canvas_on_any_work_area_nor_drops_under_the_floor() {
+        for scale in [1.0,1.25,2.0,0.0,f64::NAN] {
+            let cards = (0..4000).step_by(7).chain([i32::MAX]).map(|h| chat_visible(h,scale).1).collect::<Vec<_>>();
+            assert!(cards.iter().all(|&c| (CHAT_MIN_H..=CANVAS_REST.1).contains(&c)) && cards.windows(2).all(|w| w[0] <= w[1]) && cards.last() == Some(&CANVAS_REST.1), "scale {scale}: bounded, monotonic, and i32::MAX is the canvas");
+        }
     }
     #[test]
     fn chat_is_never_shorter_than_the_old_horizontal_chat() {
-        assert_eq!(CHAT_MIN_H, CANVAS_REST.1);
+        assert_eq!(CHAT_MIN_H, 240, "the old chat minimum is the card's floor again");
         for h in [0,1,100,240,300,400] { assert!(chat_visible(h,1.0).1 >= CHAT_MIN_H); }
-        assert_eq!(chat_visible(100,1.0).1, CANVAS_REST.1);
+        assert_eq!(chat_visible(100,1.0).1, CHAT_MIN_H, "a tiny work area keeps the floor");
     }
     #[test]
     fn chat_size_is_in_logical_px_whatever_the_scale() {
@@ -910,7 +948,7 @@ mod tests {
     #[test]
     fn the_canvas_and_the_disc_are_untouched_by_the_chat_view() {
         assert_eq!(CANVAS_REST,(504, 460)); assert_eq!(COMPACT_DOT,(40,32));
-        assert_eq!(CHAT_COLUMN_W,CANVAS_REST.0); assert_eq!((CHAT_MIN_H, CHAT_MAX_H), (CANVAS_REST.1, CANVAS_REST.1));
+        assert_eq!(CHAT_COLUMN_W,CANVAS_REST.0); assert_eq!((CHAT_MIN_H, CHAT_MAX_H), (240, CANVAS_REST.1));
     }
     #[test]
     fn the_view_table_agrees_with_the_per_view_functions() {
@@ -1180,12 +1218,12 @@ mod tests {
         assert_eq!(chat_prompt_height(0), CANVAS_REST.1);
         assert_eq!(chat_prompt_height(50), CANVAS_REST.1);
         assert_eq!(clamp_chat_height(240, 1048, 1.0), CANVAS_REST.1);
-        assert_eq!(clamp_chat_height(900, 300, 2.0), CANVAS_REST.1, "fixed whatever the work area asks");
+        assert_eq!(clamp_chat_height(900, 300, 2.0), CHAT_MIN_H, "150 logical px of work area keeps the floor");
         assert_eq!(chat_visible(1048, 1.0), CANVAS_REST);
         assert_eq!(chat_visible_for(2096, 2.0, 300), CANVAS_REST);
         // the card that is drawn is the card the drop-spot arithmetic falls back to
         assert_eq!(visible_card_height(None, false, 0), CANVAS_REST.1);
-        assert_eq!(visible_card_height(None, true, 0), CANVAS_REST.1);
+        assert_eq!(visible_card_height(None, true, 0), CHAT_MIN_H, "an unset chat height reads as the floor, not the canvas");
         assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), false, 0), CANVAS_PAGE_H, "a taller canvas the page really draws wins");
     }
 }

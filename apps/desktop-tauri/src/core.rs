@@ -103,20 +103,20 @@ impl Core {
     }
     pub fn plan_view(&mut self, io: &dyn WindowIo, area: Rect, chat: bool) -> Option<ViewPlan> {
         if !self.expanded || self.chat == chat { return None; }
-        // K3-15 T10a: every view draws a canvas card; the chat card is the canvas too (no prompt-rule growth any more)
+        // K3-15 T10a: every view draws a canvas card, shortened on a short screen (clamp_card_height); no prompt-rule growth.
         let visible = if chat {
             self.chat_height = geometry::clamp_chat_height(self.chat_height(), area.h, io.scale());
             geometry::chat_visible_for(area.h, io.scale(), self.chat_height)
-        } else { geometry::CANVAS_REST };
+        } else { geometry::overview_visible(area.h, io.scale()) };
         self.chat = chat;
         Some(self.view_plan(io, area, visible))
     }
     pub fn chat_height(&self) -> i32 {
         self.chat_height.clamp(geometry::CHAT_MIN_H, geometry::CHAT_MAX_H)
     }
-    /// The page's `height` action (chat.js). With the canvas (T10a) the chat card's height IS the canvas height on every screen, so
-    /// this only validates and then reports «nothing to change»: the growth rule that used to move it is gone, and the plan never
-    /// resizes the native window for it.
+    /// The page's `height` action (chat.js). With the canvas (T10a) the chat card's height IS the canvas height where the work area
+    /// fits it, so this only validates and then reports «nothing to change»: the growth rule that used to move it is gone, and the
+    /// plan never resizes the native window for it. A short work area shortens the card in plan_view, not here.
     pub fn plan_chat_height(&mut self, io: &dyn WindowIo, area: Rect, desired: i32) -> Option<ViewPlan> {
         if !self.expanded || !self.chat { return None; }
         let height = geometry::clamp_chat_height(desired, area.h, io.scale());
@@ -320,9 +320,9 @@ mod tests {
         }
     }
     #[test]
-    fn the_chat_height_the_page_reports_never_moves_the_canvas_card() {
-        // K3-15 T10a: the page still sends `{h}` for a conversation, but the chat card is the canvas (504x460) and Rust has no
-        // growth rule left: every report answers «no plan», so the native window is never resized for a chat.
+    fn the_chat_height_the_page_reports_never_grows_or_shrinks_the_card_by_itself() {
+        // K3-15 T10a: the page still sends `{h}` for a conversation, but the chat card is the canvas (or the room a short work
+        // area leaves) and Rust has no growth rule left: every report answers «no plan», so the window is never resized for a chat.
         let (mut core, io) = expanded_top();
         assert!(core.plan_chat_height(&io, area(), 280).is_none());
         assert_eq!(core.plan_view(&io, area(), true).unwrap().visible.1, geometry::CANVAS_REST.1);
@@ -330,17 +330,26 @@ mod tests {
             assert!(core.plan_chat_height(&io, area(), desired).is_none(), "{desired}");
         }
         assert_eq!(core.chat_height(), geometry::CANVAS_REST.1);
+        let short = Rect { h: 320, ..area() }; core.plan_view(&io, short, false).unwrap();
+        assert!(core.plan_chat_height(&io, short, i32::MAX).is_none(), "the shortened card agrees with the page's report");
     }
     #[test]
-    fn a_view_switch_always_draws_the_canvas_even_on_a_short_screen() {
+    fn a_view_switch_draws_the_same_card_on_every_view_of_the_same_screen() {
         let (mut core, io) = expanded_top(); core.plan_view(&io, area(), true).unwrap();
         core.plan_view(&io, area(), false).unwrap();
         assert_eq!(core.plan_view(&io, area(), true).unwrap().visible, geometry::CANVAS_REST);
         core.plan_view(&io, area(), false).unwrap();
+        // a short screen: the chat and the overview draw the ONE shortened canvas card, switch after switch
         let short = Rect { h: 320, ..area() };
-        let plan = core.plan_view(&io, short, true).unwrap();
-        assert_eq!(plan.visible, geometry::CANVAS_REST, "the card is the canvas; the WINDOW is what clamp_rect keeps on screen");
-        assert!(plan.rect.bottom() <= short.bottom());
+        let card = (geometry::CANVAS_REST.0, 320 - geometry::EDGE_GAP - 16);
+        for _ in 0..2 {
+            let chat = core.plan_view(&io, short, true).unwrap();
+            assert_eq!(chat.visible, card, "the chat card is the room a 320 px work area leaves");
+            let overview = core.plan_view(&io, short, false).unwrap();
+            assert_eq!(overview.visible, card, "the overview draws the same card");
+            assert!(chat.rect == overview.rect && chat.rect.bottom() <= short.bottom(), "the same one window, clamped to the work area");
+            assert!(card.1 < geometry::CANVAS_REST.1 && card.1 >= geometry::CHAT_MIN_H, "the card is shortened, never above the canvas nor under the floor");
+        }
     }
     #[test]
     fn collapsing_from_chat_lands_compact_and_forgets_the_chat_view() {
