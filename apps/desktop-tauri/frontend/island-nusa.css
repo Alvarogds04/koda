@@ -588,7 +588,11 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
 #hoy-secondary { flex: none; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
 #hoy-secondary-title { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 16px; color: rgba(255,255,255,.78); }
 #hoy-secondary-title .hoy-n { position: relative; right: auto; top: auto; }
-#hoy-props { list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+/* two rows at most inside the frozen 300: a settled row keeps its slot (R1-001) without the section growing into the panel.
+   The many-proposals overflow of the section itself is R3-002 and stays its own unit: this only stops it growing here. */
+#hoy-props { list-style: none; margin: 0; padding: 0; min-height: 0; max-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+/* a settled row keeps the height its pair gave it, so the sibling below does not slide up by the buttons' worth (R1-001) */
+#hoy-props .hoy-row { min-height: 52px; }
 /* S9/S10: the honest note of the two error actions while this story wires neither */
 #hoy-fix-note { flex: none; margin: 0; font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); }
 /* a row: 32 for two lines, 44 when a result carries its summary. Opaque .06 over the black island, so the veil never runs under the text. */

@@ -249,6 +249,11 @@
     // B1/B2: one decision in flight at a time, judged only by the daemon's own later state
     let pending = null, errorN = 0, readFrom = -1, movedAt = 0;
     const rowOrder = new Map(); // tab id -> the ids in the order they were FIRST drawn (a repaint never re-sorts)
+    const SECONDARY = 'resultados/propuestas'; // the feed's own section is a list like any other: same order, same guard
+    // R1-001: a decided proposal KEEPS its slot in the feed's section until the day is rendered deliberately again (another
+    // tab, or closed and reopened); removing it would slide an equal-height sibling under the button that was just pressed.
+    const keptInFeed = new Set();
+    let guardSig = '';          // what a decision click would MEET right now: the proposals' ids/words and the painted pairs
     // K3-15 T7: a decision taken on a row of the CLOSED TEST SET lives here and nowhere else — no host verb, no storage, no
     // timer: the fixture row is the one that moves, and the row itself says it is test data.
     const demoDecided = new Map();
@@ -352,6 +357,29 @@
       wrap.append(retry, terminal);
       return wrap;
     }
+    /** Paint one list with the page's own order, and remember it: a repaint never re-sorts a row already under the pointer. */
+    function paintList(list, key, rows) {
+      const ordered = N.hoyOrder(rowOrder.get(key) || [], rows);
+      rowOrder.set(key, ordered.map(r => r.id));
+      if (!list) return ordered;
+      list.textContent = '';
+      for (const row of ordered) { const node = rowNode(row); rowNodes.set(row.id, node); list.append(node); }
+      return ordered;
+    }
+    // R1-001: ONE movement guard for every list of rows. A button decides the id its row was PAINTED for, so what matters is
+    // what a click would MEET: the proposals the daemon sends (their ids, their words, their order) and the painted pixel of
+    // every Aprobar / Rechazar. A decided row leaving, a reorder, an insertion, or a layout shift of what sits above the pair
+    // all arm it, and a click inside HOY_CLICK_GUARD_MS is swallowed instead of landing on the neighbour.
+    function armGuard(settled) {
+      const data = settled.filter(r => r.tab === 'propuestas').map(r => `${r.id}:${r.status}`).join(',');
+      const pairs = Array.from(rowNodes.values()).filter(n => n.querySelector('.hoy-acts .hoy-btn')).map(n => {
+        const b = n.querySelector('.hoy-acts .hoy-btn:last-child').getBoundingClientRect();
+        return `${n.dataset.id}@${Math.round(b.x)},${Math.round(b.y)}`;
+      }).join(',');
+      const sig = `${data}|${pairs}`;
+      if (guardSig && sig !== guardSig) movedAt = Date.now(); // it moved: hold the clicks a moment
+      guardSig = sig;
+    }
     function paintHoy() {
       // K3-15 T7/S9: what is drawn is the FEED — the daemon's own day as soon as there is one, the closed test set until
       // then — and every count, every row and the marker follow that same choice.
@@ -378,26 +406,18 @@
       if (parts.panel) parts.panel.setAttribute('aria-labelledby', 'hoy-tab-' + active.id);
       // the order is the page's own while the panel stays on this tab: a decided row (or a row the daemon moved) keeps
       // the place it had, so the Aprobar / Rechazar under the cursor always belongs to the proposal it was aimed at
-      const seen = rowOrder.get(active.id) || [];
       const settled = feedRows().map(r => (demoDecided.has(r.id) ? withDemoState(r, demoDecided.get(r.id)) : r));
-      const rows = N.hoyOrder(seen, settled.filter(r => r.tab === active.id));
-      const ids = rows.map(r => r.id).join('\n');
-      if (seen.length && ids && ids !== seen.join('\n')) movedAt = Date.now(); // they moved: hold the clicks a moment
-      rowOrder.set(active.id, rows.map(r => r.id));
       rowNodes = new Map();
-      if (parts.list) {
-        parts.list.textContent = '';
-        for (const row of rows) { const node = rowNode(row); rowNodes.set(row.id, node); parts.list.append(node); }
-      }
-      // S9: the proposals that wait are SECONDARY — their own section under the feed, and only there. A decided one stops
-      // waiting, so it leaves this section (it keeps its row, and its word, in its own Propuestas tab).
-      const waits = active.id === 'resultados' ? settled.filter(r => r.tab === 'propuestas' && r.pending) : [];
+      const rows = paintList(parts.list, active.id, settled.filter(r => r.tab === active.id));
+      // S9: the proposals that wait are SECONDARY — their own section under the feed, and only there. The row a decision just
+      // settled stays here, with its own word, so nothing slides under the pointer; its home list is still its own tab.
+      const waits = active.id === 'resultados' ? settled.filter(r => r.tab === 'propuestas' && (r.pending || keptInFeed.has(r.id))) : [];
+      for (const id of Array.from(keptInFeed)) if (!settled.some(r => r.id === id && r.tab === 'propuestas')) keptInFeed.delete(id);
       if (parts.secondary) parts.secondary.hidden = waits.length === 0;
-      if (parts.secondaryN) { parts.secondaryN.textContent = String(waits.length); parts.secondaryN.hidden = waits.length === 0; }
-      if (parts.props) {
-        parts.props.textContent = '';
-        for (const row of waits) { const node = rowNode(row); rowNodes.set(row.id, node); parts.props.append(node); }
-      }
+      const waiting = waits.filter(r => r.pending).length;
+      if (parts.secondaryN) { parts.secondaryN.textContent = String(waiting); parts.secondaryN.hidden = waiting === 0; }
+      if (parts.props) paintList(parts.props, SECONDARY, waits);
+      armGuard(settled);
       // the honest note under the errors, and only while an error of the test set is on screen with its two inert actions
       if (parts.fixNote) parts.fixNote.hidden = !(active.id === 'errores' && rows.some(r => r.fix));
       if (parts.empty) { parts.empty.hidden = rows.length > 0; parts.empty.textContent = N.hoyEmpty(active.id); }
@@ -466,12 +486,14 @@
       pending = null;
       if (d) clearTimeout(d.timer);
       hoyBusy = '';
+      if (d) keptInFeed.add(d.id);   // R1-001: its slot stays until the day is drawn deliberately again (see paintHoy)
       paintHoy();
       const node = d ? rowNodes.get(d.id) : null;   // the buttons just left: keep the keyboard on the row it acted on
-      // a decided proposal leaves the feed's «waiting» section, so that row may no longer be on screen: the keyboard lands on
-      // the first row of the panel, and never on the body
+      // the row it decided keeps its place; if the day no longer has it at all, the keyboard lands on the first row of the
+      // panel (or on the open tab), never on the body
       const next = node || (parts.list && parts.list.querySelector('.hoy-row')) || byId('hoy-tab-' + hoyTabId);
-      if (next && typeof next.focus === 'function') next.focus();
+      // `preventScroll`: taking the focus back must not scroll the section and slide the rows under the pointer (R1-001)
+      if (next && typeof next.focus === 'function') next.focus({ preventScroll: true });
     }
     const UNKNOWN = 'No sabemos si el daemon registró la decisión.';
     // K3-15 T7: a row of the CLOSED TEST SET decides itself, in place, and says so. No host verb, no storage, no timer: the
@@ -479,13 +501,13 @@
     function decideDemo(id, how) {
       const want = how === 'approve' ? 'approved' : 'rejected';
       demoDecided.set(id, want);
+      keptInFeed.add(id);            // R1-001: the fixture keeps its slot too, so nothing slides under the pointer
       problem('');
       paintHoy();
       say(`${N.HOY_DEMO_STATE[want]}: no se envió nada al daemon.`);
-      // the buttons just left, and the row itself may have left the feed's «waiting» section: the keyboard lands on the first
-      // row of the panel (or on the open tab), never on the body
+      // the buttons just left; the row keeps its place, so the keyboard stays on it (and nothing scrolls under the pointer)
       const next = rowNodes.get(id) || (parts.list && parts.list.querySelector('.hoy-row')) || byId('hoy-tab-' + hoyTabId);
-      if (next && typeof next.focus === 'function') next.focus();
+      if (next && typeof next.focus === 'function') next.focus({ preventScroll: true });
     }
     function decide(id, how) {
       if (hoyBusy || pending) return;
@@ -514,7 +536,9 @@
       if (on) capsule.dataset.hoy = 'open'; else delete capsule.dataset.hoy;
       if (parts.open) parts.open.setAttribute('aria-pressed', on ? 'true' : 'false');
       report(on);
-      rowOrder.clear(); movedAt = 0;  // closed: the day follows the daemon's own order again when it is opened
+      // closed: the day follows the daemon's own order again when it is opened, and a deliberate re-render is exactly when
+      // the feed's section lets its settled rows go (R1-001 keeps them only until then)
+      rowOrder.clear(); movedAt = 0; guardSig = ''; keptInFeed.clear();
       if (!on) { problem(''); return; }
       problem(''); paintHoy(); load();
       if (focus) focusTab();
@@ -526,14 +550,14 @@
       if (!b) continue;
       b.addEventListener('click', e => {
         if (e.isTrusted !== true) return;
-        tabChosen = true; hoyTabId = t.id; paintHoy(); say(`Pestaña ${t.title}. ${N.hoyEmpty(t.id)}`);
+        tabChosen = true; hoyTabId = t.id; keptInFeed.clear(); paintHoy(); say(`Pestaña ${t.title}. ${N.hoyEmpty(t.id)}`);
       });
       b.addEventListener('keydown', e => {
         if (e.isTrusted !== true) return;
         const to = N.hoyTabKey(e, N.HOY_TABS.findIndex(x => x.id === t.id));
         if (to === null) return;
         e.preventDefault(); e.stopPropagation();
-        tabChosen = true; hoyTabId = N.HOY_TABS[to].id; paintHoy();
+        tabChosen = true; hoyTabId = N.HOY_TABS[to].id; keptInFeed.clear(); paintHoy();
         const next = byId('hoy-tab-' + hoyTabId); if (next && typeof next.focus === 'function') next.focus();
         say(`Pestaña ${N.HOY_TABS[to].title}.`);
       });

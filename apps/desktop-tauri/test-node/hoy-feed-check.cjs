@@ -68,7 +68,7 @@ const snapshot = page => page.evaluate(() => {
     tag: li.tagName, kind: li.dataset.kind, state: li.dataset.state, demo: li.dataset.demo === 'true', id: li.dataset.id,
     title: text(li.querySelector('.hoy-tt')), sub: text(li.querySelector('.hoy-sub')), cause: text(li.querySelector('.hoy-cause')),
     sentence: text(li.querySelector('.hoy-state')),
-    metric: [...li.querySelectorAll('.hoy-metric > *')].map(text), aria: li.getAttribute('aria-label'), h: box(li).h,
+    metric: [...li.querySelectorAll('.hoy-metric > *')].map(text), aria: li.getAttribute('aria-label'), h: box(li).h, top: box(li).top,
     pair: [...li.querySelectorAll('.hoy-acts .hoy-btn')].map(b => ({ tag: b.tagName, type: b.type, text: text(b), name: b.getAttribute('aria-label'),
       ks: b.getAttribute('aria-keyshortcuts'), disabled: b.disabled, ...box(b), face: face(b) })),
     fix: [...li.querySelectorAll('.hoy-fix .hoy-fix-btn')].map(b => ({ tag: b.tagName, type: b.type, text: text(b), name: b.getAttribute('aria-label'),
@@ -210,11 +210,18 @@ const kindCount = (rows, kind) => rows.filter(r => r.kind === kind).length;
 
       await check('S9/L7: a demo decision acts on the fixture IN PLACE, says it is test data, and sends nothing to the host', async () => {
         const before = s.calls.filter(c => /^hoy_(approve|reject)$/.test(c.action || '')).length;
+        const was = s.secondary.props.rows[0];
         await page.locator('#hoy-props .hoy-row .hoy-approve').click();
         await page.waitForTimeout(300);
         s = await snapshot(page);
-        // the row stops waiting, so it leaves the feed's secondary section; its row and its test word stay in its own tab
-        assert.equal(s.secondary.shown, false, 'nothing waits any more: the secondary section leaves the feed');
+        // R1-001: the row it decided keeps its SLOT in the section, with its own test word, so nothing slides under the button
+        // that was just pressed; its home list is still its own tab.
+        assert.equal(s.secondary.shown, true, 'the decided test row keeps its slot in the section');
+        const kept = s.secondary.props.rows.find(r => r.state === 'approved');
+        assert.ok(kept, 'with its decided state, in place');
+        assert.equal(kept.pair.length, 0, 'and nothing more to press');
+        assert.match(kept.sentence, /datos de prueba/, `and it still says it is test data (${kept.sentence})`);
+        assert.ok(Math.abs(kept.top - was.top) <= 0.5, `it did not move a pixel (${was.top} → ${kept.top})`);
         assert.match(s.live, /datos de prueba/i, `the change is announced as test data (${s.live})`);
         assert.ok(!/se ejecutó/.test(s.live), 'nothing claims a real run');
         assert.equal(s.calls.filter(c => /^hoy_(approve|reject)$/.test(c.action || '')).length, before, 'no decision verb left the page (the demo decides nothing in the daemon)');

@@ -40,10 +40,10 @@ function measure(page) {
     const box = el => { const b = el.getBoundingClientRect(); return { x: +b.x.toFixed(1), y: +b.y.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), right: +b.right.toFixed(1), bottom: +b.bottom.toFixed(1) }; };
     const island = document.getElementById('island'), nusa = document.getElementById('nusa'), hoy = document.getElementById('hoy');
     const koda = document.querySelector('.koda-sprite[data-koda-slot="nusa"]');
-    const reach = el => { if (!el) return null; const r = box(el); const top = document.elementFromPoint(r.x + r.w / 2, r.y + r.h / 2); return { x: r.x, right: r.right, w: r.w, h: r.h, ok: !!top && (top === el || el.contains(top)), got: top ? (top.id || top.className) : null }; };
+    const reach = el => { if (!el) return null; const r = box(el); const top = document.elementFromPoint(r.x + r.w / 2, r.y + r.h / 2); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.w, h: r.h, ok: !!top && (top === el || el.contains(top)), got: top ? (top.id || top.className) : null }; };
     const rows = [...document.querySelectorAll('#hoy-list .hoy-row, #hoy-props .hoy-row')].map(el => {
       const buttons = [...el.querySelectorAll('.hoy-acts .hoy-btn')];
-      return { kind: el.dataset.kind, state: el.dataset.state, demo: el.dataset.demo === 'true', where: el.parentElement.id, ...box(el), lines: el.querySelectorAll('.hoy-tt, .hoy-sub').length,
+      return { id: el.dataset.id, kind: el.dataset.kind, state: el.dataset.state, demo: el.dataset.demo === 'true', where: el.parentElement.id, ...box(el), lines: el.querySelectorAll('.hoy-tt, .hoy-sub').length,
         text: (el.textContent || '').trim().slice(0, 130), chip: el.querySelector('.hoy-chip') ? el.querySelector('.hoy-chip').textContent : '',
         cause: el.querySelector('.hoy-cause') ? el.querySelector('.hoy-cause').textContent : '',
         fix: [...el.querySelectorAll('.hoy-fix .hoy-fix-btn')].map(reach),
@@ -222,11 +222,19 @@ function verify(name, m, { grown = true } = {}) {
       // the ticker also polls `sessions_list` and the mount connects with `view`: only the Hoy verbs matter here, and exactly
       // ONE approval must have travelled — after one read
       assert.deepEqual(after.calls.filter(c => /^hoy_(list|approve|reject)$/.test(c)), ['hoy_list', 'hoy_approve'], 'exactly one approval travelled');
-      // K3-15 T7/S9: the pair was on the feed's secondary section («what waits»), so once it is decided it stops waiting and
-      // leaves that section — its row, and its word, stay in its own Propuestas tab (nothing is lost).
-      assert.equal(after.props.length, 1, `the decided proposal leaves the section of what waits (${after.props.length})`);
+      // K3-15 T7/S9 + R1-001: the pair was on the feed's secondary section («what waits»). The row it decided KEEPS its slot
+      // there — and its own word — until the day is drawn deliberately again (another tab, or closed): removing it would slide
+      // its equal-height sibling under the very button that was just pressed. Its home list is still its own tab.
+      assert.equal(after.props.length, 2, `the decided proposal keeps its slot in the section (${after.props.length})`);
+      const decidedRow = after.props.find(x => x.id === approveId);
+      assert.equal(decidedRow.state, 'approved', 'with the daemon\'s own word in place');
+      assert.equal(decidedRow.approve, null, 'and nothing more to press');
+      const sibling = after.props.find(x => x.id === B);
+      assert.ok(sibling && sibling.approve && sibling.reject, 'the proposal that was not chosen keeps its pair');
+      assert.ok(Math.abs(after.props[0].y - before.props[0].y) <= 0.5 && Math.abs(after.props[1].y - before.props[1].y) <= 0.5,
+        `and neither row moved a pixel (${before.props.map(p => p.y)} → ${after.props.map(p => p.y)})`);
       assert.equal(await r.page.evaluate(id => window.__hoy.items.find(i => i.id === id).status, approveId), 'approved', 'the daemon-side store moved');
-      assert.ok(after.focus && /hoy-row|hoy-tab/.test(after.focus), `focus never falls to the body: it lands on the panel (${after.focus})`);
+      assert.ok(after.focus && /hoy-row/.test(after.focus), `focus stays on the row that was decided (${after.focus})`);
       const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);
       assert.match(live, /^Aprobada: Comprar/, `the decision is announced once (${live})`);
       await r.page.click('#hoy-tab-propuestas');
@@ -240,6 +248,62 @@ function verify(name, m, { grown = true } = {}) {
       // Resolved items stay all day: the row is still there, in the day's own list, after the decision
       assert.equal(hist.feed.length, 3, 'a resolved proposal keeps its row in the day');
     } finally { await r.close(); }
+  }
+
+  // 2b · R1-001 (K3-15 T7): the feed's «Propuestas» section is a decision surface TOO. A fast daemon ack removes the
+  //      decided proposal, and an equal-height sibling can slide under the very button that was just pressed: exactly ONE
+  //      verb may travel, the guard must arm on ANY change of what a click would meet (a removal, a reorder), the neighbour
+  //      must keep its exact place with its pair, and only a DELIBERATE later click may decide it.
+  {
+    const sent = () => r0.page.evaluate(() => (window.__allCalls || [])
+      .filter(c => c.cmd === 'agent_action' && /^hoy_(approve|reject)$/.test(c.payload && c.payload.action))
+      .map(c => c.payload.id));
+    const r0 = await H.open({ hoy: DAY, hoyTab: true, hoyReplyDelay: 0 });
+    try {
+      const pair = await r0.page.evaluate(() => {
+        const row = [...document.querySelectorAll('#hoy-props .hoy-row')][1];
+        const b = row.querySelector('.hoy-acts .hoy-approve').getBoundingClientRect();
+        return { id: row.dataset.id, x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      });
+      assert.equal(pair.id, B, 'the bottom proposal of the section is the one pressed');
+      const topBefore = (await measure(r0.page)).props.find(x => x.id === A);
+      await r0.page.mouse.click(pair.x, pair.y);
+      // the daemon has already answered (the harness acks at once) and the panel has been repainted
+      await r0.page.waitForFunction(() => /^Aprobada/.test(document.getElementById('hoy-live').textContent || ''), null, { timeout: 5000 });
+      // the SAME pixel, at once: without a guard this lands on whatever slid under it
+      await r0.page.mouse.click(pair.x, pair.y);
+      await r0.page.waitForTimeout(250);
+      assert.deepEqual(await sent(), [B], `a click on a neighbour after the ack is swallowed, never sent (${JSON.stringify(await sent())})`);
+      const after = await measure(r0.page);
+      const a1 = after.props.find(x => x.id === A), b1 = after.props.find(x => x.id === B);
+      assert.ok(a1 && b1, 'both proposals are still in the section: the decided one keeps its slot, no hole to slide into');
+      assert.equal(b1.state, 'approved', 'the decided row shows the daemon\'s own word');
+      assert.equal(b1.approve, null, 'and offers nothing more to press');
+      assert.equal(a1.state, 'pending', 'the neighbour is untouched');
+      assert.ok(a1.approve && a1.reject, 'and still shows its pair');
+      assert.ok(Math.abs(a1.y - topBefore.y) <= 0.5, `the neighbour keeps its exact place (${topBefore.y} → ${a1.y})`);
+
+      // a daemon REORDER of the pending proposals, then a click at the pixel that used to decide: nothing travels
+      await r0.page.evaluate(() => {
+        const h = window.__hoy;
+        h.items = [...h.items].reverse();
+        window.__emit('agent:state', { connection: 'connected', accounts: [], hoy: structuredClone(h), last_error: { code: null, n: 0 } });
+      });
+      await r0.page.waitForTimeout(40);
+      await r0.page.mouse.click(a1.approve.x + a1.approve.w / 2, a1.approve.y + a1.approve.h / 2);
+      await r0.page.waitForTimeout(250);
+      assert.deepEqual(await sent(), [B], `a reorder arms the guard: the click at the previous pixel sends nothing (${JSON.stringify(await sent())})`);
+
+      // …and a DELIBERATE click once the surface has been still decides the proposal it is aimed at
+      await r0.page.waitForTimeout(500);
+      const still = (await measure(r0.page)).props.find(x => x.id === A);
+      assert.ok(still && still.approve, 'the remaining proposal is still there to decide');
+      await r0.page.mouse.click(still.approve.x + still.approve.w / 2, still.approve.y + still.approve.h / 2);
+      await r0.page.waitForTimeout(400);
+      assert.deepEqual(await sent(), [B, A], 'a deliberate click after the window decides the row it is aimed at');
+      assert.equal(await r0.page.evaluate(id => window.__hoy.items.find(i => i.id === id).status, A), 'approved', 'and it is the proposal under the cursor, by its own id');
+      await r0.page.locator('#island').screenshot({ path: path.join(SHOTS, 'hoy-guardia-seccion.png') });
+    } finally { await r0.close(); }
   }
 
   // 3 · a refused approval shows the daemon's own closed reason, and claims nothing. The refusal is NOT in the command's
@@ -281,7 +345,8 @@ function verify(name, m, { grown = true } = {}) {
       assert.equal(m.problem, null, `delay ${delay}: no false refusal (${m.problem})`);
       const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);
       assert.match(live, /^Aprobada: /, `delay ${delay}: the approval is announced once the daemon shows it (${live})`);
-      assert.equal(m.props.length, 1, `delay ${delay}: the decided proposal leaves the section of what waits, the other stays`);
+      assert.equal(m.props.length, 2, `delay ${delay}: the decided proposal keeps its slot, so nothing slides under the pointer (${m.props.length})`);
+      assert.equal(m.props.find(x => x.id === id).approve, null, `delay ${delay}: the decided row offers nothing more to press`);
       assert.ok(m.props[0].approve && m.props[0].reject, `delay ${delay}: the untouched proposal is still there to decide`);
       verify(`dblclick/${delay}`, m);
     } finally { await r.close(); }
