@@ -291,6 +291,17 @@ try {
       }).stdout.trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(/\s+/)[1]));
       assert.deepEqual([...namedShards[0], ...namedShards[1]].sort(), [...named].sort(), 'the named list is split, not dropped');
     });
+    test('run-node-checks.sh: SHARD is read as DECIMAL, so 0/010, 00/08, 1/09 and 007/010 mean ten, eight, nine and ten', () => {
+      const all = shListed().map((r) => r.file);
+      const selected = (env) => shListed(env).map((r) => r.file);
+      // Bash arithmetic reads a leading zero as octal: 010 selected every eighth check and 08 died on `value too great for base`
+      assert.deepEqual(selected({ SHARD: '0/010' }), all.filter((_, idx) => idx % 10 === 0), '010 is ten, not eight');
+      assert.equal(selected({ SHARD: '0/010' }).length, Math.ceil(all.length / 10), 'ceil(total/10) checks');
+      assert.deepEqual(selected({ SHARD: '0/08' }), all.filter((_, idx) => idx % 8 === 0), '08 is eight, not an arithmetic error');
+      assert.deepEqual(selected({ SHARD: '1/09' }), all.filter((_, idx) => idx % 9 === 1), '09 is nine');
+      assert.deepEqual(selected({ SHARD: '00/08' }), selected({ SHARD: '0/8' }), '00/08 is 0/8, byte for byte');
+      assert.deepEqual(selected({ SHARD: '007/010' }), all.filter((_, idx) => idx % 10 === 7), '007/010 too');
+    });
     test('run-node-checks.sh: a malformed SHARD is a usage error (exit 2) instead of a silent half run', () => {
       for (const bad of ['1', '2/1', '0/0', 'a/b', '-1/2', '0/']) {
         const r = runSh(['--list'], { SHARD: bad });

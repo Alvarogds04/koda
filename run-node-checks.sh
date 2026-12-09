@@ -27,7 +27,12 @@ fi
 n=1; shard_i=0
 if [ -n "$SHARD" ]; then
   shard_i=${SHARD%%/*}; n=${SHARD#*/}
-  if [ "$shard_i" = "$SHARD" ] || ! [[ $shard_i =~ ^[0-9]+$ && $n =~ ^[0-9]+$ ]] || [ "$n" -lt 1 ] || [ "$shard_i" -ge "$n" ]; then
+  if [ "$shard_i" = "$SHARD" ] || ! [[ $shard_i =~ ^[0-9]+$ && $n =~ ^[0-9]+$ ]]; then
+    echo "SHARD expects <i>/<n> with 0 <= i < n (0-based), got '$SHARD'" >&2; exit 2
+  fi
+  # DECIMAL, explicitly: Bash arithmetic reads a leading zero as octal, so 010 would mean eight and 08 would be an arithmetic error.
+  shard_i=$((10#$shard_i)); n=$((10#$n))
+  if [ "$n" -lt 1 ] || [ "$shard_i" -ge "$n" ]; then
     echo "SHARD expects <i>/<n> with 0 <= i < n (0-based), got '$SHARD'" >&2; exit 2
   fi
 fi
