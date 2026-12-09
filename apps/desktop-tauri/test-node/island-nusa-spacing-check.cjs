@@ -1,7 +1,7 @@
 'use strict';
-/* HU-057/HU-063 + release's accessibility decision (island-question-spacing): in the Nusa notch the question card's option / Omitir / nav targets are REAL
-   boxes >= 44px high (getBoundingClientRect, not an ::after), option rows do not overlap (0px gap: touching 44px boxes, 8px of air between the 36px fills; release's 6px does not fit the frozen 340 window and island-s7's third-row click), the visible fill (::after inset 4px) is 36px, and the
-   island stays at the frozen height. A long body scrolls inside 3 lines; the options scroll; Omitir + nav are never pushed out of the island. */
+/* HU-057/HU-063 + release's accessibility decision (island-question-spacing): in the canvas card the question card's option / Omitir / nav targets are REAL
+   boxes >= 44px high (getBoundingClientRect, not an ::after), option rows do not overlap (0px gap: touching 44px boxes, 8px of air between the 36px fills; release's 6px does not fit and island-s7's third-row click), the visible fill (::after inset 4px) is 36px, and the
+   island never outgrows its canvas (K3-15 T10b/S15: 504x460, it was the frozen 340x150 notch). A long body scrolls inside 3 lines; the options scroll; Omitir + nav are never pushed out of the island. */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-nusa-spacing-check: no Playwright — NOT a pass'); process.exit(0); }
@@ -28,7 +28,9 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-nusa-spacing-check: no Pl
         for (const b of m.boxes) assert.ok(b.h >= 43.99 && b.w >= 43.99, JSON.stringify(b));
         for (const f of m.fill) assert.ok(f >= 35.99, 'visible fill ' + f);
         for (const g of m.gaps) assert.ok(g >= -0.01, 'boxes overlap: gap ' + g);
-        assert.ok(m.isl <= 332.5, 'island ' + m.isl);
+        // K3-15 T10b (S15): the question card IS a canvas state, 460 tall inside the 792x580 window — the 332.5 ceiling was the
+        // frozen notch. A card taller than the canvas would push Omitir/nav out again, so the canvas stays the ceiling.
+        assert.ok(m.isl <= 460.5, 'island ' + m.isl);
         const blocked = (await r.hit('.q-option, #question-skip, #question-nav button')).filter(h => !h.ok);
         assert.deepEqual(blocked, []);
       });

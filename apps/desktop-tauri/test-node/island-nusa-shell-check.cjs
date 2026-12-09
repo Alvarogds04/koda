@@ -22,19 +22,20 @@ const compact = p => p.evaluate(() => window.__islandSetState('compact'));
 const tab = id => async p => { await H.goTab(p, id, { force: true }); await p.waitForTimeout(800); };
 const none = async () => {};
 
-// kind: 'expanded' (the floating card) | 'pill' (compact disc). w/h: measured on the tree BEFORE this change (720x150 notch, etc.).
+// kind: 'expanded' (the floating card) | 'pill' (compact disc). K3-15 T10b (S15): every expanded state IS the approved canvas (504x460)
+// and the disc stays 40x32.
 const PHASES = [
   { name: 'compact idle', kind: 'pill', sc: { quick: true, sessions: [] }, drive: compact, w: 40, h: 32 },
   { name: 'compact with a finished notice', kind: 'pill', sc: { quick: true, sessions: [] }, w: 40, h: 32, drive: async p => { await compact(p); await p.evaluate(s => window.__emit('desktop:state', s), snap('compact', [])); await p.waitForTimeout(500); await p.evaluate(s => window.__emit('desktop:state', s), snap('compact', [NOTICE('Pi terminó su turno')])); await p.waitForTimeout(1200); } },
-  { name: 'expanded Inicio', kind: 'expanded', sc: {}, drive: none, w: 720, h: 150 },
-  { name: 'expanded Agentes', kind: 'expanded', sc: {}, drive: tab('agentes'), w: 720, h: 150 },
-  { name: 'expanded Avisos', kind: 'expanded', sc: { notices: 2 }, drive: tab('avisos'), w: 720, h: 186 },
-  { name: 'question', kind: 'expanded', sc: { question: 'plain' }, drive: none, w: 720, h: 255 },
-  { name: 'permission', kind: 'expanded', sc: { question: 'approvalPi' }, drive: none, w: 720, h: 243 },
-  { name: 'finished', kind: 'expanded', sc: { finishedCard: 'pi', sessions: [], quick: true }, drive: none, w: 720, h: 148 },
-  { name: 'error notice', kind: 'expanded', sc: { noticeRows: [ERR], sessions: [], quick: true, windowCap: 340 }, w: 720, h: 148, drive: async p => { await p.evaluate(id => window.__emit('desktop:notice-open', { id, kind: 'finished' }), ERR.id); await p.waitForTimeout(1500); } },
-  { name: 'chat', kind: 'expanded', sc: { chat: true }, drive: none, w: 720, h: 240 },
-  { name: 'chat + pending question (dimmed, inert)', kind: 'expanded', sc: { question: 'plain' }, w: 720, h: 240, drive: async p => { await p.evaluate(() => window.__islandSetView('chat', 720, 240)); await p.waitForTimeout(1200); } },
+  { name: 'expanded Inicio', kind: 'expanded', sc: {}, drive: none, w: 504, h: 460 },
+  { name: 'expanded Agentes', kind: 'expanded', sc: {}, drive: tab('agentes'), w: 504, h: 460 },
+  { name: 'expanded Avisos', kind: 'expanded', sc: { notices: 2 }, drive: tab('avisos'), w: 504, h: 460 },
+  { name: 'question', kind: 'expanded', sc: { question: 'plain' }, drive: none, w: 504, h: 460 },
+  { name: 'permission', kind: 'expanded', sc: { question: 'approvalPi' }, drive: none, w: 504, h: 460 },
+  { name: 'finished', kind: 'expanded', sc: { finishedCard: 'pi', sessions: [], quick: true }, drive: none, w: 504, h: 460 },
+  { name: 'error notice', kind: 'expanded', sc: { noticeRows: [ERR], sessions: [], quick: true }, w: 504, h: 460, drive: async p => { await p.evaluate(id => window.__emit('desktop:notice-open', { id, kind: 'finished' }), ERR.id); await p.waitForTimeout(1500); } },
+  { name: 'chat', kind: 'expanded', sc: { chat: true }, drive: none, w: 504, h: 460 },
+  { name: 'chat + pending question (dimmed, inert)', kind: 'expanded', sc: { question: 'plain' }, w: 504, h: 460, drive: async p => { await p.evaluate(() => window.__islandSetView('chat', 504, 460)); await p.waitForTimeout(1200); } },
 ];
 // island-free-drag S3: the compact island carries no text in any state, so there is no text pill to measure under another font:
 // the two compact phases above are exactly 40x32 whatever the system font or what is waiting.
@@ -75,8 +76,8 @@ const isBlack = bg => /^rgb\(0, 0, 0\)$/.test(bg) || /^rgba\(0, 0, 0, 1\)$/.test
         if (!(m.tl === 16 && m.tr === 16 && m.bl === 16 && m.br === 16)) fail(`disc corners ${m.tl}/${m.tr}/${m.bl}/${m.br} are not 16 all round`);
         if (!layersOf(m.shadow).includes(HAIRLINE)) fail(`the disc has no .1 hairline ring: ${m.shadow}`);
       } else {
-        // the floating card: r26 on ALL four corners (it no longer hangs from the top edge)
-        if (!(m.tl === 26 && m.tr === 26 && m.bl === 26 && m.br === 26)) fail(`card corners ${m.tl}/${m.tr}/${m.bl}/${m.br} are not 26 all round`);
+        // K3-15 T10b (S15): the floating card is the approved canvas — r20 (geometry::CANVAS_RADIUS) on ALL four corners
+        if (!(m.tl === 20 && m.tr === 20 && m.bl === 20 && m.br === 20)) fail(`card corners ${m.tl}/${m.tr}/${m.bl}/${m.br} are not 20 all round`);
         // the shadow has no direction: the hairline plus a centred 0 12px 40px drop (was the notch's 0 18px 40px)
         const ls = layersOf(m.shadow);
         if (!ls.includes(HAIRLINE) || !ls.includes(CARD_DROP)) fail(`card shadow is not hairline + 0 12px 40px: ${m.shadow}`);

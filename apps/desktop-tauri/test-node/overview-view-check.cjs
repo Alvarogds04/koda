@@ -592,8 +592,10 @@ test('R6 margins: card box keeps >=20px from the island edge (reject shake ~2px)
   assert.ok(clayX - clay / 2 >= 20, `box left ${clayX - clay / 2}`);
   // HU-057 (odd/tasks/isla-nusa.md): the plain overview is the Nusa notch (OVERVIEW {w:720,h:150,r:26,clay:64,clayX:598,cy:74}), no longer Coucou's
   // botX 68 / cy 113. That half is asserted on the REAL rendered island in the browser block at the end of this file (not copied from island.js);
-  // the card variant (OVERVIEW_CARD clayX 62, cy 113) is unchanged and stays pinned here.
-  assert.deepEqual([clayX, /OVERVIEW_CARD = \{[^}]*cy: (\d+)/.exec(islandSrc)[1] * 1], [62, 113], 'Coucou VIEW_LAYOUTS botX 62, cy 101 (card variant)');
+  // the card variant keeps Coucou's botX 62 (K3-15 T10b: 62 - 64/2 = 30px of air inside the canvas' 112px take-over gutter, the same box the
+  // drawn .koda-sprite fills), and its cy was re-pinned from the 184-high legacy overview's 113 to the canvas gutter's own vertical centre,
+  // 242 = (34 + 450) / 2 (island-nusa.css: #nusa-body top 34, bottom 10 inside the 460px card).
+  assert.deepEqual([clayX, /OVERVIEW_CARD = \{[^}]*cy: (\d+)/.exec(islandSrc)[1] * 1], [62, 242], 'Coucou VIEW_LAYOUTS botX 62 (card variant) in the canvas gutter, cy 242');
   const vb = /OVERVIEW_VB = \[(\d+), (\d+), (\d+), (\d+)\]/.exec(islandSrc).slice(1).map(Number);
   assert.deepEqual(vb, [36, 32, 128, 128]);
 });
@@ -1062,8 +1064,9 @@ test('T7.3 approval card markup: «Espera tu respuesta» caption, fold inside th
 });
 
 // HU-057 — the plain overview contract measured on the REAL island (real CSS + JS, headless Chromium via the shared harness), replacing the old
-// source-regex pin of OVERVIEW clayX 68 / cy 113: Nusa notch 720x150, square top / r26 bottom, Koda (64px, the only character) in the right column
-// and fully inside the notch. Fails if any of that regresses. SKIPPED loudly (never a silent pass) when Playwright is absent.
+// source-regex pin of OVERVIEW clayX 68 / cy 113. K3-15 T10b (S15): the plain Inicio IS the approved canvas, 504x460 with r20 on all four corners
+// (it was the 720x150 Nusa notch, r26), and Koda (64px, the only character) is CENTRED in it: (504 - 64) / 2 = 220 from the island edge.
+// Fails if any of that regresses. SKIPPED loudly (never a silent pass) when Playwright is absent.
 (async () => {
   const H = require('./island-geometry-harness.cjs');
   if (!H.findPlaywright()) { console.log('SKIPPED overview-view-check (HU-057 real-layout block): no playwright — NOT a pass'); return; }
@@ -1071,8 +1074,8 @@ test('T7.3 approval card markup: «Espera tu respuesta» caption, fold inside th
   try {
     const [isl] = await ui.measure('#island');
     const radii = await ui.page.evaluate(() => { const c = getComputedStyle(document.getElementById('island')); return [c.borderTopLeftRadius, c.borderTopRightRadius, c.borderBottomRightRadius, c.borderBottomLeftRadius].map(parseFloat); });
-    assert.deepEqual([Math.round(isl.w), Math.round(isl.h)], [720, 150], 'HU-057 plain overview is the 720x150 Nusa notch');
-    assert.deepEqual(radii, [26, 26, 26, 26], 'isla-cualquier-lado S1: the floating card is r26 on all four corners (was the notch [0,0,26,26])');
+    assert.deepEqual([Math.round(isl.w), Math.round(isl.h)], [504, 460], 'K3-15 T10b (S15): the plain overview IS the canvas, 504x460 (it was the 720x150 Nusa notch)');
+    assert.deepEqual(radii, [20, 20, 20, 20], 'isla-cualquier-lado S1 + S15: every canvas card is r20 on all four corners (r26 was the old notch card)');
     // island-free-drag S3: compact is the disc (40x32, r16 on ALL four corners), so it reads as a circle wherever it floats
     await ui.page.evaluate(() => window.__islandSetState('compact')); await ui.page.waitForTimeout(1500);
     const compactRadii = await ui.page.evaluate(() => { const c = getComputedStyle(document.getElementById('island')); return [c.borderTopLeftRadius, c.borderTopRightRadius, c.borderBottomRightRadius, c.borderBottomLeftRadius].map(parseFloat); });
@@ -1084,10 +1087,11 @@ test('T7.3 approval card markup: «Espera tu respuesta» caption, fold inside th
     assert.equal(kodas.length, 1, 'only Koda is drawn in the plain overview: ' + JSON.stringify(kodas));
     const k = kodas[0], relX = k.left - isl.left, relY = k.top - isl.top;
     assert.deepEqual([Math.round(k.w), Math.round(k.h)], [64, 64], 'Koda is 64px (OVERVIEW.clay)');
-    // welcome-home (human, 16-nov): the plain Inicio is Koda CENTRED ((720 - 64) / 2 = 328 from the island edge), no longer the right-hand column at 598
-    assert.ok(Math.abs(relX - 328) <= 2, 'Koda is centred: box left 328 from the island edge, measured ' + relX);
+    // welcome-home (human, 16-nov): the plain Inicio is Koda CENTRED, no longer the right-hand column at 598. The canvas is 504 wide since
+    // K3-15 T10b (S15), so the centred box left is (504 - 64) / 2 = 220 from the island edge (it was 328 in the 720 notch).
+    assert.ok(Math.abs(relX - 220) <= 2, 'Koda is centred: box left 220 from the island edge, measured ' + relX);
     assert.ok(Math.abs(relY - 28) <= 2, 'Koda sits at the top of the Inicio body (welcome-home: body top 28), measured ' + relY);
-    assert.ok(relX + k.w <= isl.w - 20 && relY + k.h <= isl.h - 20, 'Koda keeps >=20px of air to the right/bottom edge of the notch');
+    assert.ok(relX + k.w <= isl.w - 20 && relY + k.h <= isl.h - 20, 'Koda keeps >=20px of air to the right/bottom edge of the canvas');
   } finally { await ui.close(); }
   console.log('overview-view-check (HU-057 real layout): ok');
 })().catch(e => { console.error('FAIL', e.stack); process.exit(1); });

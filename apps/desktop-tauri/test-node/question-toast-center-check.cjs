@@ -118,7 +118,7 @@ async function disc() {
       assert.equal(m.toast.w, 350, `${edge}: width 350`);
       if (edge === 'top') assert.ok(Math.abs(m.toast.t - m.island.b) <= 1, `${edge}: below the disc (toast top ${m.toast.t.toFixed(1)} vs disc bottom ${m.island.b.toFixed(1)})`);
       else assert.ok(Math.abs(m.toast.b - m.island.t) <= 1, `${edge}: above the disc (toast bottom ${m.toast.b.toFixed(1)} vs disc top ${m.island.t.toFixed(1)})`);
-      assert.ok(Math.abs((m.island.l + m.island.r) / 2 - 376) <= 1, `${edge}: the disc stays centred in the 752 window`);
+      assert.ok(Math.abs((m.island.l + m.island.r) / 2 - 396) <= 1, `${edge}: the disc stays centred in the 792 window`);
       // T6b: the gooey pill, neck and body are PAINTED on the disc side the edge names (the shape was mirrored about the wrong line
       // and the whole card was drawn one box height away from its text), and all of it inside the native window's capsule
       if (edge === 'top') {
