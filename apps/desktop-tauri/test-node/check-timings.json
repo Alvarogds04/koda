@@ -55,6 +55,7 @@
   "test-node/island-disc-shift-page-check.cjs": 6,
   "test-node/island-drop-edge-check.cjs": 1,
   "test-node/island-edge-check.cjs": 1,
+  "test-node/island-errors-check.cjs": 80,
   "test-node/island-fixed-window-check.cjs": 1,
   "test-node/island-geometry-check.cjs": 157,
   "test-node/island-github-check.cjs": 1,
