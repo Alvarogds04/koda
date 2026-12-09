@@ -103,6 +103,15 @@
     const more = c === 'no_daemon' && secs !== null ? ` Reintento automático en ${secs} s.` : '';
     return { kind: c in CONNECTION ? c : 'no_daemon', word: row[0], icon: row[1], tone: row[2], aria: `${row[0]}: ${row[3]}${more}`, retry: RETRY };
   }
+  // K3-15 T8 (S10): the SAME cause sentence `connectionView` puts in its aria, on its own, for the surfaces that show it as
+  // a line next to the word (WHAT failed / WHY, in the island's chat note). It is read out of the view's own aria on
+  // purpose: the CONNECTION sentences have ONE owner (this map), so a caller can never restate them or drift from them.
+  function connectionCause(state) {
+    const view = connectionView(state);
+    if (!view || typeof view.aria !== 'string') return '';
+    const at = view.aria.indexOf(': ');
+    return at < 0 ? '' : view.aria.slice(at + 2);
+  }
   // Island status-row deep links (abito:settings-select) -> the section id inside Ajustes -> Conexiones.
   const PI_SECTIONS = Object.freeze({ 'accounts:agentes': 'connections-agents', 'accounts:motor': 'daemon-restart', 'accounts:proveedores': 'provider-list' });
   const connected = state => !!state && state.connection === 'connected';
@@ -956,7 +965,7 @@
     return '';
   }
 
-  return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, accountRows, loginMethods, createValidity,
+  return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, connectionCause, accountRows, loginMethods, createValidity,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     motorRowView, retryPayload,

@@ -961,6 +961,57 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
 #capsule #chat-attach { display: none; }
 
 /* ==========================================================================
+   K3-15 T8 (S10) — el error del motor/la cuenta, con su causa y su «Reintentar»
+   (design/isla-consola/02-visual-isla-y-estados.html, figuras «Sin motor» y
+   «Perdí la conexión»: un título de qué pasó, una línea de causa y la acción
+   al lado). El humano (6-dic): «aqui que sea mas claro cual es el error».
+
+   La nota vive en la conversación (welcome-home) y esta caja le da el orden
+   del tablero: qué falló, por qué, y los dos controles en su propia fila. El
+   «Reintentar» es el botón principal de la isla (--go sobre negro) y el
+   enlace a Ajustes queda al lado, secundario. Con la nota oculta no ocupa
+   nada: sólo se paga cuando hay un error de verdad.
+
+   Va ANTES del bloque de T6 (S8) a propósito: finanzas-page-check
+   recorre el tramo delimitado de aquella página como «tokens sólo» y esta
+   caja no es de esa página.
+
+   TOKENS SOLO: --go/--faint/--red-11/--island-muted, --fs-caption (12px, el
+   piso) y --space-4; el único blanco que no es token es el .08/.2 translúcido
+   que la isla ya usa para el fondo de un control. Ningún literal de color,
+   ningún :root, ninguna caja fija.
+   ========================================================================== */
+#capsule #chat-engine-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) 6px;
+  margin: 0 10px 6px; padding: 8px 10px; border-radius: 10px;
+  background: color-mix(in srgb, var(--red-11) 14%, transparent);
+  color: var(--text, inherit); font-size: var(--fs-caption); }
+#capsule #chat-engine-note[hidden] { display: none; }
+#capsule #chat-engine-note-label { flex: 1 1 auto; min-width: 0; font-weight: 600; line-height: 1.3; }
+/* la causa va en su propio renglón, debajo del título, con la tinta de apoyo: dice el por qué sin competir con él */
+#capsule #chat-engine-note-cause { flex: 1 1 100%; min-width: 0; color: var(--island-muted); line-height: 1.35; }
+#capsule #chat-engine-note-cause[hidden] { display: none; }
+/* los dos controles, en su fila: el reintento es la acción y va primero, en verde */
+#capsule #chat-engine-note-retry,
+#capsule #chat-engine-note-btn {
+  position: relative; flex: none; min-height: 44px; margin-top: var(--space-4); padding: 0 12px;
+  border: 0; border-radius: 11px; background: rgba(255, 255, 255, .08); color: inherit;
+  font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; line-height: 1.2; cursor: pointer;
+  transition: background-color var(--dur-state) var(--ease-out); }
+#capsule #chat-engine-note-retry { background: var(--go); color: #000; }
+#capsule #chat-engine-note-retry:hover { background: var(--go); filter: brightness(1.06); }
+#capsule #chat-engine-note-btn:hover { background: rgba(255, 255, 255, .2); }
+#capsule #chat-engine-note-retry:focus-visible,
+#capsule #chat-engine-note-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* en vuelo: el botón dice que está trabajando y no se ofrece otra vez (aria-disabled, como los rellenos de la isla:
+   sigue enfocable para que el foco no se pierda bajo el teclado) */
+#capsule #chat-engine-note-retry[aria-disabled="true"] { background: var(--faint); color: #fff; cursor: default; filter: none; }
+#capsule #chat-engine-note-retry[hidden],
+#capsule #chat-engine-note-btn[hidden] { display: none; }
+html[data-motion="reduce"] #capsule #chat-engine-note-retry,
+html[data-motion="reduce"] #capsule #chat-engine-note-btn { transition: none; }
+
+/* ==========================================================================
    K3-15 T6 (S8) — «Finanzas», la página principal de un Abitobot
    (design/isla-consola/02-visual-isla-y-estados.html, figura «Finanzas · la
    página del Abitobot»; ODD L7/L9: interfaz con datos de prueba, sin esperar
@@ -1279,9 +1330,8 @@ html[data-motion="reduce"] #capsule #island-header { transition: none; }
    keyboard-reachable «Cargar anteriores» control (44px hit, plain text). */
 #chat-history-controls { display: flex; flex: 0 0 auto; justify-content: flex-end; gap: 6px; min-height: 44px; }
 #chat-history-warning { margin: 0 10px 6px; color: var(--muted); font-size: var(--fs-caption); }
-#chat-engine-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 10px 6px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--red-9, #e5484d) 14%, transparent); color: var(--text, inherit); font-size: var(--fs-caption); }
-#chat-engine-note[hidden] { display: none; }
-#chat-engine-note button { min-height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+/* K3-15 T8 (S10): #chat-engine-note and its controls are styled in the #capsule-scoped block above (title, cause line,
+   green «Reintentar» and the Ajustes link); this file keeps ONE owner for that box, so no rule is repeated here. */
 #chat-load-earlier { min-height: 44px; padding: 0 12px; color: var(--island-muted); background: transparent; border: 0; border-radius: 11px; font: inherit; font-size: var(--fs-caption); cursor: pointer; }
 #chat-load-earlier:hover, #chat-load-earlier:focus-visible { color: var(--island-ink); background: rgba(255, 255, 255, .07); }
 #chat-load-earlier:disabled { opacity: .5; cursor: default; }

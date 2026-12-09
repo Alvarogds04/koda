@@ -425,8 +425,16 @@
           </div>
           <ol id="chat-log" tabindex="0" aria-label="Historial de la conversación"></ol>
           <button id="chat-new" type="button" hidden aria-label="Ir al final" title="Ir al final"><span class="ico" data-icon="arrow-down"></span><span class="dot"></span></button>
-          <!-- welcome-home (human, 16-nov): the engine/account notice lives here, in the chat, not in the island. Filled from abito:engine-row (island.js). -->
-          <div id="chat-engine-note" role="status" hidden><span id="chat-engine-note-label"></span><button id="chat-engine-note-btn" type="button"></button></div>
+          <!-- welcome-home (human, 16-nov): the engine/account notice lives here, in the chat, not in the island.
+               K3-15 T8 (S10, human: «aqui que sea mas claro cual es el error»): the same note now says WHAT failed, WHY
+               (its cause, when the state really knows one) and, where the connection already HAS a retry verb,
+               «Reintentar» in place — a real button, filled and guarded by island.js with that same closed verb. -->
+          <div id="chat-engine-note" role="status" hidden>
+            <span id="chat-engine-note-label"></span>
+            <span id="chat-engine-note-cause" hidden></span>
+            <button id="chat-engine-note-retry" type="button" aria-label="Reintentar la conexión con el motor ahora" aria-disabled="false" aria-busy="false" hidden>Reintentar</button>
+            <button id="chat-engine-note-btn" type="button"></button>
+          </div>
           <!-- K3-15 T4a (S7, design 04 «adjuntos»): the files staged for the next message, ABOVE the card, as a column
                of chips. chat.js fills it (createElement + textContent only) and asks the daemon to delete what is removed. -->
           <div id="chat-attachments" class="composer-attachments" role="list" aria-label="Archivos adjuntos" hidden></div>

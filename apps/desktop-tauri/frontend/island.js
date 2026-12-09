@@ -862,11 +862,94 @@
   const OMIT_KEY = 'abito.engineOmit';
   const omitted = () => { try { return localStorage.getItem(OMIT_KEY); } catch { return null; } };
   const setOmitted = v => { try { if (v) localStorage.setItem(OMIT_KEY, v); else localStorage.removeItem(OMIT_KEY); } catch { /* storage may be unavailable */ } };
+  // ---- K3-15 T8 (S10) -------------------------------------------------------------------------------------------------------
+  // The human, 6-dic: «aqui que sea mas claro cual es el error». welcome-home left this ONE engine/account notice in the chat
+  // (the island draws no band), so this is where S10's three answers live: WHAT failed (the row's own word), WHY (the cause
+  // Ajustes already owns for that same state, read from settings-view, never restated here) and, only where the state really
+  // has a verb, «Reintentar» IN PLACE with it. No host command is added: `retryPayload` is the connection's own closed
+  // `refresh` (settingshost::agent_action), and a state without one (the account gap) gets no button at all.
+  const noteEl = $('chat-engine-note'), noteLabel = $('chat-engine-note-label'), noteCause = $('chat-engine-note-cause'),
+    noteLink = $('chat-engine-note-btn'), noteRetry = $('chat-engine-note-retry');
+  const RETRY_WORD = 'Reintentar', RETRY_BUSY = 'Reintentando…';
+  // the causes the island knows as a FACT of its own projection: the socket hands it `connection` + `accounts` only, so the
+  // Ajustes-only refinements (`last_error`, `retry_in`) never reach here and are never guessed at
+  const NOTE_CAUSE = Object.freeze({
+    down: 'El motor todavía no respondió.', // no state at all yet: a wait, said plainly
+    account: 'El motor está conectado, pero no hay ninguna cuenta configurada.',
+    sessions: 'El motor no devolvió la lista de sesiones.',
+  });
+  const NOTE_RETRYABLE = { engine: true, down: true }; // the states whose failure the connection's own `refresh` re-attempts
+  let noteSig = '', noteMovedAt = 0, noteBusy = false, noteFailed = '';
+  const retryPayload = () => {
+    const S = window.AbitoSettings;
+    const payload = S && typeof S.retryPayload === 'function' ? S.retryPayload() : null;
+    return payload && payload.action === 'refresh' ? payload : null;
+  };
+  // WHY, in one short line: the engine's/Ajustes' own sentence for that connection, cut at its first sentence (the whole
+  // sentence is one click away in Ajustes — the row's own link opens it); a state of our projection says its own clause; a
+  // retry that reached nothing says that, and nothing else.
+  function engineCause(row) {
+    if (noteFailed) return noteFailed;
+    if (Object.prototype.hasOwnProperty.call(NOTE_CAUSE, row.kind)) return NOTE_CAUSE[row.kind];
+    const S = window.AbitoSettings;
+    const said = S && typeof S.connectionCause === 'function' && piState ? S.connectionCause(piState) : '';
+    return String(said || '').split(/(?<=[.!?])\s/)[0] || '';
+  }
+  function paintNote(row) {
+    if (!noteEl || !noteLabel || !noteCause || !noteLink || !noteRetry) return;
+    noteEl.hidden = !row;
+    if (!row) { noteSig = ''; noteMovedAt = 0; noteBusy = false; noteFailed = ''; return; }
+    const cause = engineCause(row);
+    const verb = NOTE_RETRYABLE[row.kind] ? retryPayload() : null;
+    noteLabel.textContent = row.label || '';
+    noteCause.textContent = cause; noteCause.hidden = !cause;
+    noteLink.textContent = row.link || ''; noteLink.setAttribute('aria-label', row.aria || row.link || ''); noteLink.hidden = !row.target;
+    noteRetry.hidden = !verb;
+    noteRetry.setAttribute('aria-disabled', noteBusy ? 'true' : 'false');
+    noteRetry.setAttribute('aria-busy', noteBusy ? 'true' : 'false');
+    noteRetry.textContent = noteBusy ? RETRY_BUSY : RETRY_WORD;
+    // ONE movement guard, the island's own (island-nusa `hoyGuardOpen`, the same rule the Hoy rows follow): a new cause
+    // rewraps the two controls under the pointer, so a click only lands once the note's OWN words have been still for that
+    // guard's window. It is keyed on the content, not on the box: the island scales under the pointer on hover and a spring
+    // is not something the human clicked.
+    const sig = `${row.label}|${cause}|${row.link}|${noteBusy}`;
+    if (noteSig && sig !== noteSig) noteMovedAt = Date.now();
+    noteSig = sig;
+  }
+  // The result is never judged by this click: the connection's answer IS a state, so it is applied exactly as the ticker's
+  // next frame applies one (same row model, same cause), and a state that fails to arrive leaves the error ON SCREEN.
+  async function retryEngine() {
+    const verb = retryPayload();
+    if (!verb || noteBusy || !engineRow || !invoke) return;
+    noteBusy = true; noteFailed = '';
+    paintNote(engineRow);
+    let next = null;
+    try { next = await invoke('agent_action', { payload: verb }); } catch { next = null; }
+    noteBusy = false;
+    if (next && typeof next === 'object') {
+      const accounts = Array.isArray(next.accounts) ? next.accounts.map(a => ({ configured: !!a && a.configured === true, local: !!a && a.local === true })) : null;
+      piState = { connection: typeof next.connection === 'string' ? next.connection : null, accounts, sessions: piState && piState.sessions };
+      paintEngine();
+      return;
+    }
+    noteFailed = 'No se pudo reintentar: el motor no respondió.';
+    paintNote(engineRow);
+  }
+  if (noteRetry) noteRetry.addEventListener('click', event => {
+    if (event.isTrusted !== true || noteBusy) return;
+    const guard = window.AbitoNusa && window.AbitoNusa.hoyGuardOpen;
+    if (typeof guard === 'function' && !guard(noteMovedAt, Date.now())) return; // the note moved this instant: this click may be another control
+    retryEngine().catch(() => {});
+  });
+  if (noteLink) noteLink.addEventListener('click', event => {
+    if (event.isTrusted === true && engineRow && engineRow.target) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target }));
+  });
   function paintEngine() {
     engineRow = O.engineRowView(lastConn, piState);
-    // the chat shows this notice (the island does not): hand it the row, display text only. The old island band's «Omitir» (localStorage OMIT_KEY) does NOT
-    // apply here: that band is gone and the chat note is now the one place the notice lives (the human, on his real Koda: «si le escribo no me sale eso»).
-    document.dispatchEvent(new CustomEvent('abito:engine-row', { detail: engineRow ? { kind: engineRow.kind, label: engineRow.label, link: engineRow.link, target: engineRow.target, aria: engineRow.aria } : null }));
+    // K3-15 T8 (S10): the chat's note is painted from here — the ONE engine/account notice the island draws, and now the one
+    // place its cause and its «Reintentar» live. The old island band's «Omitir» (localStorage OMIT_KEY) does NOT apply to it:
+    // that band is gone (welcome-home) and a problem that is stated with its cause and its verb is not one to skip.
+    paintNote(engineRow);
     const centreEl = $('col-centre'); if (centreEl) centreEl.dataset.engine = engineRow ? 'on' : 'off';
     // the in-centre rows stay in the DOM (state + tests) but are never drawn: the band below is the one place this is shown
     for (const [box, label, link] of [['overview-engine', 'overview-engine-label', 'overview-engine-link'], ['overview-engine-live', 'overview-engine-live-label', 'overview-engine-live-link']]) {
@@ -898,7 +981,7 @@
   if (linkEngine) linkEngine.addEventListener('click', event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); });
   const openPiSection = event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); };
   for (const id of ['overview-engine-link', 'overview-engine-live-link']) { const b = $(id); if (b) b.addEventListener('click', openPiSection); }
-  document.addEventListener('abito:pi-state', event => { piState = event.detail || null; paintEngine(); });
+  document.addEventListener('abito:pi-state', event => { piState = event.detail || null; noteFailed = ''; paintEngine(); });
   connectionEl.addEventListener('click', event => { if (event.isTrusted === true && lastConn && lastConn.action) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: lastConn.action.target })); });
   const noticeTitle = $('notice-title');
   const noticeDetail = $('notice-detail');
