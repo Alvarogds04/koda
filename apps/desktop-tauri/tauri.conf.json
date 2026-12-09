@@ -12,8 +12,8 @@
       {
         "label": "main",
         "title": "Koda",
-        "width": 752,
-        "height": 340,
+        "width": 792,
+        "height": 580,
         "resizable": false,
         "decorations": false,
         "transparent": true,

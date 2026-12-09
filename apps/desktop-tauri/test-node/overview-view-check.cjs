@@ -832,7 +832,11 @@ test('#304 wiring: the page decides motion itself (data-motion on <html>), start
 test('island-free-drag S3: the collapsed island is Koda\'s disc (40x32, r16 on all four corners) inside the fixed native window', () => {
   const geo = fs.readFileSync(path.join(__dirname, '..', 'src', 'geometry.rs'), 'utf8');
   assert.match(geo, /pub const COMPACT_DOT: \(i32, i32\) = \(40, 32\);/);
-  assert.match(geo, /pub const ISLAND_WINDOW: \(i32, i32\) = \(752, 340\);/);
+  assert.match(geo, /pub const ISLAND_WINDOW: \(i32, i32\) = \(792, 580\);/, 'K3-15 T10a: the one native window is the approved canvas max (760x540) plus its air');
+  // K3-15 T10a (S15): the approved canvas is the card's one size table, radius 20 (was 26)
+  assert.match(geo, /pub const CANVAS_REST: \(i32, i32\) = \(504, 460\);/);
+  assert.match(geo, /pub const CANVAS_BOTH_OPEN: \(i32, i32\) = \(760, 460\);/);
+  assert.match(geo, /pub const CANVAS_RADIUS: i32 = 20;/);
   assert.doesNotMatch(geo, /pub const DOT_DIAMETER/, 'the disc is gone');
   assert.doesNotMatch(geo, /COMPACT_BAR|COMPACT_WIDTHS/, 'the compact bar and its three widths are gone: compact is only the disc');
   const m = /const COMPACT = \{ w: (\d+), h: (\d+), r: (\d+), gap: (\d+), clay: (\d+), clayX: (\d+), drop: (\d+) \}/.exec(islandSrc);
@@ -909,7 +913,7 @@ test('the window is BORN at ISLAND_WINDOW, independent of the visible compact ba
   const geo = fs.readFileSync(path.join(__dirname, '..', 'src', 'geometry.rs'), 'utf8');
   const fixed = /pub const ISLAND_WINDOW: \(i32, i32\) = \((\d+), (\d+)\);/.exec(geo).slice(1).map(Number);
   assert.deepEqual([conf.width, conf.height], fixed);
-  assert.deepEqual([conf.width, conf.height], [752, 340]);
+  assert.deepEqual([conf.width, conf.height], [792, 580], 'K3-15 T10a: canvas max 760x540 + 16 px of air each side and 40 px below');
   const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
   assert.doesNotMatch(readme, /All sizes land exactly 304x44/, 'README must not document the old compact size as the contract');
 });
