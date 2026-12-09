@@ -879,7 +879,20 @@
     sessions: 'El motor no devolvió la lista de sesiones.',
   });
   const NOTE_RETRYABLE = { engine: true, down: true }; // the states whose failure the connection's own `refresh` re-attempts
-  let noteSig = '', noteMovedAt = 0, noteBusy = false, noteFailed = '';
+  let noteSig = '', noteMovedAt = 0, noteFailed = '', noteFailedAt = '';
+  // T8b (native review R4-001): the in-flight flag belongs to the REFRESH, not to the note. A healthy frame that hides the
+  // note must NOT re-arm the button while an answer is still on the wire, and every state this page accepts bumps a version,
+  // so an answer to an OLDER refresh (landing after a newer state, or after a newer refresh) is ignored instead of
+  // overwriting what is on screen.
+  let retryBusy = false, retryVersion = 0;
+  // T8b (R3-001): the signature of the state a failed retry was written against, so the periodic frame that reports the SAME
+  // unresolved failure cannot erase the line before it is read.
+  function accountSig(a) {
+    if (!a) return '0';
+    if (a.configured) return '1';
+    return a.local ? 'l' : '0';
+  }
+  const stateSig = () => (piState ? `${piState.connection}|${piState.sessions}|${(Array.isArray(piState.accounts) ? piState.accounts : []).map(accountSig).join('')}` : 'none');
   const retryPayload = () => {
     const S = window.AbitoSettings;
     const payload = S && typeof S.retryPayload === 'function' ? S.retryPayload() : null;
@@ -898,34 +911,39 @@
   function paintNote(row) {
     if (!noteEl || !noteLabel || !noteCause || !noteLink || !noteRetry) return;
     noteEl.hidden = !row;
-    if (!row) { noteSig = ''; noteMovedAt = 0; noteBusy = false; noteFailed = ''; return; }
+    // only what the note ITSELF owns is reset here: the refresh on the wire and the failed line outlive a frame that hides it
+    if (!row) { noteSig = ''; noteMovedAt = 0; return; }
     const cause = engineCause(row);
     const verb = NOTE_RETRYABLE[row.kind] ? retryPayload() : null;
     noteLabel.textContent = row.label || '';
     noteCause.textContent = cause; noteCause.hidden = !cause;
     noteLink.textContent = row.link || ''; noteLink.setAttribute('aria-label', row.aria || row.link || ''); noteLink.hidden = !row.target;
     noteRetry.hidden = !verb;
-    noteRetry.setAttribute('aria-disabled', noteBusy ? 'true' : 'false');
-    noteRetry.setAttribute('aria-busy', noteBusy ? 'true' : 'false');
-    noteRetry.textContent = noteBusy ? RETRY_BUSY : RETRY_WORD;
+    noteRetry.setAttribute('aria-disabled', retryBusy ? 'true' : 'false');
+    noteRetry.setAttribute('aria-busy', retryBusy ? 'true' : 'false');
+    noteRetry.textContent = retryBusy ? RETRY_BUSY : RETRY_WORD;
     // ONE movement guard, the island's own (island-nusa `hoyGuardOpen`, the same rule the Hoy rows follow): a new cause
     // rewraps the two controls under the pointer, so a click only lands once the note's OWN words have been still for that
     // guard's window. It is keyed on the content, not on the box: the island scales under the pointer on hover and a spring
     // is not something the human clicked.
-    const sig = `${row.label}|${cause}|${row.link}|${noteBusy}`;
+    const sig = `${row.label}|${cause}|${row.link}|${retryBusy}`;
     if (noteSig && sig !== noteSig) noteMovedAt = Date.now();
     noteSig = sig;
   }
   // The result is never judged by this click: the connection's answer IS a state, so it is applied exactly as the ticker's
-  // next frame applies one (same row model, same cause), and a state that fails to arrive leaves the error ON SCREEN.
+  // next frame applies one (same row model, same cause), and a state that fails to arrive leaves the error ON SCREEN. An
+  // answer to a refresh that a newer state already superseded is dropped (T8b/R4-001).
   async function retryEngine() {
     const verb = retryPayload();
-    if (!verb || noteBusy || !engineRow || !invoke) return;
-    noteBusy = true; noteFailed = '';
+    if (!verb || retryBusy || !engineRow || !invoke) return;
+    retryBusy = true; noteFailed = '';
+    const version = retryVersion;
     paintNote(engineRow);
     let next = null;
     try { next = await invoke('agent_action', { payload: verb }); } catch { next = null; }
-    noteBusy = false;
+    retryBusy = false;
+    if (version !== retryVersion) { paintNote(engineRow); return; } // superseded: a newer state already landed
+    retryVersion += 1;
     if (next && typeof next === 'object') {
       const accounts = Array.isArray(next.accounts) ? next.accounts.map(a => ({ configured: !!a && a.configured === true, local: !!a && a.local === true })) : null;
       piState = { connection: typeof next.connection === 'string' ? next.connection : null, accounts, sessions: piState && piState.sessions };
@@ -933,10 +951,11 @@
       return;
     }
     noteFailed = 'No se pudo reintentar: el motor no respondió.';
+    noteFailedAt = stateSig();
     paintNote(engineRow);
   }
   if (noteRetry) noteRetry.addEventListener('click', event => {
-    if (event.isTrusted !== true || noteBusy) return;
+    if (event.isTrusted !== true || retryBusy) return;
     const guard = window.AbitoNusa && window.AbitoNusa.hoyGuardOpen;
     if (typeof guard === 'function' && !guard(noteMovedAt, Date.now())) return; // the note moved this instant: this click may be another control
     retryEngine().catch(() => {});
@@ -981,7 +1000,14 @@
   if (linkEngine) linkEngine.addEventListener('click', event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); });
   const openPiSection = event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); };
   for (const id of ['overview-engine-link', 'overview-engine-live-link']) { const b = $(id); if (b) b.addEventListener('click', openPiSection); }
-  document.addEventListener('abito:pi-state', event => { piState = event.detail || null; noteFailed = ''; paintEngine(); });
+  // T8b (R4-001/R3-001): every accepted state bumps the version (so an older refresh answer is dropped) and only a state that
+  // really DIFFERS from the one a failed retry was written against clears that retry's line.
+  document.addEventListener('abito:pi-state', event => {
+    piState = event.detail || null;
+    retryVersion += 1;
+    if (noteFailed && stateSig() !== noteFailedAt) noteFailed = '';
+    paintEngine();
+  });
   connectionEl.addEventListener('click', event => { if (event.isTrusted === true && lastConn && lastConn.action) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: lastConn.action.target })); });
   const noticeTitle = $('notice-title');
   const noticeDetail = $('notice-detail');

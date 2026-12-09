@@ -38,12 +38,14 @@ async function openIsland(engine, plan = {}) {
       const action = args && args.payload && args.payload.action;
       if (cmd === 'agent_action' && action === 'refresh') {
         window.__refresh += 1;
+        // T8b: a host that cannot be reached (`reject`) and a host that answers an OLD failure (`answer` + `pin: false`)
+        if (p.reject && window.__allowRefresh !== true) throw new Error('no ipc');
         if (p.delay) await new Promise(res => setTimeout(res, p.delay));
         if (p.answer) {
-          window.__forceConn = p.answer.connection;
+          if (p.pin !== false) window.__forceConn = p.answer.connection;
           // the fake host's notice channel follows the engine (the harness models that with `connections`): an engine that
           // really came back is not a page whose snapshot still reports zero connections
-          if (p.answer.connection === 'connected') window.__emit('desktop:state', { state: 'expanded', notices: [], card: null, request: null, revision: 7, motionOverride: false, unavailable: false, connections: 1 });
+          if (p.pin !== false && p.answer.connection === 'connected') window.__emit('desktop:state', { state: 'expanded', notices: [], card: null, request: null, revision: 7, motionOverride: false, unavailable: false, connections: 1 });
           return structuredClone(p.answer);
         }
         return original(cmd, args);
@@ -234,6 +236,91 @@ const retryAt = page => page.evaluate(() => {
       const n = await note(r.page);
       assert.ok(n, 'the note element stays in the page');
       assert.equal(n.shown, false, 'and is not drawn: ' + JSON.stringify(n));
+    } finally { await r.close(); }
+  });
+
+  // ---- T8b (native review advisories) -------------------------------------------------------------------------------------
+  // R4-001: the in-flight flag belongs to the REFRESH, not to the note, and every state the page accepts is versioned, so an
+  // older answer can never overwrite a newer state and a state change can never re-arm the button mid-flight.
+  await check('R4-001: a state landing mid-flight neither re-arms the button nor lets the older answer win', async () => {
+    // the refresh holds an OLD failure for 900 ms; `pin: false` keeps the ticker on its own answer, so nothing here is the
+    // page's bookkeeping standing in for the engine
+    const r = await openIsland('down', { delay: 900, pin: false, answer: { connection: 'no_daemon', accounts: [] } });
+    try {
+      await r.page.waitForTimeout(500);
+      const at = await retryAt(r.page);
+      await r.page.mouse.click(at.x, at.y);
+      await r.page.waitForTimeout(120);
+      assert.equal((await note(r.page)).refresh, 1, 'one refresh on the wire');
+      // the engine comes back (its own frame AND the notice channel the harness models with `connections`)…
+      await r.page.evaluate(() => {
+        document.dispatchEvent(new CustomEvent('abito:pi-state', { detail: { connection: 'connected', accounts: [{ configured: true, local: false }], sessions: 'ready' } }));
+        window.__emit('desktop:state', { state: 'expanded', notices: [], card: null, request: null, revision: 9, motionOverride: false, unavailable: false, connections: 1 });
+      });
+      await r.page.waitForTimeout(90);
+      assert.equal((await note(r.page)).shown, false, 'the healthy state clears the error while the answer is still in flight');
+      // …and fails again before that answer lands
+      await r.page.evaluate(() => { window.__forceConn = 'lost'; document.dispatchEvent(new CustomEvent('abito:pi-state', { detail: { connection: 'lost', accounts: [{ configured: true, local: false }], sessions: 'ready' } })); });
+      await r.page.waitForTimeout(90);
+      const back = await note(r.page);
+      assert.equal(back.shown, true, 'the error is back');
+      assert.equal(back.retry.ariaDisabled, 'true', 'the refresh already on the wire still owns the button');
+      assert.equal(back.retry.text, 'Reintentando…', 'and the button says it is working');
+      const again = await retryAt(r.page);
+      await r.page.mouse.click(again.x, again.y);
+      await r.page.waitForTimeout(150);
+      assert.equal((await note(r.page)).refresh, 1, 'exactly one refresh for the whole flight');
+      await r.page.waitForTimeout(1100); // the late answer of the FIRST refresh lands here
+      const late = await note(r.page);
+      assert.equal(late.refresh, 1, 'still one refresh');
+      assert.equal(late.label, 'Motor caído', 'the newer state survives the superseded answer: ' + late.label);
+      assert.match(late.cause.text, /Se perdió la conexión/i, 'and so does its cause: ' + late.cause.text);
+    } finally { await r.close(); }
+  });
+
+  // R3-001: a failed retry's line is not erased by the periodic frame that reports the SAME unresolved failure.
+  await check('R3-001: the failed line survives the same unresolved state and only a real change takes it away', async () => {
+    const r = await openIsland('down', { reject: true });
+    try {
+      await r.page.waitForTimeout(500);
+      const at = await retryAt(r.page);
+      await r.page.mouse.click(at.x, at.y);
+      await r.page.waitForFunction(() => /No se pudo reintentar/.test((document.getElementById('chat-engine-note-cause') || {}).textContent || ''), null, { timeout: 4000 })
+        .catch(() => { throw new Error('a rejected retry did not state its failure'); });
+      assert.equal((await note(r.page)).shown, true, 'the error is still on screen');
+      await r.page.waitForTimeout(2600); // at least one periodic frame, reporting the SAME unresolved failure
+      const kept = await note(r.page);
+      assert.match(kept.cause.text, /No se pudo reintentar/, 'the periodic frame that says the same thing does not erase it: ' + kept.cause.text);
+      // a state that really differs DOES take it away
+      await r.page.evaluate(() => { window.__forceConn = 'lost'; document.dispatchEvent(new CustomEvent('abito:pi-state', { detail: { connection: 'lost', accounts: [{ configured: true, local: false }], sessions: 'ready' } })); });
+      await r.page.waitForTimeout(250);
+      const changed = await note(r.page);
+      assert.equal(changed.label, 'Motor caído', 'the note followed the new state: ' + changed.label);
+      assert.match(changed.cause.text, /Se perdió la conexión/i, 'and says the new cause: ' + changed.cause.text);
+      assert.equal(/No se pudo reintentar/.test(changed.cause.text), false, 'a meaningful change clears the old failure line');
+    } finally { await r.close(); }
+  });
+
+  await check('R3-001: a new retry clears the failed line and goes busy', async () => {
+    const r = await openIsland('down', { reject: true, delay: 700 });
+    try {
+      await r.page.waitForTimeout(500);
+      const at = await retryAt(r.page);
+      await r.page.mouse.click(at.x, at.y);
+      await r.page.waitForFunction(() => /No se pudo reintentar/.test((document.getElementById('chat-engine-note-cause') || {}).textContent || ''), null, { timeout: 4000 })
+        .catch(() => { throw new Error('a rejected retry did not state its failure'); });
+      await r.page.evaluate(() => { window.__allowRefresh = true; });
+      await r.page.waitForTimeout(500); // the failure line changed the note: the island's own guard reopens
+      const again = await retryAt(r.page);
+      await r.page.mouse.click(again.x, again.y);
+      await r.page.waitForTimeout(150);
+      const busy = await note(r.page);
+      assert.equal(busy.refresh, 2, 'the second click is a second, real retry: ' + busy.refresh);
+      assert.equal(busy.retry.text, 'Reintentando…');
+      assert.equal(busy.retry.ariaDisabled, 'true');
+      assert.equal(/No se pudo reintentar/.test(busy.cause.text || ''), false, 'the older failure line is gone: ' + busy.cause.text);
+      await r.page.waitForTimeout(900);
+      assert.equal((await note(r.page)).retry.text, 'Reintentar', 'and the button comes back');
     } finally { await r.close(); }
   });
 
