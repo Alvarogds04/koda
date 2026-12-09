@@ -982,9 +982,11 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
 #capsule #finanzas-page { display: none; }
 #capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #island { height: 300px !important; }
 /* el cuerpo del notch se aparta entero: la página ES la isla mientras está abierta. Invisible, no quitado del árbol de
-   caja: #nusa conserva su celda y koda-skin no muda la mascota a otro sitio por una pantalla que se cierra. */
-#capsule[data-finanzas="open"] #nusa,
-#capsule[data-finanzas="open"] #hoy { visibility: hidden; }
+   caja: #nusa conserva su celda y koda-skin no muda la mascota a otro sitio por una pantalla que se cierra.
+   R3-001: la condición es la MISMA que la de la página (phase expanded + view overview), no la del atributo a secas: un
+   data-finanzas que sobreviva a un plegado o a un cambio de vista no puede esconder nada. */
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #nusa,
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #hoy { visibility: hidden; }
 #capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #finanzas-page {
   position: absolute; left: 44px; right: 44px; top: 44px; bottom: 14px; z-index: 4;
   display: flex; flex-direction: column; gap: var(--space-8); min-width: 0;
@@ -1040,6 +1042,11 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
   transition: background-color var(--dur-state) var(--ease-out); }
 #capsule .fin-action:hover { background: rgba(255, 255, 255, .2); }
 #capsule .fin-action:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* R2-001: a placeholder looks like one — muted ink, no hover response, no pointer; it stays focusable so the note that
+   explains it is reachable and readable by a screen reader from the group it belongs to. */
+#capsule .fin-action[aria-disabled="true"] { background: rgba(255, 255, 255, .04); color: rgba(255, 255, 255, .62); cursor: default; }
+#capsule .fin-action[aria-disabled="true"]:hover { background: rgba(255, 255, 255, .04); }
+#capsule #finanzas-quick-note { flex: none; margin: 0; font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
 
 #capsule #finanzas-composer { display: flex; align-items: flex-end; gap: 6px; flex: none; padding: 6px 6px 6px 10px;
   border-radius: 16px; background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }

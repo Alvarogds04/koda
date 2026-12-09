@@ -71,8 +71,11 @@ const snapshot = page => page.evaluate(() => {
       return el ? { shown: shown(el), tag: el.tagName, role: el.getAttribute('role'), name: el.getAttribute('aria-label'),
         rows: [...el.children].map(li => ({ tag: li.tagName, name: text(li.querySelector('.fin-mov-name')), amount: text(li.querySelector('.fin-mov-amount')), dir: (li.querySelector('.fin-mov-amount') || li).getAttribute('data-dir'), colour: li.querySelector('.fin-mov-amount') ? getComputedStyle(li.querySelector('.fin-mov-amount')).color : null, h: li.getBoundingClientRect().height })) } : null; })(),
     quick: (() => { const el = document.getElementById('finanzas-quick');
+      const note = document.getElementById('finanzas-quick-note');
       return el ? { shown: shown(el), role: el.getAttribute('role'), name: el.getAttribute('aria-label'),
-        buttons: [...el.querySelectorAll('button')].map(b => ({ id: b.id, text: text(b), name: labelled(b), h: b.getBoundingClientRect().height, after: getComputedStyle(b, '::after').bottom, disabled: b.disabled })) } : null; })(),
+        describedby: el.getAttribute('aria-describedby'),
+        note: note ? { shown: shown(note), text: text(note), id: note.id } : null,
+        buttons: [...el.querySelectorAll('button')].map(b => ({ id: b.id, text: text(b), name: labelled(b), h: b.getBoundingClientRect().height, after: getComputedStyle(b, '::after').bottom, disabled: b.disabled, ariaDisabled: b.getAttribute('aria-disabled'), colour: getComputedStyle(b).color, bg: getComputedStyle(b).backgroundColor, cursor: getComputedStyle(b).cursor })) } : null; })(),
     composer: (() => { const form = document.getElementById('finanzas-composer'), input = document.getElementById('finanzas-input'), send = document.getElementById('finanzas-send');
       if (!form || !input || !send) return null;
       const label = document.querySelector('label[for="finanzas-input"]');
@@ -85,6 +88,10 @@ const snapshot = page => page.evaluate(() => {
       namelessButtons: [...pageEl.querySelectorAll('button')].filter(b => !(b.getAttribute('aria-label') || b.textContent.trim())).length } : null,
     open: capsule.dataset.finanzas === 'open',
     island: { ...box(island), attr: [...island.attributes].find(a => a.name === 'style') ? island.getAttribute('style') : '' },
+    // R3-001: what the island itself says, and whether the notch content is hidden behind a page at all
+    state: { phase: capsule.dataset.phase || null, view: capsule.dataset.view || null,
+      nusa: (() => { const n = document.getElementById('nusa'); return n ? getComputedStyle(n).visibility : null; })(),
+      hoy: (() => { const h = document.getElementById('hoy'); return h ? getComputedStyle(h).visibility : null; })() },
   };
   return out;
 });
@@ -260,6 +267,136 @@ const activeId = page => page.evaluate(() => (document.activeElement && (documen
       assert.equal(st.page.shown, false);
       assert.equal(Math.round(st.island.h), 150, 'the island goes back to its notch height');
       assert.equal(await activeId(page), 'open-settings', 'and the focus comes back');
+    });
+
+    await check('R3-001: leaving the expanded overview closes the page — folding the island leaves no stale page behind', async () => {
+      await page.evaluate(() => document.getElementById('open-hoy').focus());
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), true);
+      await page.waitForTimeout(200);
+      // the host folds the island with its OWN verb (no page code involved): data-phase goes back to compact
+      await page.evaluate(() => window.__islandSetState('compact'));
+      await page.waitForTimeout(900);
+      let st = await snapshot(page);
+      assert.equal(st.state.phase, 'compact');
+      assert.equal(st.open, false, 'the page does not outlive the box it was drawn in');
+      assert.equal(st.page.shown, false);
+      assert.notEqual(st.state.nusa, 'hidden', 'the island content is not hidden behind a closed page');
+      assert.notEqual(Math.round(st.island.h), 300, 'and the island is not left grown');
+      // back to the overview: the overview comes back, not the stale page
+      await page.evaluate(() => window.__islandSetState('overview'));
+      await page.waitForTimeout(1200);
+      st = await snapshot(page);
+      assert.deepEqual([st.state.phase, st.state.view], ['expanded', 'overview']);
+      assert.equal(st.open, false, 'returning to the overview does not reopen it');
+      assert.equal(st.page.shown, false, 'the overview is what the human sees');
+      assert.notEqual(st.state.nusa, 'hidden', 'with its own content');
+    });
+
+    await check('R3-001: switching to the chat closes the page too, and coming back shows the overview', async () => {
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), true);
+      await page.waitForTimeout(200);
+      await page.evaluate(() => window.__islandSetView('chat', 720, 240));
+      await page.waitForTimeout(900);
+      let st = await snapshot(page);
+      assert.equal(st.state.view, 'chat');
+      assert.equal(st.open, false, 'another view is not the overview: the page closes');
+      assert.equal(st.page.shown, false);
+      assert.notEqual(st.state.nusa, 'hidden', 'and it hides nothing of the island');
+      assert.notEqual(Math.round(st.island.h), 300);
+      await page.evaluate(() => window.__islandSetView('overview', 720, 240));
+      await page.waitForTimeout(900);
+      st = await snapshot(page);
+      assert.equal(st.state.view, 'overview');
+      assert.equal(st.page.shown, false, 'the overview again, never the stale page');
+    });
+
+    await check('R3-001/CSS: a stale data-finanzas outside the overview hides nothing and draws nothing', async () => {
+      const stale = () => page.evaluate(() => {
+        document.getElementById('capsule').dataset.finanzas = 'open'; // forced by hand, as a crash or a hot reload would
+        const pageEl = document.getElementById('finanzas-page'), nusa = document.getElementById('nusa'), hoy = document.getElementById('hoy');
+        return { page: getComputedStyle(pageEl).display, nusa: getComputedStyle(nusa).visibility, hoy: getComputedStyle(hoy).visibility,
+          island: document.getElementById('island').getBoundingClientRect().height };
+      });
+      // folded: nothing to draw, so the attribute hides nothing and grows nothing
+      await page.evaluate(() => window.__islandSetState('compact'));
+      await page.waitForTimeout(900);
+      let s2 = await stale();
+      assert.equal(s2.page, 'none', 'the folded island draws no page');
+      assert.notEqual(s2.nusa, 'hidden', 'a stale attribute never hides the notch content');
+      assert.notEqual(Math.round(s2.island), 300, 'a stale attribute never grows the island');
+      // the chat view: the same rule, on the same condition as the page itself
+      await page.evaluate(() => window.__islandSetState('overview'));
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.__islandSetView('chat', 720, 240));
+      await page.waitForTimeout(900);
+      s2 = await stale();
+      assert.equal(s2.page, 'none', 'the chat draws no page over itself');
+      assert.notEqual(s2.nusa, 'hidden');
+      assert.notEqual(Math.round(s2.island), 300);
+      // back to a clean overview for the checks that follow
+      await page.evaluate(() => { delete document.getElementById('capsule').dataset.finanzas; });
+      await page.evaluate(() => window.__islandSetView('overview', 720, 240));
+      await page.waitForTimeout(900);
+    });
+
+    await check('R2-002: open() says yes only where the page is really drawn — the stylesheet\'s own condition', async () => {
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), true, 'the expanded overview');
+      await page.evaluate(() => window.AbitoFinanzasPage.close());
+      await page.evaluate(() => window.__islandSetState('compact'));
+      await page.waitForTimeout(900);
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), false, 'folded');
+      assert.equal(await page.evaluate(() => document.getElementById('capsule').dataset.finanzas || null), null, 'and it left no flag behind');
+      await page.evaluate(() => window.__islandSetState('overview'));
+      await page.waitForTimeout(1200);
+      await page.evaluate(() => window.__islandSetView('chat', 720, 240));
+      await page.waitForTimeout(900);
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), false, 'the chat');
+      // any other view the host may publish: the stylesheet draws the page in the overview ONLY, so open() has to agree
+      await page.evaluate(() => { document.getElementById('capsule').dataset.view = 'settings'; });
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), false, 'a view that does not draw the page');
+      await page.evaluate(() => window.__islandSetView('overview', 720, 240));
+      await page.waitForTimeout(900);
+      assert.equal(await page.evaluate(() => window.AbitoFinanzasPage.open()), true, 'the overview again');
+      const st = await snapshot(page);
+      assert.equal(st.page.shown, true, 'true means drawn');
+    });
+
+    await check('R2-001: the quick actions are honest placeholders — announced unavailable, inert, with the note that says why', async () => {
+      s = await snapshot(page);
+      assert.equal(s.quick.describedby, 'finanzas-quick-note', 'the group points at the note that explains them');
+      assert.equal(s.quick.note.shown, true, 'the note is visible');
+      assert.equal(s.quick.note.text, 'Disponible cuando Finanzas esté conectado', 'the only words added, exactly');
+      for (const b of s.quick.buttons) {
+        assert.equal(b.ariaDisabled, 'true', `${b.text} is announced as unavailable`);
+        assert.equal(b.disabled, false, `${b.text} stays focusable (aria-disabled, never disabled)`);
+        assert.equal(b.colour, 'rgba(255, 255, 255, 0.62)', `${b.text} wears the muted ink`);
+        assert.equal(b.cursor, 'default', 'and never invites a click');
+      }
+      // nothing observable: a real click, Enter and Space change no state and call nobody
+      // what a click on a placeholder could change: the page's own state and text, never the island's pointer-driven
+      // attributes (a real click moves the mouse over the island, and the island's auto-close countdown reacts to that)
+      const fingerprint = () => page.evaluate(() => ({
+        finanzas: document.getElementById('capsule').dataset.finanzas || null,
+        phase: document.getElementById('capsule').dataset.phase || null,
+        view: document.getElementById('capsule').dataset.view || null,
+        shown: getComputedStyle(document.getElementById('finanzas-page')).display,
+        page: document.getElementById('finanzas-page').textContent,
+        active: document.activeElement && document.activeElement.id,
+        // only the page's own verbs count: the island's background ticker polls the host on its own schedule
+        mine: window.__finCalls.filter(c => /finanzas-page\.js/.test(c.stack)).length, fetch: window.__finFetch.length,
+      }));
+      const before = await fingerprint();
+      // a REAL trusted click at the control's own box, and the keyboard on the other two: Playwright's actionability wait
+      // treats aria-disabled as actionable-false (that is the point of the attribute), so the click is forced here
+      await page.click('#finanzas-q1', { force: true });
+      await page.focus('#finanzas-q2');
+      await page.keyboard.press('Enter');
+      await page.focus('#finanzas-q3');
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(300);
+      const after = await fingerprint();
+      assert.deepEqual({ ...after, active: undefined }, { ...before, active: undefined }, 'the page did not change');
+      assert.equal(after.active, 'finanzas-q3', 'only the focus moved, where the human put it');
     });
 
     await check('S8 naming/A11y: the page speaks «Finanzas», never «Abito», and keeps a 12px text floor', async () => {

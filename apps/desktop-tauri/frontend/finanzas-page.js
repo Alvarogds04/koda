@@ -35,7 +35,7 @@
       Object.freeze({ name: 'Suscripción de música · 11 nov', amount: '€ 4,20', dir: 'out' }),
       Object.freeze({ name: 'Sueldo · 1 nov', amount: '+ € 1.850,00', dir: 'in' }),
     ]),
-    quick: Object.freeze(['+ Gasto', 'Categorías', 'Exportar']),
+    quick: Object.freeze(['+ Gasto', 'Categorías', 'Exportar']), // PLACEHOLDERS until K3-13 wires Finanzas: no handler, aria-disabled
     chartTitle: 'Últimos 6 meses',
     draft: '@finanzas ',
   });
@@ -92,6 +92,8 @@
         const button = el('button', 'fin-action', label);
         button.type = 'button';
         button.id = `finanzas-q${index + 1}`;
+        // R2-001: a placeholder is announced as one — focusable, never activatable, and the group's note says why
+        button.setAttribute('aria-disabled', 'true');
         quick.appendChild(button);
       });
     }
@@ -110,11 +112,17 @@
 
   const isOpen = () => capsule.dataset.finanzas === 'open';
 
-  /** Open the page. Only in the expanded overview: with the island folded or the chat open there is no page to draw, and
-   *  the caller is told so instead of the attribute lying. Returns whether the page is on screen. */
+  /* ONE predicate for «the page is drawn here», and the stylesheet spells the very same one:
+     #capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #finanzas-page.
+     The page lives in the idle expanded overview and nowhere else: with the island folded, in the chat or in any other
+     view there is no box to draw it in, so nothing is shown and nothing of the island is hidden (R2-002, R3-001).
+     Keep the two in step: changing this line means changing those selectors. */
+  const showsHere = () => capsule.dataset.phase === 'expanded' && capsule.dataset.view === 'overview';
+
+  /** Open the page. It returns whether the page is drawn: outside that one state the answer is false and the attribute is
+   *  never written, so the page can never hide content while nothing is displayed. */
   function open() {
-    if (!isOpen() && capsule.dataset.phase !== 'expanded') return false;
-    if (capsule.dataset.view === 'chat') return false;
+    if (!showsHere()) return false;
     paint();
     if (!isOpen()) {
       const before = doc.activeElement;
@@ -156,6 +164,14 @@
   // by the markup, so it cannot even be attempted from the keyboard).
   const form = $('finanzas-composer');
   if (form) form.addEventListener('submit', event => { if (event && typeof event.preventDefault === 'function') event.preventDefault(); });
+
+  // R3-001: the page follows the island. Folding it, switching to the chat or leaving the overview by any other means
+  // closes the page and gives its focus rule back (close(), never a second close path), on the signal the island already
+  // publishes: data-phase / data-view on #capsule, OBSERVED — never polled, never asked to the host, no timer.
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(() => { if (isOpen() && !showsHere()) close(); })
+      .observe(capsule, { attributes: true, attributeFilter: ['data-phase', 'data-view'] });
+  }
 
   // A page that outlives the branch it belongs to is still honest: nothing is painted before it is opened.
   window.AbitoFinanzasPage = Object.freeze({ open, close, isOpen, model: MODEL });

@@ -244,7 +244,11 @@
           </div>
           <div id="finanzas-chart"></div>
           <ul id="finanzas-movements" aria-label="Últimos movimientos"></ul>
-          <div id="finanzas-quick" role="group" aria-label="Acciones rápidas"></div>
+          <div id="finanzas-quick" role="group" aria-label="Acciones rápidas" aria-describedby="finanzas-quick-note"></div>
+          <!-- R2-001: the quick actions are placeholders until K3-13 wires the real connection. They are announced as
+               unavailable (aria-disabled, set by finanzas-page.js) and this one line says why, so a click that does nothing
+               reads as a known state and never as a bug. -->
+          <p id="finanzas-quick-note">Disponible cuando Finanzas esté conectado</p>
         </div>
         <form id="finanzas-composer" novalidate>
           <label for="finanzas-input" class="sr-only">Mensaje para Finanzas</label>
