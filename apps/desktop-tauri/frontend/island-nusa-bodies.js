@@ -380,6 +380,9 @@
       if (guardSig && sig !== guardSig) movedAt = Date.now(); // it moved: hold the clicks a moment
       guardSig = sig;
     }
+    // TV-002: a DELIBERATE render (another tab or view, Hoy opened or closed) moves nothing under the pointer, so it rebases
+    // the guard instead of arming it: the next decision click is honoured, and only a change WITHIN a stable tab arms it.
+    const rebaseGuard = () => { guardSig = ''; movedAt = 0; };
     function paintHoy() {
       // K3-15 T7/S9: what is drawn is the FEED — the daemon's own day as soon as there is one, the closed test set until
       // then — and every count, every row and the marker follow that same choice.
@@ -538,7 +541,7 @@
       report(on);
       // closed: the day follows the daemon's own order again when it is opened, and a deliberate re-render is exactly when
       // the feed's section lets its settled rows go (R1-001 keeps them only until then)
-      rowOrder.clear(); movedAt = 0; guardSig = ''; keptInFeed.clear();
+      rowOrder.clear(); keptInFeed.clear(); rebaseGuard();
       if (!on) { problem(''); return; }
       problem(''); paintHoy(); load();
       if (focus) focusTab();
@@ -550,14 +553,14 @@
       if (!b) continue;
       b.addEventListener('click', e => {
         if (e.isTrusted !== true) return;
-        tabChosen = true; hoyTabId = t.id; keptInFeed.clear(); paintHoy(); say(`Pestaña ${t.title}. ${N.hoyEmpty(t.id)}`);
+        tabChosen = true; hoyTabId = t.id; keptInFeed.clear(); rebaseGuard(); paintHoy(); say(`Pestaña ${t.title}. ${N.hoyEmpty(t.id)}`);
       });
       b.addEventListener('keydown', e => {
         if (e.isTrusted !== true) return;
         const to = N.hoyTabKey(e, N.HOY_TABS.findIndex(x => x.id === t.id));
         if (to === null) return;
         e.preventDefault(); e.stopPropagation();
-        tabChosen = true; hoyTabId = N.HOY_TABS[to].id; keptInFeed.clear(); paintHoy();
+        tabChosen = true; hoyTabId = N.HOY_TABS[to].id; keptInFeed.clear(); rebaseGuard(); paintHoy();
         const next = byId('hoy-tab-' + hoyTabId); if (next && typeof next.focus === 'function') next.focus();
         say(`Pestaña ${N.HOY_TABS[to].title}.`);
       });

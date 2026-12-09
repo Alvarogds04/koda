@@ -306,6 +306,75 @@ function verify(name, m, { grown = true } = {}) {
     } finally { await r0.close(); }
   }
 
+  // 2c · TV-002: a DELIBERATE tab change is not a movement. The guard is rebased on it, so the first decision click after it
+  //      is honoured — the daemon's day has not changed and nothing moved under the pointer.
+  for (const via of ['errores', 'resultados']) {
+    const r = await H.open({ hoy: DAY, hoyTab: true });
+    try {
+      await r.page.click('#hoy-tab-' + via);
+      await r.page.waitForTimeout(80);
+      await r.page.click('#hoy-tab-propuestas');
+      await r.page.waitForTimeout(60);   // well inside HOY_CLICK_GUARD_MS: only a rebased guard lets the click through
+      const target = await r.page.evaluate(() => {
+        const row = [...document.querySelectorAll('#hoy-list .hoy-row')].find(el => el.dataset.kind === 'proposal' && el.dataset.state === 'pending');
+        return row ? row.dataset.id : null;
+      });
+      assert.ok(target, `${via}→propuestas: a pending proposal is on screen`);
+      await r.page.click(`#hoy-list .hoy-row[data-id="${target}"] .hoy-approve`);
+      await r.page.waitForTimeout(300);
+      const sent = await r.page.evaluate(() => (window.__allCalls || [])
+        .filter(c => c.cmd === 'agent_action' && /^hoy_(approve|reject)$/.test(c.payload && c.payload.action)).map(c => c.payload.id));
+      assert.deepEqual(sent, [target], `${via}→propuestas: the first click after a deliberate tab change is SENT, for the row clicked (${JSON.stringify(sent)})`);
+    } finally { await r.close(); }
+  }
+
+  // 2d · TV-001/R3-002: the section is a BOUNDED, SHRINKING child of the fixed 300px panel. Two proposals fit whole (no
+  //      scroll); four and eight scroll INSIDE their own box, no control escapes the island, the feed keeps a visible row and
+  //      the two never overlap.
+  {
+    const day = n => [
+      { id: 'cccccccc-0000-4000-8000-000000000001', minikoda: 'videos', kind: 'result', status: 'approved', createdAt: at('08:15'),
+        text: 'Uno trajo los subtítulos de YouTube; el otro se transcribió en esta PC (Parakeet).' },
+      ...Array.from({ length: n }, (_, i) => ({ id: `aaaaaaaa-0000-4000-8000-${String(i).padStart(12, '0')}`, minikoda: 'valmar',
+        kind: 'proposal', status: 'pending', action: 'buy', target: `compra ${i + 1}`, text: 'el precio bajó 12 % esta semana', createdAt: at('09:12') })),
+    ];
+    const layoutOf = page => page.evaluate(() => {
+      const b = el => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom, w: r.width, h: r.height }; };
+      const props = document.getElementById('hoy-props'), list = document.getElementById('hoy-list'), island = document.getElementById('island');
+      const pr = props.getBoundingClientRect(), lr = list.getBoundingClientRect();
+      const pair = [...document.querySelectorAll('#hoy-props .hoy-acts .hoy-btn')].map(el => {
+        const r = el.getBoundingClientRect(), cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+        const top = document.elementFromPoint(cx, cy);
+        return { cx, cy, inside: cy >= pr.y && cy <= pr.bottom, reach: !!top && (top === el || el.contains(top)), ...b(el) };
+      });
+      const feedRows = [...document.querySelectorAll('#hoy-list .hoy-row')].filter(el => { const r = el.getBoundingClientRect(); return r.y >= lr.y - 0.5 && r.bottom <= lr.bottom + 0.5; }).length;
+      return { island: b(island), list: b(list), props: b(props), sec: b(document.getElementById('hoy-secondary')),
+        scroll: { sh: props.scrollHeight, ch: props.clientHeight }, pair, feedRows };
+    });
+    for (const n of [2, 4, 8]) {
+      const r = await H.open({ hoy: day(n), hoyTab: true });
+      try {
+        const L = await layoutOf(r.page);
+        assert.equal(L.pair.length / 2, n, `${n}: every proposal draws its pair`);
+        assert.ok(L.props.y >= L.island.y - 0.5 && L.props.bottom <= L.island.bottom + 1, `${n}: the section stays inside the island (${L.props.y}..${L.props.bottom} in ${L.island.y}..${L.island.bottom})`);
+        assert.ok(L.list.h >= 43, `${n}: the feed above keeps a visible row (${L.list.h})`);
+        assert.ok(L.feedRows >= 1, `${n}: and really draws it (${L.feedRows} rows fully visible)`);
+        assert.ok(L.list.bottom <= L.sec.y + 0.5, `${n}: the feed and the section never overlap (${L.list.bottom} > ${L.sec.y})`);
+        if (n === 2) {
+          assert.ok(L.scroll.sh <= L.scroll.ch + 0.5, `2: both proposals are fully visible, no scroll (${L.scroll.sh} in ${L.scroll.ch})`);
+        } else {
+          assert.ok(L.scroll.sh > L.scroll.ch, `${n}: more proposals scroll inside their own box (${L.scroll.sh} in ${L.scroll.ch})`);
+        }
+        for (const b of L.pair) {
+          if (!b.inside) { assert.ok(!b.reach, `${n}: a control scrolled out of the box is not reachable (${b.cy})`); continue; }
+          assert.ok(b.reach, `${n}: a visible control receives the click`);
+          assert.ok(b.y >= L.island.y - 0.5 && b.bottom <= L.island.bottom + 0.5, `${n}: and stays inside the island (${b.y}..${b.bottom})`);
+        }
+        await r.page.locator('#island').screenshot({ path: path.join(SHOTS, `hoy-seccion-${n}.png`) });
+      } finally { await r.close(); }
+    }
+  }
+
   // 3 · a refused approval shows the daemon's own closed reason, and claims nothing. The refusal is NOT in the command's
   //     reply (that one is the state at write time): it only exists in the `agent:state` the daemon pushes afterwards.
   {

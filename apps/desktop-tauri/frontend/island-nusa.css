@@ -582,15 +582,17 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
 #hoy-tabs .hoy-n[hidden], #hoy-secondary-title .hoy-n[hidden] { display: none; }
 
 #hoy-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
-#hoy-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+#hoy-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 44px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
   scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.4) transparent; }
-/* K3-15 T7 (S9): proposals are SECONDARY — their own section under the feed, with the day's own heading and badge */
-#hoy-secondary { flex: none; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+/* K3-15 T7 (S9): proposals are SECONDARY — their own section under the feed, with the day's own heading and badge. TV-001:
+   it is a BOUNDED flex child of the fixed-height panel: it shrinks (2px gap + heading + two 52px rows = 124 at most) and the
+   list keeps the rest (>=44: one result row), so the section can neither push the feed out nor overflow the island. */
+#hoy-secondary { flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; min-height: 70px; max-height: 124px; overflow: hidden; }
 #hoy-secondary-title { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 16px; color: rgba(255,255,255,.78); }
 #hoy-secondary-title .hoy-n { position: relative; right: auto; top: auto; }
-/* two rows at most inside the frozen 300: a settled row keeps its slot (R1-001) without the section growing into the panel.
-   The many-proposals overflow of the section itself is R3-002 and stays its own unit: this only stops it growing here. */
-#hoy-props { list-style: none; margin: 0; padding: 0; min-height: 0; max-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+/* two 52px rows + the 2px gap fit WHOLE (no scroll); it never shrinks below ONE whole row, and more proposals scroll inside
+   this box, never past it */
+#hoy-props { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 52px; max-height: 106px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
 /* a settled row keeps the height its pair gave it, so the sibling below does not slide up by the buttons' worth (R1-001) */
 #hoy-props .hoy-row { min-height: 52px; }
 /* S9/S10: the honest note of the two error actions while this story wires neither */
