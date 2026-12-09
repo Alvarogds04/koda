@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-disc-shift-page-check: playwright is not installed here (no real layout engine) — NOT a pass'); process.exit(0); }
 
-const SIDE = (752 - 40) / 2; // 356: the transparent air beside the centred disc
+// K3-15 T10b (S15): the ONE native window is 792x580 (geometry::ISLAND_WINDOW), so the disc's centred spot is (792-40)/2 = 376.
+const SIDE = (792 - 40) / 2; // 376: the transparent air beside the centred disc
 
 (async () => {
   const r = await H.open({ quick: true });
@@ -18,9 +19,9 @@ const SIDE = (752 - 40) / 2; // 356: the transparent air beside the centred disc
     await fold();
     assert.deepEqual(await box(), { left: SIDE, right: SIDE + 40, width: 40 }, 'no shift: the disc is centred');
     await page.evaluate(s => window.__islandSetShift(s), -SIDE); await page.waitForTimeout(50);
-    assert.deepEqual(await box(), { left: 0, right: 40, width: 40 }, 'shift -356: the disc stands at the window\'s left edge');
+    assert.deepEqual(await box(), { left: 0, right: 40, width: 40 }, 'shift -376: the disc stands at the window\'s left edge');
     await page.evaluate(s => window.__islandSetShift(s), SIDE); await page.waitForTimeout(50);
-    assert.deepEqual(await box(), { left: 752 - 40, right: 752, width: 40 }, 'shift +356: at the right edge');
+    assert.deepEqual(await box(), { left: 792 - 40, right: 792, width: 40 }, 'shift +376: at the right edge');
     // the disc takes its own clicks where it is drawn (the native input region follows the same shift, islandshape::shifted)
     const top = await page.evaluate(() => { const b = document.getElementById('island').getBoundingClientRect(); const el = document.elementFromPoint(b.left + 20, b.top + 16); return !!el && document.getElementById('island').contains(el); });
     assert.ok(top, 'the shifted disc is the element under its own centre');
@@ -32,7 +33,7 @@ const SIDE = (752 - 40) / 2; // 356: the transparent air beside the centred disc
     await page.evaluate(s => window.__islandSetShift(s), -SIDE);
     await page.evaluate(() => window.__islandSetState('overview')); await page.waitForTimeout(1500);
     const card = await box();
-    assert.equal(Math.round(card.left + card.width / 2), 376, 'the open card stays centred in its window');
+    assert.equal(Math.round(card.left + card.width / 2), 396, 'the open card stays centred in its window');
     console.log('island-disc-shift-page-check: ok');
   } finally { await r.close(); }
 })().catch(e => { console.error(e); process.exit(1); });

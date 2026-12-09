@@ -1,6 +1,7 @@
 'use strict';
 /* HU-063 follow-up (human, 29-oct, canvas replica): Koda BIG on the left in the take-over cards; permission buttons with air; the finished
-   card makes the island fit its content; the band under the island reads as one piece with it. Real layout (Playwright), windowCap 340.
+   card keeps its buttons and its whole message inside the canvas (K3-15 T10b/S15: it IS the 504x460 canvas state, it no longer shrinks to its
+   content); the band under the island reads as one piece with it. Real layout (Playwright), windowCap 340.
    Screenshots: /tmp/nusa-cards-<name>-<theme>.png */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -61,18 +62,24 @@ function bigLeft(k, name) {
         return { islB: isl.bottom, islH: isl.height, btnB: Math.max(...bs.map(b => b.bottom)), gap: bs[1].left - bs[0].right, ws: cs.whiteSpace, to: cs.textOverflow, fs: cs.fontSize, sh: msg.scrollHeight, ch: msg.clientHeight, msgB: msg.getBoundingClientRect().bottom, textB: tr.bottom, text: msg.textContent };
       });
       const pad = m.islB - m.btnB;
-      assert.ok(pad >= 12 && pad <= 24, `${name}: island bottom padding below the buttons 12..24 (got ${pad}, island ${m.islH})`);
+      // K3-15 T10b (S15): the «finished» card is ONE canvas state (504x460) like every other, so the island no longer shrinks to its
+      // content: what the human must still get is its air below the buttons and its whole message inside the canvas.
+      assert.ok(pad >= 12, `${name}: island bottom padding below the buttons >= 12 (got ${pad}, island ${m.islH})`);
+      assert.ok(Math.abs(m.islH - 460) < 2, `${name}: the finished card IS the canvas, 460 tall, not a content-sized card (${m.islH})`);
       assert.ok(m.ws !== 'nowrap' && m.to !== 'ellipsis', `${name}: message wraps, no «…» (${m.ws}/${m.to})`);
       assert.equal(m.fs, '15px', `${name}: message is 15px`);
       assert.ok(m.sh <= m.ch + 1 && m.textB <= m.msgB + 1, `${name}: whole message visible (${m.sh} > ${m.ch})`);
       assert.ok(m.gap >= 8, `${name}: Ver/OK spacing >= 8 (${m.gap})`);
-      assert.ok(m.islH <= 340, `${name}: island within the frozen 340 window`);
+      assert.ok(m.islH <= 580, `${name}: island within the ONE native window (792x580, geometry::ISLAND_WINDOW)`);
       bigLeft(await kodaBox(r), name);
       await shots(r, name); return m.islH;
     } finally { await r.close(); }
   };
   const hs = await fin('Migración aplicada, 14 tests pasan.', 'finished-short'), hl = await fin(LONG, 'finished-long');
-  assert.ok(hl > hs, `the island grows with a longer message (${hs} -> ${hl})`);
+  // K3-15 T10b (S15): the canvas is ONE size per state, so a longer message no longer grows the card — it must still be shown WHOLE
+  // (asserted per message above, `sh <= ch`), which is what this pair used to prove by the height difference.
+  assert.equal(hl, hs, `both finished messages keep the same canvas height (${hs} -> ${hl}); the long one is still whole`);
+  assert.ok(hl - hs < 2, `the finished card does not grow with the message (${hs} -> ${hl})`);
   { // error notice
     const r = await H.open({ noticeRows: [ERR], sessions: [], quick: true, windowCap: 340 });
     try { await r.page.evaluate(() => window.__emit('desktop:notice-open', { id: '0b3a5c9e-8f27-4d11-9a0e-1c2d3e4f5a6b', kind: 'finished' })); await r.page.waitForTimeout(1500); bigLeft(await kodaBox(r), 'error'); await shots(r, 'error'); } finally { await r.close(); }

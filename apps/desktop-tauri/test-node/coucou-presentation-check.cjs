@@ -70,17 +70,20 @@ test('V1 D1: a question outcome is a 2-4s confirmation that returns to the previ
   assert.match(src, /trackOutcome\(previous, next\)/);
 });
 
-test('S10 header on top (replaces the V1 gutter): 720x34 header above the cards; the chat keeps it at 720; 44px hit tabs', () => {
+test('S10 header on top (replaces the V1 gutter): a 34px card-body header above the cards; the chat keeps it; 44px hit tabs', () => {
   const css = read('style.css');
   const v1 = css.slice(css.indexOf('Visual correction V1'));
   const isl = read('vendor/coucou/island/island.css');
-  assert.match(isl, /#island-header \{[^}]*top: 8px;[^}]*width: 720px; height: 34px;[^}]*flex-direction: row/);
+  // K3-15 T10b (S15): the card is the 504-wide canvas, so the header spans the card body (10px of air each side) instead of Coucou's
+  // 720 shell; it is still the same 34px strip on top of the cards
+  assert.match(isl, /#island-header \{[^}]*top: 8px;[^}]*right: 10px; bottom: auto; left: 10px;[^}]*width: auto; height: 34px;[^}]*flex-direction: row/);
   assert.match(isl, /#overview-view \{[^}]*width: 700px;[^}]*top: 42px;[^}]*height: 132px/);
   assert.match(isl, /#notices \{[^}]*width: 288px;[^}]*top: 42px;[^}]*height: 44px/);
   assert.match(isl, /#permission, #question \{[^}]*width: 700px;[^}]*top: 42px;[^}]*height: 132px/);
   assert.doesNotMatch(v1 + isl, /(#island-header|#overview-view|#notices|#question, #permission|#permission, #question)[^{}]*\{[^}]*(right: 72px|width: 56px)/, 'no rail gutter any more');
-  // L32 #480: the chat now keeps the island's header (home / chat / «+», gear / mute) instead of hiding it
-  assert.match(isl, /\[data-view="chat"\] #island-header \{\s*opacity: 1; visibility: visible; pointer-events: auto; left: calc\(50% - 360px\); width: 720px;/, 'the chat shows the shared header at the island width (640)');
+  // L32 #480: the chat now keeps the island's header (home / chat / «+», gear / mute) instead of hiding it. K3-15 T10b: it spans the
+  // same card body as the overview's (left/right 10px), not Coucou's 720 shell
+  assert.match(isl, /\[data-view="chat"\] #island-header \{\s*opacity: 1; visibility: visible; pointer-events: auto; left: 10px; right: 10px; width: auto;/, 'the chat shows the shared header across the card body');
   assert.match(isl, /#island-header \.tab, #island-header \.hdr-action \{[^}]*height: 44px/);
 });
 

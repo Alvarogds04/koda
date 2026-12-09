@@ -124,18 +124,18 @@ test('a decision is read back from the daemon, never assumed from the click', ()
   assert.match(read('island-nusa.js'), /last_error/, 'the code comes from the state the client already publishes');
 });
 
-test('the island reports its own 300 box, or the lower half of Hoy would take no clicks', () => {
-  assert.match(hoyMount, /island_shape/, 'the page reports the grown box to the host');
-  assert.match(hoyMount, /HOY_GROWN = 300/, 'true at 300 (the chat\'s own maximum)');
-  assert.match(hoyMount, /NOTCH_FLAT = 150/, 'false back to the 150 notch');
-  assert.match(hoyMount, /open && !flatDay\(\) \? HOY_GROWN : NOTCH_FLAT/, 'the report follows the open attribute and an empty day gives the room back');
-  assert.match(hoyMount, /settled/, 'destination and settled box, like island.js');
+test('the island reports the card it draws, and Hoy is one more canvas state (K3-15 T10b)', () => {
+  assert.match(hoyMount, /island_shape/, 'the page reports the card it draws to the host');
+  assert.match(hoyMount, /const HOY_CARD = \{ w: 504, h: 460 \}/, 'the canvas, not a 300 grow');
+  assert.doesNotMatch(hoyMount, /HOY_GROWN|NOTCH_FLAT/, 'no grown box and no 150 to give back');
+  assert.match(hoyMount, /shape\(false, HOY_CARD\)/, 'the destination is the card');
+  assert.match(hoyMount, /settle/, 'and the settled box follows, like island.js');
 });
 
-test('css: the notch and the island grow to 300 and come back, and the body gives way', () => {
+test('css: Hoy no longer grows the island — it is the canvas and the body gives way', () => {
   assert.ok(hoyCss, 'the Hoy block is in island-nusa.css (no new stylesheet to package)');
-  assert.match(hoyCss, /\[data-hoy="open"\][^{]*#island \{[^}]*height: 300px !important/, '#island is sized inline by island.js: the Hoy box wins only with !important');
-  assert.match(hoyCss, /\[data-hoy="open"\][^{]*#nusa \{[^}]*height: 300px/);
+  assert.doesNotMatch(hoyCss, /#island \{[^}]*height: 300px !important/, 'the 300px Hoy box is gone: the card is the canvas, sized by island.js');
+  assert.doesNotMatch(hoyCss, /#nusa \{[^}]*height: 300px/, 'and so is the 300px Nusa body');
   assert.match(hoyCss, /\[data-hoy="open"\] #nusa-panel \{[^}]*visibility: hidden/, 'the Inicio body yields but keeps its grid cell (Koda never moves)');
   assert.match(hoyCss, /#hoy \{ display: none; \}/, 'closed by default');
   assert.match(hoyCss, /#island-header #open-hoy \{[^}]*width: 36px/, 'the entry is a 36x44 zone like the other header discs');

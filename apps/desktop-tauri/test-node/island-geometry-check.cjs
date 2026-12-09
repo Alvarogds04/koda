@@ -1,12 +1,11 @@
 'use strict';
 /* The expanded overview with the REAL css/scripts in a real layout engine: nothing overlaps, nothing is clipped out of reach, every
-   control receives its own click. Island = 720x184 (viewport x16..656, y0..160); cards y42..150. Run: node test-node/island-geometry-check.cjs */
+   control receives its own click. K3-15 T10b (S15): the island IS the approved canvas — 504x460 centred in the 792x580 window
+   (viewport x144..648, y0..460). Run: node test-node/island-geometry-check.cjs */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-geometry-check: playwright is not installed here (no real layout engine) — NOT a pass'); process.exit(0); }
 
-const ISLAND = { left: 16, top: 0, right: 736, bottom: 184 };
-const CARD = { top: 42, bottom: 174 };
 const overlap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
 const inside = (a, c) => a.left >= c.left - 0.5 && a.top >= c.top - 0.5 && a.right <= c.right + 0.5 && a.bottom <= c.bottom + 0.5;
 const label = e => `${e.id}[${Math.round(e.left)},${Math.round(e.top)},${Math.round(e.right)},${Math.round(e.bottom)}]`;
@@ -66,8 +65,8 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
     try {
       const empty = Array.isArray(scenario.sessions) && !scenario.sessions.length;
       const isl = (await r.measure('#island'))[0];
-      // 720 wide, 150 high; 186 with the strip (Avisos / engine problem): the island never grows past that in the idle overview
-      assert.ok(Math.abs(isl.w - 720) <= 1 && (Math.abs(isl.h - 150) <= 1 || Math.abs(isl.h - 186) <= 1), `${name}: the Nusa notch is 720x150 (186 with a strip): ${label(isl)}`);
+      // K3-15 T10b: ONE canvas card (504x460) for every idle state — no per-state height and no strip that grows it
+      assert.ok(Math.abs(isl.w - 504) <= 1 && Math.abs(isl.h - 460) <= 1, `${name}: the island is the canvas 504x460: ${label(isl)}`);
       const notch = { ...NOTCH, bottom: isl.bottom };
       // legacy controls removed by HU-057 are hidden by design: nothing invisible can swallow a click
       assert.deepEqual(await hiddenByDesign(r, LEGACY), [], `${name}: legacy hidden controls must not be visible or hit-testable`);
@@ -112,7 +111,7 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
       for (const b of rows) assert.ok(b.top >= panel.top - 0.5 && b.bottom <= panel.bottom + 0.5, `a row is cut by the panel: ${label(b)} in ${label(panel)}`);
       assert.equal(all.length, 1); assert.equal(all[0].text, 'Ver todas (14)', 'the rest is one click away, nothing is dropped');
       assert.ok(all[0].bottom <= panel.bottom + 0.5 && rows.every(b => b.bottom <= all[0].top + 0.5), 'the link is whole and below the rows');
-      assert.ok(Math.abs(isl.h - 150) <= 1, `the island does not grow to fit 14 sessions (${isl.h})`);
+      assert.ok(Math.abs(isl.h - 460) <= 1, `the island does not grow to fit 14 sessions (${isl.h})`);
       await realClick(r, '.nusa-all');
       assert.equal(await r.page.evaluate(() => document.getElementById('capsule').dataset.nusaSessions || ''), 'open', 'a real click opens the full list');
       const picks = (await r.measure('.sessions-all-pick')).filter(b => b.shown);
@@ -166,10 +165,12 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
       finally { await r.close(); }
     }
   }
-  // the grouped notices list (validator scene «historial agrupado»): «Ver» opens a LIST over the whole 620x108 card; its rows are
-  // reachable, one dismisses exactly one row, and «Descartar todos» is clickable
+  // the grouped notices list (validator scene «historial agrupado»): «Ver» opens a LIST over the whole canvas card; its rows are
+  // reachable, one dismisses exactly one row, and «Descartar todos» is clickable. K3-15 T10b (S15): inside the 504x460 canvas the
+  // region holds more rows than the 108px band did, so the scene carries enough of them (12) for the list to still OVERFLOW and
+  // scroll — the same proof the 4-row notch scene gave, kept instead of asserting «4 rows happen not to fit any more».
   {
-    const r = await H.open({ notices: 4, engine: 'account', github: true });
+    const r = await H.open({ notices: 12, engine: 'account', github: true });
     try {
       await r.page.waitForTimeout(500);
       const open = (await r.hit('#notice-action'))[0];
@@ -179,7 +180,7 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
       await r.page.waitForTimeout(800);
       const list = (await r.measure('#notice-list'))[0];
       assert.ok(list && list.shown, 'the grouped list is visible');
-      assert.ok(list.w >= 560 && list.h >= 90, `the list takes the whole card, not the 174x28 band: ${label(list)}`);
+      assert.ok(list.w >= 460 && list.h >= 60, `the list takes the whole card body (the canvas is 504 wide), not the 174x28 band: ${label(list)}`);
       const rows = (await r.measure('.notice-list-row')).filter(b => b.shown);
       assert.ok(rows.length >= 2, `at least two list rows are visible and reachable, got ${rows.length}`);
       const hits = [...await r.hit('.notice-list-dismiss'), ...await r.hit('#notice-clear'), ...await r.hit('.notice-list-row')];
@@ -223,8 +224,8 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
       await r.page.waitForTimeout(6500); // «Recibida» (3 s) + the spring back
       const mode = await r.page.evaluate(() => ({ q: document.getElementById('capsule').dataset.question || '', badge: !document.getElementById('clay-badge').hidden, layout: document.getElementById('capsule').dataset.layout }));
       assert.deepEqual(mode, { q: '', badge: false, layout: 'normal' }, `nothing of the question is left over: ${JSON.stringify(mode)}`);
-      // HU-057: the idle overview is the 150px notch (it was 184) and Koda's idle position is read from a fresh idle island, not a constant
-      assert.ok(Math.abs(await islandH() - 150) < 2, `the island is back to the 150px notch overview, got ${await islandH()}`);
+      // HU-057: the idle overview is the canvas card (K3-15 T10b: 504x460, it was the 150px notch) and Koda's idle position is read from a fresh idle island, not a constant
+      assert.ok(Math.abs(await islandH() - 460) < 2, `the island is back to the canvas card, got ${await islandH()}`);
       const idle = await H.open({ sessions: [] });
       try { const want = (await idle.measure('#clay'))[0].top; assert.ok(Math.abs(await clayTop() - want) < 2, `the mascot is back at the idle position (${want}), got ${await clayTop()}`); } finally { await idle.close(); }
       const list = await nusaBoxes(r);
@@ -265,7 +266,8 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
       const r = await H.open({ notices: 1, noticeTitle: title, engine: 'account', github: true });
       try {
         // Since abito-avisos-ux S1 (human: «que salga abajo como sale los avisos de sin cuenta», edb3bd76) the notice capsule is the
-        // 700x32 «Avisos · N» strip under the cards, not a capsule inside the blobs column: it must stay INSIDE THE ISLAND, under the cards.
+        // «Avisos · N» strip under the cards, not a capsule inside the blobs column: it must stay INSIDE THE ISLAND, under the cards. K3-15
+        // T10b: that strip is as wide as the canvas body (504 - 20).
         const cap = (await r.measure('#notice-pill'))[0], isl = (await r.measure('#island'))[0], blobs = (await r.measure('#nusa-panel'))[0]; // HU-057: the cards are the Nusa panel (the blobs column is gone)
         assert.ok(cap && cap.shown, 'the notice capsule is shown');
         assert.ok(cap.left >= isl.left - 0.5 && cap.right <= isl.right + 0.5 && cap.bottom <= isl.bottom + 0.5, `the strip stays inside the island: ${label(cap)} vs ${label(isl)}`);
@@ -303,7 +305,6 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
   {
     const r = await H.open({ notices: 1, noticeTitle: 'Pi terminó su turno', github: true, engine: 'account' });
     try {
-      const title = (await r.measure('#notice-title'))[0], cap = (await r.measure('#notice-pill'))[0];
       const fits = await r.page.evaluate(() => { const t = document.getElementById('notice-title'); return { sw: t.scrollWidth, cw: t.clientWidth, text: t.textContent }; });
       assert.ok(fits.sw <= fits.cw + 1, `the notice title is not truncated in the column: «${fits.text}» needs ${fits.sw}px, has ${fits.cw}px`);
       const sub = await r.page.evaluate(() => { const s = document.getElementById('notice-sub'); return { disp: getComputedStyle(s).display, aria: document.getElementById('notice-open').getAttribute('aria-label') }; });
@@ -323,7 +324,6 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
     for (const kind of ['multi', 'form']) {
       const r = await H.open({ question: kind, github: true });
       try {
-        const q0 = (await r.measure('#question'))[0];
         const opt = (await r.measure('.q-option')).find(b => b.shown);
         await r.page.mouse.click(opt.left + opt.w / 2, opt.top + opt.h / 2);
         if (kind === 'form') { for (let i = 0; i < 2; i++) { await r.page.waitForTimeout(250); const p = (await r.measure('#question-primary')).find(b => b.shown); if (p) await r.page.mouse.click(p.left + p.w / 2, p.top + p.h / 2); } }
@@ -345,7 +345,6 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
     try {
       const rows = (await r.measure('.q-option')).filter(b => b.shown);
       assert.ok(rows.length >= 3, 'the step shows its options');
-      const before = await r.page.evaluate(() => [...document.querySelectorAll('.q-option')].map(b => b.getAttribute('aria-checked') || b.dataset.selected || ''));
       await r.page.mouse.click(rows[1].left + rows[1].w / 2, rows[1].top + rows[1].h / 2);
       await r.page.waitForTimeout(300);
       await r.page.mouse.move(5, 5); // the pointer leaves: nothing but the selection may still mark the row

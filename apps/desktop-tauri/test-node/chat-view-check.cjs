@@ -350,10 +350,11 @@ test('column: touch targets stay >= 44px', () => {
   assert.match(rule('#chat-input'), /min-height:\s*44px/);
 });
 
-test('chat island: Coucou starts at 240 high inside the fixed window, at the overview width', () => {
+test('chat island: the chat IS a canvas state (504x460, r20) inside the one native window', () => {
   const island = fs.readFileSync(path.join(__dirname, '..', 'frontend', 'island.js'), 'utf8');
-  assert.match(island, /const CHAT = \{ w: 720, h: 240/);
-  assert.match(island, /const CHAT = \{ w: 720/, 'S10 #480: the chat is as wide as the overview island');
+  // K3-15 T10b (S15): the chat is one more canvas state — the same 504x460 card, not a 720x240 column of its own
+  assert.match(island, /const CHAT = \{ w: CANVAS\.w, h: CANVAS\.h, r: CANVAS\.r/);
+  assert.match(island, /const CANVAS = Object\.freeze\(\{ w: 504, h: 460/, 'the canvas table is the one place sizes live');
   assert.match(island, /window\.__islandSetView = \(view, vw, vh\)/, 'the size still comes from Rust');
 });
 

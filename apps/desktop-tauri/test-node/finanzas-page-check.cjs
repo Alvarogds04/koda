@@ -131,7 +131,7 @@ const activeId = page => page.evaluate(() => (document.activeElement && (documen
   try {
     let s = await snapshot(page);
 
-    await check('S8: the page is not on screen until its own entry point opens it, and then it grows the island and paints', async () => {
+    await check('S8: the page is not on screen until its own entry point opens it, and then it is the tallest canvas state (540)', async () => {
       assert.ok(s.page, '<section id="finanzas-page"> exists');
       assert.equal(s.page.shown, false, 'the page is closed by default');
       assert.equal(s.open, false, 'no data-finanzas on the capsule yet');
@@ -142,7 +142,9 @@ const activeId = page => page.evaluate(() => (document.activeElement && (documen
       assert.equal(s.open, true, 'one attribute is the whole state');
       assert.equal(s.page.shown, true, 'the page is painted');
       assert.equal(s.page.display, 'flex');
-      assert.equal(Math.round(s.island.h), 300, 'the island grows to 300 px — the height the chat already reaches');
+      // K3-15 T10b (S15): an Abitobot's own page is the canvas' tallest state — 504x540, not a 300px grow
+      assert.equal(Math.round(s.island.h), 540, 'the page makes the island the tallest canvas state (540)');
+      assert.equal(Math.round(s.island.w), 504, 'and keeps the canvas width');
       assert.equal(s.page.title, 'Finanzas', 'the page is named after the bot');
       assert.equal(s.page.handle, '@finanzas');
       assert.equal(s.page.labelledby, 'finanzas-title', 'the region is labelled by its title');
@@ -265,7 +267,9 @@ const activeId = page => page.evaluate(() => (document.activeElement && (documen
       st = await snapshot(page);
       assert.equal(st.open, false, 'Escape closes the page');
       assert.equal(st.page.shown, false);
-      assert.equal(Math.round(st.island.h), 150, 'the island goes back to its notch height');
+      // K3-15 T10b: closing gives back the canvas card (504x460), the one height every state shares now
+      assert.equal(Math.round(st.island.h), 460, 'the island goes back to the canvas card');
+      assert.equal(Math.round(st.island.w), 504, 'and to its canvas width');
       assert.equal(await activeId(page), 'open-settings', 'and the focus comes back');
     });
 

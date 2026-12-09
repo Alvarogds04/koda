@@ -1,5 +1,6 @@
 'use strict';
-/* HU-057: the «Avisos · N» list (#notices[data-list=open]) lives INSIDE the 150px notch. Real layout (island-geometry-harness).
+/* HU-057: the «Avisos · N» list (#notices[data-list=open]) lives INSIDE the canvas card (K3-15 T10b/S15: 504x460, it was the
+   150px notch). Real layout (island-geometry-harness).
    - list box inside the island box; when its rows are taller than the box the ROWS area scrolls (overflow-y auto, visible 6px scrollbar);
    - every row reachable (scrolled into view, centre uncovered), rows >= 44px, dismiss + «Descartar todos» uncovered;
    - the list is above #nusa (z-order); text AA; dark + light; the island height is unchanged. */
@@ -36,7 +37,7 @@ const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - 
           covers: ['nusa-dots', 'nusa-prev', 'nusa-next', 'nusa-clock'].filter(id => !hid(id)),
           bg: getComputedStyle(document.getElementById('island')).backgroundColor };
       });
-      assert.equal(info.isl.h, 150, `${tag}: the expanded island stays 150px with the list open`);
+      assert.equal(info.isl.h, 460, `${tag}: the expanded island stays the canvas (504x460) with the list open`);
       assert.ok(info.L.l >= info.isl.l && info.L.r <= info.isl.r && info.L.t >= info.isl.t && info.L.b <= info.isl.b, `${tag}: list box inside the island ${JSON.stringify(info)}`);
       assert.ok(info.rows.b <= info.isl.b - 8, `${tag}: rows leave the island bottom padding ${info.rows.b} vs ${info.isl.b}`);
       if (info.rows.sh > info.rows.ch + 1) {
@@ -81,5 +82,5 @@ const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - 
       await r.screenshot(`/tmp/nusa-noticelist-${theme}-${n}.png`);
     } finally { await r.close(); }
   }
-  console.log('PASS island-nusa-noticelist: list inside the 150px notch, scrollable, every row reachable, above #nusa, AA, dark+light, 1/3/8 notices');
+  console.log('PASS island-nusa-noticelist: list inside the canvas card (504x460), scrollable, every row reachable, above #nusa, AA, dark+light, 1/3/8 notices');
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -84,7 +84,8 @@ test('S9: size setting S/M/L/Auto scales the notch, bigger on wide monitors, nev
   assert.deepEqual(N.SIZES.map(s => s.id), ['s', 'm', 'l', 'auto']);
   assert.equal(N.sizeScale('m', 1920, 1920), 1); assert.equal(N.sizeScale('s', 1920, 1920), 0.85); assert.equal(N.sizeScale('l', 2560, 2560), 1.25);
   assert.equal(N.sizeScale('auto', 1366, 1366), 1); assert.equal(N.sizeScale('auto', 2560, 2560), 1.25); assert.equal(N.sizeScale('auto', 1920, 1920), 1.1);
-  assert.equal(N.sizeScale('l', 800, 800), 800 / 752, 'bounded by the work area');
+  // K3-15 T10b: the window it may never outgrow is geometry::ISLAND_WINDOW.0 = 792 (the canvas 760 + its 16px air)
+  assert.equal(N.sizeScale('l', 800, 800), 800 / 792, 'bounded by the work area');
   assert.ok(N.sizeScale('l', 800, 800) < 1.25);
   assert.equal(N.sizeScale('zzz', 1920, 1920), 1, 'unknown setting falls back to M'); assert.equal(N.sizeScale('m', 0, 0), 1);
 });

@@ -146,7 +146,8 @@ const kindCount = (rows, kind) => rows.filter(r => r.kind === kind).length;
       await check('S9/L7: with no day the Hoy feed is drawn from the closed test set, under a VISIBLE «Datos de prueba» pill', async () => {
         assert.equal(s.capsule.hoy, 'open', 'Hoy is open');
         assert.ok(s.shown, 'the Hoy panel is drawn');
-        assert.equal(Math.round(s.island.h), 300, 'and it grows the island to the 300 the chat already reaches');
+        // K3-15 T10b (S15): Hoy rides the canvas — the card is 504x460 like every other state, no 300 growth any more
+        assert.equal(Math.round(s.island.h), 460, 'and it rides the canvas card (460), not a 300 grow');
         assert.ok(s.marker, '#hoy-demo exists');
         assert.equal(s.marker.shown, true, 'the marker is VISIBLE, not a title or a tooltip');
         assert.equal(s.marker.text, 'Datos de prueba', 'the exact words');

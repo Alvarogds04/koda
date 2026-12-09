@@ -85,9 +85,10 @@ async function kodaPainted(theme) {
     // (4) header and phrase
     for (const s of oc) { if (s.title !== 'Recibida') { bad.push(`${theme}: header «${s.title}» during Recibida`); break; } }
     if (!oc.some(s => s.note && s.note.text.includes('Pi sigue con tu respuesta'))) bad.push(`${theme}: no «Pi sigue con tu respuesta» phrase (${JSON.stringify(oc[oc.length - 1].note)})`);
-    // (5) height: pending height, then 150, once
+    // (5) height: K3-15 T10b — the card IS the canvas, so the island never resizes for an outcome: ONE height, from the pending card to the
+    // dismissed one (the old 460→150 shrink is gone; the intent «it comes back to the resting card, exactly once» becomes «it never moves»)
     const hs = []; for (const s of rows) { const h = Math.round(s.isl.h); if (hs[hs.length - 1] !== h) hs.push(h); }
-    if (hs.length !== 2 || hs[0] !== pendingH || hs[1] !== 150) bad.push(`${theme}: island heights ${hs.join('→')} (want ${pendingH}→150)`);
+    if (hs.length !== 1 || hs[0] !== pendingH || hs[0] !== 460) bad.push(`${theme}: island heights ${hs.join('→')} (want the canvas ${pendingH} throughout)`);
     // (6) exit: no ghost from the first sample after the outcome
     const ex = rows.findIndex((s, i) => i > 0 && s.q === '' && rows.slice(0, i).some(x => x.q === 'outcome'));
     assert.ok(ex > 0, `${theme}: the outcome must end by itself`);

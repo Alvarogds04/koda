@@ -45,7 +45,9 @@ test('T6c + T7 wiring only: characterhost asks geometry::island_visible_top for 
   // the drawn height and the folded disc are decided by the pure rule, not here: they are asserted where they live
   assert.doesNotMatch(origin, /visible_card_height|COMPACT_DOT/, 'characterhost does not repeat the drawn-height rule');
   const geo = read('src/geometry.rs');
-  assert.match(geo, /pub fn island_visible_top\(window: Rect, edge: Edge, expanded: bool, reported: Option<i32>, chat: bool, chat_height: i32, scale: f64\) -> i32 \{/,
+  // T10b (S15): chat is a canvas state like every other, so the flag the rule reads is `_chat` (kept as the call site's slot, no
+  // longer branching the height); the signature pin follows it without dropping the parameter.
+  assert.match(geo, /pub fn island_visible_top\(window: Rect, edge: Edge, expanded: bool, reported: Option<i32>, _chat: bool, chat_height: i32, scale: f64\) -> i32 \{/,
     'the pure rule exists in geometry');
   assert.match(geo, /fn island_visible_top_reads_the_drawn_height_from_the_state_the_pet_reads\(\)/,
     'and cargo test proves its behaviour');
