@@ -25,7 +25,7 @@ test('the Hoy view is a real section of the island, next to the notch (not insid
   assert.ok(html.indexOf('<section id="hoy"') > html.indexOf('<div id="island">'));
   assert.ok(html.indexOf('<section id="hoy"') > html.indexOf('<section id="nusa"'), 'after the notch');
   assert.ok(html.indexOf('<section id="hoy"') > html.indexOf('</section>', html.indexOf('<section id="nusa"')), 'never nested in #nusa (its tablist is the pager dots)');
-  for (const id of ['hoy-head', 'hoy-summary', 'hoy-problem', 'hoy-tabs', 'hoy-panel', 'hoy-list', 'hoy-empty', 'hoy-foot', 'hoy-live'])
+  for (const id of ['hoy-head', 'hoy-summary', 'hoy-problem', 'hoy-demo', 'hoy-tabs', 'hoy-panel', 'hoy-list', 'hoy-empty', 'hoy-secondary', 'hoy-secondary-title', 'hoy-props', 'hoy-fix-note', 'hoy-foot', 'hoy-live'])
     assert.ok(hoy.includes(`id="${id}"`), id);
 });
 
@@ -65,7 +65,31 @@ test('the three tabs are a tablist with one selection and a roving tabindex', ()
 
 test('nothing that executes is reachable from the markup: rows and their buttons are built at runtime', () => {
   assert.ok(!/Aprobar|Rechazar/.test(hoy), 'no Aprobar / Rechazar in the HTML: they only exist for a real pending row');
+  // K3-15 T7: the error actions are a picture the mount draws from the model, never static markup a keyboard can land on
+  // before the feed exists; and the test-data pill ships as an EMPTY container the mount fills (and hides) per paint.
+  assert.ok(!/Reintentar|Ver en la terminal/.test(hoy), 'no Reintentar / Ver en la terminal in the HTML either');
+  assert.match(hoy, /<p id="hoy-demo"[^>]*role="note"[^>]*hidden/, 'the marker starts empty and hidden');
+  assert.match(hoy, /<p id="hoy-fix-note"[^>]*hidden/, 'the honest note too');
   assert.ok(!/autofocus/.test(html), 'Aprobar is never the default focus');
+});
+
+test('K3-15 T7 (S9/S10, L7/L9): the test-data pill and the two honest error actions come from the model', () => {
+  // the WORDS live in one place (island-nusa.js) and the mount writes them with textContent: no literal in the markup, no
+  // second copy to drift, and the note is the exact sentence the story names.
+  const nusa = read('island-nusa.js');
+  assert.match(nusa, /HOY_DEMO_MARKER = 'Datos de prueba'/);
+  assert.match(nusa, /HOY_DEMO_NOTE = 'Disponible cuando Hoy esté conectado'/);
+  assert.match(nusa, /const HOY_DEMO = Object\.freeze\(\[/, 'the test set is one frozen list');
+  assert.match(hoyMount, /N\.HOY_DEMO_MARKER/, 'the marker is the model\'s word');
+  assert.match(hoyMount, /N\.HOY_DEMO_NOTE/, 'and so is the note');
+  // an action with no wiring this story is aria-disabled (focusable, announced), never `disabled`: nothing is invented
+  assert.match(hoyMount, /aria-disabled/, 'aria-disabled, not disabled');
+  assert.match(hoyMount, /setAttribute\('aria-describedby', 'hoy-fix-note'\)/, 'every inert action points at the note');
+  const fixes = hoyMount.match(/function fixActions[\s\S]*?return wrap;/);
+  assert.ok(fixes, 'the actions are built in one place');
+  assert.ok(!/call\(|invoke\(/.test(fixes[0]), 'and they ask the host nothing at all');
+  assert.match(hoyMount, /Reintentar/, 'the retry word');
+  assert.match(hoyMount, /Ver en la terminal/, 'and the terminal door');
 });
 
 test('the mount wires only the closed verbs, every action needs a trusted event, and nothing carries a PIN', () => {
@@ -126,8 +150,13 @@ test('css: tokens only for colour, and the artboard\'s sizes', () => {
   const allowed = new Set(['#000', '#fff', '#e6e6e6', 'rgba(255,255,255,.06)', 'rgba(255,255,255,.12)', 'rgba(255,255,255,.2)', 'rgba(255,255,255,.62)', 'rgba(255,255,255,.78)', 'rgba(255,255,255,.4)', 'rgba(255,255,255,.08)']);
   for (const c of colours) assert.ok(allowed.has(c), `${c} is not a token of design/system.md nor of the shipped notch`);
   for (const t of ['--go', '--sun', '--island-live', '--red-11']) assert.ok(hoyCss.includes(t), t);
-  assert.match(hoyCss, /\.hoy-btn \{[^}]*height: 24px/, 'Aprobar / Rechazar are 24 high (the artboard)');
-  assert.match(hoyCss, /\.hoy-btn::after \{[^}]*inset: -2px/, 'and keep a >= 24 hit area');
+  assert.match(hoyCss, /\.hoy-btn \{[^}]*height: 44px/, 'K3-15 T7/S4: Aprobar / Rechazar keep the island\'s 44px hit ring (old: a 24px pill with a 28px ring)');
+  assert.match(hoyCss, /\.hoy-btn::after \{[^}]*inset: 8px 0/, 'the visible face is the ::after layer, compact inside that ring');
+  assert.match(hoyCss, /\.hoy-btn::after \{[^}]*border-radius: 14px/, 'and it wears the board\'s 14px radius, like the permission card');
+  // K3-15 T7 (S4): the role colours are the app's own tokens on the FACE, the negative on the left, the positive on the right
+  assert.match(hoyCss, /\.hoy-reject::after \{[^}]*background: var\(--red-11\)/);
+  assert.match(hoyCss, /\.hoy-approve::after \{[^}]*background: var\(--go\)/);
+  assert.match(hoyCss, /\.hoy-btn \{[^}]*color: #000/, 'dark ink on both role faces');
   assert.match(hoyCss, /\.hoy-row \{[^}]*min-height: 32px/, 'a proposal row is two lines (32)');
   assert.match(hoyCss, /\.hoy-row\[data-kind="result"\] \{[^}]*min-height: 44px/, 'a result with its summary is 44');
   assert.match(hoyCss, /border-radius: 10px/, 'row radius 10 (the notch\'s own rows)');

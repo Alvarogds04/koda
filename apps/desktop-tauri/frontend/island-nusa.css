@@ -551,29 +551,46 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
 #capsule:not([data-phase="expanded"]) #island-header #open-hoy, #capsule[data-view="chat"] #island-header #open-hoy { display: none; }
 
 #hoy-head { flex: none; display: flex; align-items: center; gap: 8px; height: 20px; min-width: 0; font-size: 12px; color: rgba(255,255,255,.62); white-space: nowrap; }
-#hoy-summary { overflow: hidden; text-overflow: ellipsis; }
-#hoy-problem { margin-left: auto; font-size: 11px; color: var(--sun); overflow: hidden; text-overflow: ellipsis; }
+#hoy-summary { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+/* K3-15 T7 (S9, L7): the visible mark of the closed test set — a pill in Hoy's own header, above the data it marks */
+#hoy-demo { flex: none; margin: 0 0 0 auto; padding: 1px 8px; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff;
+  font-size: 12px; font-weight: 600; line-height: 16px; }
+#hoy-problem { margin-left: 8px; font-size: 12px; color: var(--sun); overflow: hidden; text-overflow: ellipsis; }
 
-/* the tabs: the artboard's pills (20 visible, 24 with the hit ring), selected by FILL and by weight, never by colour alone */
-#hoy-tabs { flex: none; display: flex; gap: 2px; height: 22px; }
-#hoy-tabs [role="tab"] { position: relative; height: 20px; padding: 0 8px; border: 0; border-radius: 99px; background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; color: rgba(255,255,255,.78);
-  font: inherit; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-#hoy-tabs [role="tab"]::after { content: ""; position: absolute; inset: -2px 0; }
-#hoy-tabs [role="tab"]:hover { background: rgba(255,255,255,.12); color: #fff; }
-#hoy-tabs [role="tab"][aria-selected="true"] { background: #fff; color: #000; font-weight: 600; }
-#hoy-tabs [role="tab"]:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+/* the filter: the artboard's pills, selected by FILL and by weight, never by colour alone. K3-15 T7: the tab is a 44px hit
+   box (the island's own target) and the visible 22px pill is drawn on the ::after layer inside it; each tab keeps its colour
+   dot (shape + word too), so the three roles are told apart without reading. */
+#hoy-tabs { flex: none; display: flex; align-items: center; gap: 2px; height: 44px; }
+#hoy-tabs [role="tab"] { position: relative; z-index: 0; height: 44px; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: rgba(255,255,255,.78);
+  font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+#hoy-tabs [role="tab"]::after { content: ""; position: absolute; inset: 11px 0; z-index: -1; border-radius: 99px; background: rgba(255,255,255,.06); }
+#hoy-tabs [role="tab"]::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--sun); }
+#hoy-tabs [role="tab"][data-tab="resultados"]::before { background: var(--go); }
+#hoy-tabs [role="tab"][data-tab="errores"]::before { background: var(--red-11); }
+#hoy-tabs [role="tab"]:hover::after { background: rgba(255,255,255,.12); }
+#hoy-tabs [role="tab"]:hover { color: #fff; }
+#hoy-tabs [role="tab"][aria-selected="true"]::after { background: #fff; }
+#hoy-tabs [role="tab"][aria-selected="true"] { color: #000; font-weight: 600; }
+#hoy-tabs [role="tab"]:focus-visible { outline: 2px solid #fff; outline-offset: -9px; border-radius: 99px; }
 /* K3-15 T1 (S3): a pager counter is a badge, not an inline numeral: the count rides the tab's top-right corner (the pill is that
    counter's own icon box, so its corner is where the design puts it) and at 0 nothing is drawn — the tab's accessible name keeps
    the number either way. The 24px header discs (#open-hoy) keep the recorded decision: count in the name, no badge on a disc. */
-#hoy-tabs .hoy-n { position: absolute; right: -5px; top: -6px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+#hoy-tabs .hoy-n, #hoy-secondary-title .hoy-n { position: absolute; right: -5px; top: 2px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
   background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums; text-align: center; }
 #hoy-tabs [role="tab"][aria-selected="true"] .hoy-n { background: #000; color: #fff; box-shadow: 0 0 0 2px #fff; }
-#hoy-tabs .hoy-n[hidden] { display: none; }
+#hoy-tabs .hoy-n[hidden], #hoy-secondary-title .hoy-n[hidden] { display: none; }
 
 #hoy-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 #hoy-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
   scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.4) transparent; }
+/* K3-15 T7 (S9): proposals are SECONDARY — their own section under the feed, with the day's own heading and badge */
+#hoy-secondary { flex: none; display: flex; flex-direction: column; gap: 2px; min-height: 0; }
+#hoy-secondary-title { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 16px; color: rgba(255,255,255,.78); }
+#hoy-secondary-title .hoy-n { position: relative; right: auto; top: auto; }
+#hoy-props { list-style: none; margin: 0; padding: 0; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
+/* S9/S10: the honest note of the two error actions while this story wires neither */
+#hoy-fix-note { flex: none; margin: 0; font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); }
 /* a row: 32 for two lines, 44 when a result carries its summary. Opaque .06 over the black island, so the veil never runs under the text. */
 .hoy-row { flex: none; display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 4px 10px; border-radius: 10px;
   background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; min-width: 0; }
@@ -588,32 +605,50 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
 .hoy-row[data-kind="error"] .hoy-glyph { color: var(--red-11); }
 .hoy-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .hoy-tt { font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* S9/S10: a news row's figures, as text (never a drawn chart, never an invented number) */
+.hoy-metric { display: flex; gap: 6px; align-items: baseline; font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); font-variant-numeric: tabular-nums; }
+.hoy-metric b { color: #fff; font-weight: 600; }
+/* S10: THE CAUSE, on its own line under «what failed», in the island's loud ink so the error reads first */
+.hoy-cause { font-size: 12px; line-height: 16px; color: rgba(255,255,255,.78); white-space: normal; overflow-wrap: anywhere; }
 /* B3: a proposal's title is its TARGET (what the buy / sell / send is about, and to whom a send goes). It is never cut:
    the row grows over as many lines as the daemon's 200 characters need, and the list scrolls. */
 .hoy-row[data-kind="proposal"] .hoy-tt { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-.hoy-sub { font-size: 11px; line-height: 14px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hoy-sub { font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hoy-row[data-kind="result"] .hoy-sub, .hoy-row[data-kind="error"] .hoy-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.hoy-chip { align-self: flex-start; margin-top: 1px; font-size: 11px; line-height: 14px; padding: 0 6px; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff; white-space: nowrap; }
+.hoy-chip { align-self: flex-start; margin-top: 1px; font-size: 12px; line-height: 16px; padding: 0 6px; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff; white-space: nowrap; }
 /* what was decided, in words: approved keeps its row and says when it ran; rejected is struck through and says nothing ran */
 .hoy-row[data-state="approved"] .hoy-tt { color: var(--go); }
 .hoy-row[data-state="rejected"] .hoy-tt { color: rgba(255,255,255,.62); text-decoration: line-through; }
-.hoy-state { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.hoy-state { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .hoy-state svg { width: 11px; height: 11px; }
 .hoy-row[data-state="approved"] .hoy-state { color: var(--go); }
 .hoy-row[data-state="rejected"] .hoy-state { color: rgba(255,255,255,.62); }
-/* Aprobar / Rechazar: 24 visible (the artboard) inside a 28 hit ring; Aprobar is the white face, never the default focus */
-.hoy-acts { flex: none; display: flex; gap: 4px; }
-.hoy-btn { position: relative; height: 24px; padding: 0 10px; border: 0; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff;
-  font: 600 11.5px/24px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
-.hoy-btn::after { content: ""; position: absolute; inset: -2px; }
-.hoy-btn:hover:not(:disabled) { background: rgba(255,255,255,.2); }
+/* K3-15 T7/S4: the island's ONE yes/no pair on Hoy too — deny LEFT in --red-11, allow RIGHT in --go, dark ink on both role
+   faces, the board's 14px face inside the island's 44px hit ring, never the default focus. (old: a 24px white Aprobar beside a
+   grey Rechazar, the allow before the deny.) */
+.hoy-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.hoy-btn { position: relative; z-index: 0; display: inline-flex; align-items: center; justify-content: center; height: 44px; min-width: 72px;
+  padding: 0 12px; border: 0; background: transparent; color: #000; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.hoy-btn::after { content: ""; position: absolute; inset: 8px 0; z-index: -1; border-radius: 14px; background: rgba(255,255,255,.12); }
 .hoy-btn:disabled { opacity: .4; cursor: default; }
-.hoy-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
-.hoy-approve { background: #fff; color: #000; }
-.hoy-approve:hover:not(:disabled) { background: #e6e6e6; }
+.hoy-btn:focus-visible { outline: 2px solid #fff; outline-offset: -8px; border-radius: 14px; }
+/* the two role faces carry their token and nothing else: like the permission card's pair, a hover never repaints a decision */
+.hoy-reject::after { background: var(--red-11); }
+.hoy-approve::after { background: var(--go); }
+/* K3-15 T7/S9: «Reintentar» + «Ver en la terminal» on an error, on their own line under the cause. This story wires NEITHER,
+   so both are inert and honest: aria-disabled (focusable, still announced), the island's 44px hit ring, and no hover that
+   would promise a click. */
+.hoy-row[data-kind="error"] { flex-wrap: wrap; align-items: flex-start; }
+.hoy-row[data-kind="error"] .hoy-glyph { margin-top: 2px; }
+.hoy-fix { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; }
+.hoy-fix-btn { position: relative; z-index: 0; display: inline-flex; align-items: center; justify-content: center; height: 44px;
+  padding: 0 12px; border: 0; background: transparent; color: #fff; font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.hoy-fix-btn::after { content: ""; position: absolute; inset: 8px 0; z-index: -1; border-radius: 14px; background: rgba(255,255,255,.12); }
+.hoy-fix-btn[aria-disabled="true"] { cursor: default; }
+.hoy-fix-btn:focus-visible { outline: 2px solid #fff; outline-offset: -8px; border-radius: 14px; }
 #hoy-empty { flex: none; margin: 0; padding: 10px; border-radius: 10px; background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; font-size: 12px; color: rgba(255,255,255,.62); text-align: center; }
-#hoy-foot { flex: none; margin: 0; min-height: 14px; font-size: 11px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#hoy-foot[hidden], #hoy-empty[hidden], #hoy-problem[hidden] { display: none; }
+#hoy-foot { flex: none; margin: 0; min-height: 14px; font-size: 12px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hoy-foot[hidden], #hoy-empty[hidden], #hoy-problem[hidden], #hoy-demo[hidden], #hoy-secondary[hidden], #hoy-fix-note[hidden] { display: none; }
 html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule #nusa { transition: none; }
 @media (prefers-reduced-motion: reduce) { #capsule #island, #capsule #nusa { transition: none; } }
 

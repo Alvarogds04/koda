@@ -235,8 +235,12 @@
     const island = doc.getElementById('island');
     const byId = id => doc.getElementById(id);
     const HOY_GROWN = 300, NOTCH_FLAT = 150;
-    const parts = { summary: byId('hoy-summary'), problem: byId('hoy-problem'), tabs: byId('hoy-tabs'), panel: byId('hoy-panel'),
-      list: byId('hoy-list'), empty: byId('hoy-empty'), foot: byId('hoy-foot'), live: byId('hoy-live'), open: byId('open-hoy') };
+    const parts = { summary: byId('hoy-summary'), problem: byId('hoy-problem'), demo: byId('hoy-demo'), tabs: byId('hoy-tabs'), panel: byId('hoy-panel'),
+      list: byId('hoy-list'), empty: byId('hoy-empty'), secondary: byId('hoy-secondary'), secondaryN: byId('hoy-secondary-n'),
+      props: byId('hoy-props'), fixNote: byId('hoy-fix-note'), foot: byId('hoy-foot'), live: byId('hoy-live'), open: byId('open-hoy') };
+    // K3-15 T7: the words live in the model, never in two places: the mount writes them once with textContent
+    if (parts.demo) parts.demo.textContent = N.HOY_DEMO_MARKER;
+    if (parts.fixNote) parts.fixNote.textContent = N.HOY_DEMO_NOTE;
     const GLYPHS = {
       buy: ['M4 16 16 4', 'M9 4h7v7'], sell: ['M16 4 4 16', 'M11 16H4V9'], send: ['M3 10 17 4 13 17 9 12z'],
       result: ['M6 3h7l3 3v11H6z', 'M8 9h6M8 12h6M8 15h4'], error: ['M10 3.5 18 17H2z', 'M10 8v4', 'M10 14.4v.1'],
@@ -245,6 +249,17 @@
     // B1/B2: one decision in flight at a time, judged only by the daemon's own later state
     let pending = null, errorN = 0, readFrom = -1, movedAt = 0;
     const rowOrder = new Map(); // tab id -> the ids in the order they were FIRST drawn (a repaint never re-sorts)
+    // K3-15 T7: a decision taken on a row of the CLOSED TEST SET lives here and nowhere else — no host verb, no storage, no
+    // timer: the fixture row is the one that moves, and the row itself says it is test data.
+    const demoDecided = new Map();
+    const withDemoState = (row, want) => ({
+      id: row.id, tab: row.tab, kind: row.kind, action: row.action, pending: false, status: want, state: N.HOY_DEMO_STATE[want],
+      title: row.title, sub: row.sub, chip: row.chip, full: row.full, when: row.when, cause: row.cause, metric: row.metric,
+      demo: true, fix: false, approve: row.approve, reject: row.reject, actions: false,
+      aria: [N.HOY_DEMO_MARKER, row.title, row.sub, N.HOY_DEMO_STATE[want]].filter(Boolean).join('. '),
+    });
+    /** The rows of what is on screen: the daemon's day, or the closed test set while there is no day (S9/L7). */
+    const feedRows = now => N.hoyRows(N.hoyFeed(hoyView), Number.isFinite(now) ? now : Date.now());
     const isOpen = () => capsule.dataset.hoy === 'open';
     // the artboard's fifth frame: a day with nothing in it needs no room, so the notch stays 150 and the empty line says why.
     // Before the first answer arrives we keep the grown box (there IS something until the daemon says otherwise).
@@ -279,6 +294,7 @@
       const li = el('li', 'hoy-row');
       li.dataset.kind = row.kind; li.dataset.state = row.status; li.dataset.id = row.id;
       if (row.action) li.dataset.action = row.action;
+      if (row.demo) li.dataset.demo = 'true';      // K3-15 T7: the row says it is test data, in its own data and its name
       li.tabIndex = 0;                            // a row is readable with the keyboard; Enter on it NEVER decides (no handler)
       li.setAttribute('aria-label', row.aria);
       if (row.full) li.title = row.full;          // the whole stored sentence, on hover, as plain text
@@ -286,10 +302,19 @@
       glyph.append(icon(GLYPHS[row.kind === 'proposal' ? (row.action || 'buy') : row.kind === 'error' ? 'error' : 'result']));
       const body = el('div', 'hoy-body');
       body.append(el('span', 'hoy-tt', row.title), el('span', 'hoy-sub', row.sub));
+      // S10: the cause has its own line, so «what failed» and «why» are never the same run of text
+      if (row.cause) body.append(el('span', 'hoy-cause', row.cause));
+      if (Array.isArray(row.metric) && row.metric.length) {
+        const line = el('span', 'hoy-metric');
+        line.append(el('b', null, row.metric[0]));
+        for (const figure of row.metric.slice(1)) line.append(el('span', null, figure));
+        body.append(line);
+      }
       if (row.chip) { const chip = el('span', 'hoy-chip', row.chip); chip.title = 'De dónde salió el texto'; body.append(chip); }
       li.append(glyph, body);
       if (row.state) li.append(stateNode(row));
       if (row.actions) li.append(actions(row));
+      if (row.fix) li.append(fixActions(row));
       return li;
     }
     function stateNode(row) {
@@ -301,7 +326,7 @@
     function actions(row) {
       const wrap = el('div', 'hoy-acts');
       const yes = el('button', 'hoy-btn hoy-approve', 'Aprobar');
-      const no = el('button', 'hoy-btn', 'Rechazar');
+      const no = el('button', 'hoy-btn hoy-reject', 'Rechazar');
       yes.type = 'button'; yes.setAttribute('aria-label', row.approve);
       no.type = 'button'; no.setAttribute('aria-label', row.reject);
       // a decision in flight closes EVERY decision on the panel, not only its own row: the daemon re-sorts its day, so
@@ -309,16 +334,35 @@
       yes.disabled = no.disabled = !!hoyBusy;
       yes.addEventListener('click', e => { if (e.isTrusted !== true) return; decide(row.id, 'approve'); });
       no.addEventListener('click', e => { if (e.isTrusted !== true) return; decide(row.id, 'reject'); });
-      wrap.append(yes, no);
+      // K3-15 T7/S4: deny on the LEFT, allow on the RIGHT — the same pair, in the same order, as every island surface
+      wrap.append(no, yes);
+      return wrap;
+    }
+    // K3-15 T7/S9: «Reintentar» + «Ver en la terminal» on an error. This story wires NO retry and NO terminal verb, so the
+    // two controls are inert and honest: aria-disabled (still focusable, still announced) and the one visible note that says
+    // when they will work. A click reaches no host and claims nothing.
+    function fixActions(row) {
+      const wrap = el('div', 'hoy-fix');
+      const retry = el('button', 'hoy-fix-btn', 'Reintentar');
+      const terminal = el('button', 'hoy-fix-btn', 'Ver en la terminal');
+      retry.type = 'button'; terminal.type = 'button';
+      retry.setAttribute('aria-label', `Reintentar: ${row.title}`);
+      terminal.setAttribute('aria-label', `Ver en la terminal: ${row.title}`);
+      for (const b of [retry, terminal]) { b.setAttribute('aria-disabled', 'true'); b.setAttribute('aria-describedby', 'hoy-fix-note'); }
+      wrap.append(retry, terminal);
       return wrap;
     }
     function paintHoy() {
-      const counts = N.hoyCounts(hoyView);
-      // the opening tab is the model's choice (pending first) until the human picks one: before the first answer there is
+      // K3-15 T7/S9: what is drawn is the FEED — the daemon's own day as soon as there is one, the closed test set until
+      // then — and every count, every row and the marker follow that same choice.
+      const feed = N.hoyFeed(hoyView);
+      const counts = N.hoyCounts({ items: feed.items, truncated: hoyView ? hoyView.truncated : false });
+      // the opening tab is the model's choice (the feed first) until the human picks one: before the first answer there is
       // no data to choose from, so nothing is frozen then
       hoyTabId = N.hoyTab(counts, tabChosen ? hoyTabId : null);
       const active = N.HOY_TABS.find(t => t.id === hoyTabId) || N.HOY_TABS[0];
       if (parts.summary) parts.summary.textContent = N.hoySummary(counts);
+      if (parts.demo) parts.demo.hidden = !feed.demo;   // the pill is VISIBLE exactly while test data is on screen
       for (const t of N.HOY_TABS) {
         const b = byId('hoy-tab-' + t.id);
         if (!b) continue;
@@ -335,7 +379,8 @@
       // the order is the page's own while the panel stays on this tab: a decided row (or a row the daemon moved) keeps
       // the place it had, so the Aprobar / Rechazar under the cursor always belongs to the proposal it was aimed at
       const seen = rowOrder.get(active.id) || [];
-      const rows = N.hoyOrder(seen, N.hoyRows(hoyView, Date.now()).filter(r => r.tab === active.id));
+      const settled = feedRows().map(r => (demoDecided.has(r.id) ? withDemoState(r, demoDecided.get(r.id)) : r));
+      const rows = N.hoyOrder(seen, settled.filter(r => r.tab === active.id));
       const ids = rows.map(r => r.id).join('\n');
       if (seen.length && ids && ids !== seen.join('\n')) movedAt = Date.now(); // they moved: hold the clicks a moment
       rowOrder.set(active.id, rows.map(r => r.id));
@@ -344,6 +389,17 @@
         parts.list.textContent = '';
         for (const row of rows) { const node = rowNode(row); rowNodes.set(row.id, node); parts.list.append(node); }
       }
+      // S9: the proposals that wait are SECONDARY — their own section under the feed, and only there. A decided one stops
+      // waiting, so it leaves this section (it keeps its row, and its word, in its own Propuestas tab).
+      const waits = active.id === 'resultados' ? settled.filter(r => r.tab === 'propuestas' && r.pending) : [];
+      if (parts.secondary) parts.secondary.hidden = waits.length === 0;
+      if (parts.secondaryN) { parts.secondaryN.textContent = String(waits.length); parts.secondaryN.hidden = waits.length === 0; }
+      if (parts.props) {
+        parts.props.textContent = '';
+        for (const row of waits) { const node = rowNode(row); rowNodes.set(row.id, node); parts.props.append(node); }
+      }
+      // the honest note under the errors, and only while an error of the test set is on screen with its two inert actions
+      if (parts.fixNote) parts.fixNote.hidden = !(active.id === 'errores' && rows.some(r => r.fix));
       if (parts.empty) { parts.empty.hidden = rows.length > 0; parts.empty.textContent = N.hoyEmpty(active.id); }
       if (parts.foot) {
         const cut = counts.truncated;
@@ -412,13 +468,30 @@
       hoyBusy = '';
       paintHoy();
       const node = d ? rowNodes.get(d.id) : null;   // the buttons just left: keep the keyboard on the row it acted on
-      if (node && typeof node.focus === 'function') node.focus();
+      // a decided proposal leaves the feed's «waiting» section, so that row may no longer be on screen: the keyboard lands on
+      // the first row of the panel, and never on the body
+      const next = node || (parts.list && parts.list.querySelector('.hoy-row')) || byId('hoy-tab-' + hoyTabId);
+      if (next && typeof next.focus === 'function') next.focus();
     }
     const UNKNOWN = 'No sabemos si el daemon registró la decisión.';
+    // K3-15 T7: a row of the CLOSED TEST SET decides itself, in place, and says so. No host verb, no storage, no timer: the
+    // fixture is the only thing that moves, and the row keeps saying it is test data.
+    function decideDemo(id, how) {
+      const want = how === 'approve' ? 'approved' : 'rejected';
+      demoDecided.set(id, want);
+      problem('');
+      paintHoy();
+      say(`${N.HOY_DEMO_STATE[want]}: no se envió nada al daemon.`);
+      // the buttons just left, and the row itself may have left the feed's «waiting» section: the keyboard lands on the first
+      // row of the panel (or on the open tab), never on the body
+      const next = rowNodes.get(id) || (parts.list && parts.list.querySelector('.hoy-row')) || byId('hoy-tab-' + hoyTabId);
+      if (next && typeof next.focus === 'function') next.focus();
+    }
     function decide(id, how) {
       if (hoyBusy || pending) return;
       if (!N.hoyGuardOpen(movedAt, Date.now())) return; // the rows moved this instant: this button may be another proposal's
-      const row = N.hoyRows(hoyView, Date.now()).find(r => r.id === id);
+      const row = feedRows().find(r => r.id === id);
+      if (row && row.demo) { decideDemo(id, how); return; }   // test data: decided by the page, sent nowhere
       const d = { id, how, want: how === 'approve' ? 'approved' : 'rejected', label: row ? row.title : 'la propuesta', n0: errorN, timer: 0 };
       hoyBusy = id; problem(''); say(''); pending = d;
       // the deadline: silence is not a success and not a failure — say it does not know, and ask the day again

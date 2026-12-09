@@ -198,14 +198,19 @@
         <button id="rail-fold" class="rail-btn" type="button" aria-expanded="true" aria-label="Minimizar todo a Koda"><span class="ico" data-cc-icon="chevronUp"></span></button>
         <button id="rail-right" class="rail-btn" type="button" aria-controls="blobs" aria-expanded="true" aria-label="Minimizar la cola"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-right-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
       </div>
-      <!-- K2-13 T6b-1 «Hoy»: the island's day, from the daemon's folded `hoy` items (agentclient.rs). It is a SIBLING of
-           #nusa — the notch keeps its own three-tab pager — and shows only in the idle expanded overview. Rows and their
-           Aprobar / Rechazar buttons are built at runtime by island-nusa-bodies.js with textContent: the item text comes
-           from models and Telegram posts, so it is NEVER markup, and a row without a real pending proposal has no button
-           to press. Three tabs (Propuestas · Resultados · Errores) with roving focus. -->
+      <!-- K2-13 T6b-1 «Hoy» + K3-15 T7 (S9/S10 · ODD L7/L9): the island's day. It is a SIBLING of #nusa — the notch keeps its
+           own three-tab pager — and shows only in the idle expanded overview. S9 (human, 6-dic): «me gustaría más que la
+           pantalla hoy sea de noticias y resultados», «¿cómo se muestra los errores?»: the FEED (Resultados) is the landing
+           tab and the proposals that wait ride BELOW it in their own section; the Errores tab says, per error, what failed,
+           the cause and the two actions. Rows, their Aprobar / Rechazar pair and the error actions are built at runtime by
+           island-nusa-bodies.js with textContent: the item text comes from models and Telegram posts, so it is NEVER markup.
+           FRONTEND AND TEST DATA ONLY: while the page has no day, the feed is drawn from the model's closed test set
+           (island-nusa.js HOY_DEMO) under the visible «Datos de prueba» pill, with no credential, no traffic and no
+           server; the real connection and the live proof stay with K3-14. Three tabs with roving focus. -->
       <section id="hoy" aria-label="Hoy">
         <div id="hoy-head">
           <span id="hoy-summary"></span>
+          <p id="hoy-demo" role="note" hidden></p>
           <span id="hoy-problem" role="status" hidden></span>
         </div>
         <div id="hoy-tabs" role="tablist" aria-label="Qué ver en «Hoy»">
@@ -216,6 +221,13 @@
         <div id="hoy-panel" role="tabpanel" aria-labelledby="hoy-tab-propuestas" tabindex="-1">
           <ul id="hoy-list" aria-label="Lo de hoy"></ul>
           <p id="hoy-empty" hidden></p>
+          <!-- S9: proposals are secondary. This group exists only while a proposal waits, and only under the feed. -->
+          <div id="hoy-secondary" role="group" aria-labelledby="hoy-secondary-title" hidden>
+            <h3 id="hoy-secondary-title">Propuestas <span id="hoy-secondary-n" class="hoy-n" aria-hidden="true">0</span></h3>
+            <ul id="hoy-props"></ul>
+          </div>
+          <!-- S9/S10: the honest note of the two error actions while this story wires neither (exact words, from the model) -->
+          <p id="hoy-fix-note" hidden></p>
         </div>
         <p id="hoy-foot" hidden></p>
         <p id="hoy-live" class="sr-only" role="status" aria-live="polite"></p>

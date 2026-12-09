@@ -164,7 +164,7 @@ function assertRoleColours(name, m) {
     const read = page => page.evaluate(() => {
       const cs = (e, p) => getComputedStyle(e, p || null);
       const parse = c => { const m = /rgba?\(([^)]+)\)/.exec(c); if (!m) return null; const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number); return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 }; };
-      const lum = ({ r, g, b }) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+      const lum = ({ r, g, b }) => { const f = value => { const v = value / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
       const face = el => { const a = cs(el, '::after'); const own = a.content === 'none' || a.content === 'normal' || /^rgba?\(0, 0, 0, 0\)$/.test(a.backgroundColor); return parse(own ? cs(el).backgroundColor : a.backgroundColor) || { r: 0, g: 0, b: 0, a: 1 }; };
       const one = (btn, hint) => {
         const b = document.querySelector(btn), k = b && b.querySelector(hint);
@@ -193,6 +193,51 @@ function assertRoleColours(name, m) {
         assert.ok(h.ratio >= 4.5, `question approval: the «${h.text}» hint is ${h.ratio}:1 on its own face (needs 4.5:1 at ${h.px}px)`);
       }
     } finally { await q.close(); }
+  });
+
+  // ── 1d. K3-15 T7 · «Hoy»: the same pair on the island's day (S4 «en todas las pantallas») ─────────────────────────────
+  // Hoy is the news + results feed (S9): the proposals that wait ride BELOW it, in their own section, and that is where the
+  // day asks a yes/no. The pair is the same idiom, down to the tokens: Rechazar on the LEFT in --red-11, Aprobar on the
+  // RIGHT in --go, a compact 14px face inside the island's 44px hit ring.
+  const HOY_PROP = { id: ID, minikoda: 'compras', kind: 'proposal', status: 'pending', action: 'buy', target: 'un filtro de agua de 22 €', text: 'el precio bajó un 12 % esta semana', createdAt: new Date().toISOString() };
+  const openHoy = () => H.open({ sessions: [], quick: true, hoy: [HOY_PROP], hoyTab: true });
+
+  await test('S4 Hoy: Rechazar red on the left, Aprobar green on the right — the same pair as every surface, in the compact row', async () => {
+    const r = await openHoy();
+    try {
+      const m = await readPair(r.page, { deny: '#hoy-props .hoy-row .hoy-reject', allow: '#hoy-props .hoy-row .hoy-approve' });
+      assert.ok(m.deny && m.allow, 'the pending proposal of the day offers its pair');
+      assertIdiom('Hoy', m, { find: 'Rechazar (deny)' });
+      assertRoleColours('Hoy', m);
+      assert.equal(m.deny.face.bg, m.tokens.red, 'Hoy: the deny FACE is the red token');
+      assert.equal(m.allow.face.bg, m.tokens.go, 'Hoy: the allow FACE is the green token');
+      assert.equal(m.deny.face.text, BLACK, 'Hoy: dark ink on the red face');
+      assert.equal(m.allow.face.text, BLACK, 'Hoy: dark ink on the green face');
+      assert.equal(m.deny.ks, null, 'Hoy: no key shortcut is claimed (Y / N decide the permission card, never a Hoy row)');
+      assert.ok(Math.abs(m.deny.t - m.allow.t) <= 1, 'Hoy: both buttons share one row');
+      assert.match(m.deny.text, /Rechazar/, m.deny.text);
+      assert.match(m.allow.text, /Aprobar/, m.allow.text);
+      await r.screenshot('/tmp/k3-15-s4-hoy.png');
+    } finally { await r.close(); }
+  });
+
+  await test('S4 Hoy: a real click still decides it, and the word comes back from the daemon', async () => {
+    const r = await openHoy();
+    try {
+      await r.page.click('#hoy-props .hoy-row .hoy-approve');
+      await r.page.waitForTimeout(600);
+      const sent = await r.page.evaluate(() => (window.__allCalls || [])
+        .filter(c => c.cmd === 'agent_action' && /^hoy_(approve|reject)$/.test(c.payload && c.payload.action)).map(c => c.payload.action));
+      assert.deepEqual(sent, ['hoy_approve'], `the trusted click sends exactly the approve verb (${JSON.stringify(sent)})`);
+      // S9: the pair lives in the feed's «what waits» section, so the decided row stops waiting and leaves it; its row and its
+      // word stay in the day's own list.
+      await r.page.click('#hoy-tab-propuestas');
+      await r.page.waitForTimeout(300);
+      const row = await r.page.evaluate(() => { const el = document.querySelector('#hoy-list .hoy-row'); return { state: el.dataset.state, text: el.textContent.replace(/\s+/g, ' ').trim(), buttons: el.querySelectorAll('.hoy-acts .hoy-btn').length }; });
+      assert.equal(row.state, 'approved', 'the row follows the daemon, not the click');
+      assert.match(row.text, /Aprobada · se ejecutó/, 'and it says it ran');
+      assert.equal(row.buttons, 0, 'the pair leaves once it is decided');
+    } finally { await r.close(); }
   });
 
   // ── 2. the approval look of a question (#question[data-look=approval]) ───────────────────────────────────────────────────

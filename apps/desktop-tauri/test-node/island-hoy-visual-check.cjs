@@ -40,12 +40,14 @@ function measure(page) {
     const box = el => { const b = el.getBoundingClientRect(); return { x: +b.x.toFixed(1), y: +b.y.toFixed(1), w: +b.width.toFixed(1), h: +b.height.toFixed(1), right: +b.right.toFixed(1), bottom: +b.bottom.toFixed(1) }; };
     const island = document.getElementById('island'), nusa = document.getElementById('nusa'), hoy = document.getElementById('hoy');
     const koda = document.querySelector('.koda-sprite[data-koda-slot="nusa"]');
-    const reach = el => { if (!el) return null; const r = box(el); const top = document.elementFromPoint(r.x + r.w / 2, r.y + r.h / 2); return { w: r.w, h: r.h, ok: !!top && (top === el || el.contains(top)), got: top ? (top.id || top.className) : null }; };
-    const rows = [...document.querySelectorAll('#hoy-list .hoy-row')].map(el => {
+    const reach = el => { if (!el) return null; const r = box(el); const top = document.elementFromPoint(r.x + r.w / 2, r.y + r.h / 2); return { x: r.x, right: r.right, w: r.w, h: r.h, ok: !!top && (top === el || el.contains(top)), got: top ? (top.id || top.className) : null }; };
+    const rows = [...document.querySelectorAll('#hoy-list .hoy-row, #hoy-props .hoy-row')].map(el => {
       const buttons = [...el.querySelectorAll('.hoy-acts .hoy-btn')];
-      return { kind: el.dataset.kind, state: el.dataset.state, ...box(el), lines: el.querySelectorAll('.hoy-tt, .hoy-sub').length,
+      return { kind: el.dataset.kind, state: el.dataset.state, demo: el.dataset.demo === 'true', where: el.parentElement.id, ...box(el), lines: el.querySelectorAll('.hoy-tt, .hoy-sub').length,
         text: (el.textContent || '').trim().slice(0, 130), chip: el.querySelector('.hoy-chip') ? el.querySelector('.hoy-chip').textContent : '',
-        approve: reach(buttons[0]), reject: reach(buttons[1]) };
+        cause: el.querySelector('.hoy-cause') ? el.querySelector('.hoy-cause').textContent : '',
+        fix: [...el.querySelectorAll('.hoy-fix .hoy-fix-btn')].map(reach),
+        approve: reach(buttons[1]), reject: reach(buttons[0]) };
     });
     const tabs = [...document.querySelectorAll('#hoy-tabs [role="tab"]')].map(el => ({ text: (el.textContent || '').trim(), selected: el.getAttribute('aria-selected'), ...box(el), reach: reach(el) }));
     // the ONE visible control cluster of the header (the pin island.js adds lives outside it)
@@ -53,6 +55,10 @@ function measure(page) {
     return {
       island: box(island), nusa: box(nusa), hoy: box(hoy), shown: getComputedStyle(hoy).display !== 'none',
       koda: koda ? box(koda) : null, rows, tabs, hdr,
+      // K3-15 T7: the feed (`#hoy-list`) and the proposals that wait (`#hoy-props`), kept apart so each tab is read as it is
+      feed: rows.filter(x => x.where === 'hoy-list'), props: rows.filter(x => x.where === 'hoy-props'),
+      marker: (() => { const el = document.getElementById('hoy-demo'); return el && !el.hidden && el.offsetHeight > 0 ? el.textContent.trim() : null; })(),
+      note: (() => { const el = document.getElementById('hoy-fix-note'); return el && !el.hidden && el.offsetHeight > 0 ? el.textContent.trim() : null; })(),
       shapes: (window.__shapes || []).slice(-6), title: document.getElementById('nusa-title').textContent,
       summary: document.getElementById('hoy-summary').textContent,
       empty: document.getElementById('hoy-empty').hidden ? null : document.getElementById('hoy-empty').textContent,
@@ -107,16 +113,30 @@ function verify(name, m, { grown = true } = {}) {
       verify(`day/${theme}`, m);
       assert.equal(m.tabs.length, 3, 'three tabs');
       assert.equal(m.tabs.filter(t => t.selected === 'true').length, 1, 'one tab selected');
-      assert.match(m.tabs.find(t => t.selected === 'true').text, /^Propuestas/, 'a pending day opens on Propuestas');
+      assert.match(m.tabs.find(t => t.selected === 'true').text, /^Resultados/, 'K3-15 T7/S9: Hoy opens on the news + results feed (old: on Propuestas)');
       assert.match(m.summary, /2 esperan tu sí · 1 resultado/, `the header line counts what waits: ${m.summary}`);
-      assert.equal(m.rows.length, 3, 'Propuestas lists the three proposals of the day, decided ones included');
-      assert.deepEqual(m.rows.map(x => x.kind), ['proposal', 'proposal', 'proposal']);
-      assert.equal(m.rows[0].approve.ok && m.rows[0].reject.ok, true, 'a pending row offers both buttons');
-      assert.equal(m.rows[2].approve, null, 'an answered row offers nothing to press');
-      assert.equal(m.rows[2].state, 'approved', 'the decided row carries its closed state (what the CSS keys on)');
-      assert.match(m.rows[2].text, /Aprobada · se ejecutó · \d\d:\d\d/, 'and says what was decided, in words');
-      assert.ok(m.rows[0].lines >= 2, 'a proposal row is two lines (what + where it came from)');
-      assert.ok(Math.round(m.rows[0].h) >= 32, `a proposal row is at least 32 high (${m.rows[0].h})`);
+      assert.equal(m.marker, null, 'a real day is never marked as test data');
+      assert.equal(m.feed.length, 1, 'the feed lists the day\'s result');
+      assert.equal(m.feed[0].kind, 'result');
+      assert.equal(m.props.length, 2, 'and the two proposals that wait ride below it, in their own section');
+      assert.equal(m.props[0].approve.ok && m.props[0].reject.ok, true, 'a pending proposal offers both buttons');
+      assert.ok(m.props[0].approve.h >= 43.5 && m.props[0].reject.h >= 43.5, 'K3-15 T7/S4: the pair keeps the 44px hit ring');
+      assert.ok(m.props[0].reject.x < m.props[0].approve.x, 'and Rechazar stays on the LEFT of Aprobar');
+      await r.page.locator('#island').screenshot({ path: path.join(SHOTS, `hoy-feed-${theme}.png`) });
+
+      // Propuestas: the tab keeps the day's history, decided row included
+      await r.page.click('#hoy-tab-propuestas');
+      await r.page.waitForTimeout(250);
+      const props = await measure(r.page);
+      verify(`propuestas/${theme}`, props);
+      assert.equal(props.feed.length, 3, 'Propuestas lists the three proposals of the day, decided ones included');
+      assert.deepEqual(props.feed.map(x => x.kind), ['proposal', 'proposal', 'proposal']);
+      assert.equal(props.props.length, 0, 'the secondary section belongs to the feed, not to this tab');
+      assert.equal(props.feed[2].approve, null, 'an answered row offers nothing to press');
+      assert.equal(props.feed[2].state, 'approved', 'the decided row carries its closed state (what the CSS keys on)');
+      assert.match(props.feed[2].text, /Aprobada · se ejecutó · \d\d:\d\d/, 'and says what was decided, in words');
+      assert.ok(props.feed[0].lines >= 2, 'a proposal row is two lines (what + where it came from)');
+      assert.ok(Math.round(props.feed[0].h) >= 32, `a proposal row is at least 32 high (${props.feed[0].h})`);
       await r.page.locator('#island').screenshot({ path: path.join(SHOTS, `hoy-propuestas-${theme}.png`) });
       await r.page.screenshot({ path: path.join(SHOTS, `hoy-window-${theme}.png`) });
 
@@ -126,21 +146,24 @@ function verify(name, m, { grown = true } = {}) {
       const res = await measure(r.page);
       verify(`results/${theme}`, res);
       assert.equal(res.tabs.find(t => t.selected === 'true').text.startsWith('Resultados'), true);
-      assert.equal(res.rows.length, 1);
-      assert.match(res.rows[0].text, /transcribió en esta PC/, 'the stored summary is read in the row');
-      assert.equal(res.rows[0].chip, 'transcripto en esta PC', 'the provenance chip appears when the item carries it');
-      assert.equal(res.rows[0].approve, null, 'a result NEVER offers an approval (only a proposal executes)');
-      assert.ok(Math.round(res.rows[0].h) >= 44, `a result with its summary is at least 44 high (${res.rows[0].h})`);
+      assert.equal(res.feed.length, 1);
+      assert.match(res.feed[0].text, /transcribió en esta PC/, 'the stored summary is read in the row');
+      assert.equal(res.feed[0].chip, 'transcripto en esta PC', 'the provenance chip appears when the item carries it');
+      assert.equal(res.feed[0].approve, null, 'a result NEVER offers an approval (only a proposal executes)');
+      assert.ok(Math.round(res.feed[0].h) >= 44, `a result with its summary is at least 44 high (${res.feed[0].h})`);
       await r.page.locator('#island').screenshot({ path: path.join(SHOTS, `hoy-resultados-${theme}.png`) });
 
-      // Errores: what failed and what was kept
+      // Errores: what failed, then its cause (K3-15 T7/S10), and no invented Retry on a real error
       await r.page.click('#hoy-tab-errores');
       await r.page.waitForTimeout(250);
       const err = await measure(r.page);
       verify(`errors/${theme}`, err);
-      assert.equal(err.rows.length, 1);
-      assert.match(err.rows[0].text, /quedaron pendientes/, 'the error says what was kept (S13)');
-      assert.equal(err.rows[0].approve, null, 'an error is read, never approved');
+      assert.equal(err.feed.length, 1);
+      assert.match(err.feed[0].text, /quedaron pendientes/, 'the error says what was kept (S13)');
+      assert.match(err.feed[0].cause, /^2 propuesta\(s\) de esa corrida quedaron pendientes/, 'S10: the cause has its own line, in its own field');
+      assert.equal(err.feed[0].approve, null, 'an error is read, never approved');
+      assert.equal(err.feed[0].fix.length, 0, 'and no Retry is invented for a real error: this story wires none');
+      assert.equal(err.note, null, 'so the demo note is not claimed here either');
       await r.page.locator('#island').screenshot({ path: path.join(SHOTS, `hoy-errores-${theme}.png`) });
     } finally { await r.close(); }
   }
@@ -155,12 +178,12 @@ function verify(name, m, { grown = true } = {}) {
     try {
       const m = await r.page.evaluate(name => {
         const box = el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, w: b.width, h: b.height }; };
-        const row = document.querySelector('#hoy-list .hoy-row'), tt = row.querySelector('.hoy-tt');
+        const row = document.querySelector('#hoy-props .hoy-row'), tt = row.querySelector('.hoy-tt');
         const text = tt.textContent, idx = text.lastIndexOf(name);
         const range = document.createRange(); range.setStart(tt.firstChild, idx); range.setEnd(tt.firstChild, idx + name.length);
         const rb = range.getBoundingClientRect(), style = getComputedStyle(tt);
         return {
-          title: text, row: box(row), text: box(tt), island: box(document.getElementById('island')), list: box(document.getElementById('hoy-list')),
+          title: text, row: box(row), text: box(tt), island: box(document.getElementById('island')), list: box(document.getElementById('hoy-props')),
           range: { x: rb.x, y: rb.y, right: rb.right, bottom: rb.bottom, w: rb.width, h: rb.height },
           overflowX: tt.scrollWidth - tt.clientWidth, overflowY: tt.scrollHeight - tt.clientHeight,
           clamp: style.webkitLineClamp, wrap: style.whiteSpace, ellipsis: style.textOverflow,
@@ -192,24 +215,30 @@ function verify(name, m, { grown = true } = {}) {
       const afterEnter = await measure(r.page);
       assert.equal(afterEnter.calls.filter(c => c === 'hoy_approve').length, 0, 'Enter on a row sends nothing: Aprobar is never the default');
       assert.equal(afterEnter.rows.length, before.rows.length);
-      const approveId = (await r.page.evaluate(() => document.querySelector('#hoy-list .hoy-row').dataset.id));
-      await r.page.click('#hoy-list .hoy-row .hoy-approve');
+      const approveId = (await r.page.evaluate(() => document.querySelector('#hoy-props .hoy-row').dataset.id));
+      await r.page.click('#hoy-props .hoy-row .hoy-approve');
       await r.page.waitForTimeout(400);
       const after = await measure(r.page);
       // the ticker also polls `sessions_list` and the mount connects with `view`: only the Hoy verbs matter here, and exactly
       // ONE approval must have travelled — after one read
       assert.deepEqual(after.calls.filter(c => /^hoy_(list|approve|reject)$/.test(c)), ['hoy_list', 'hoy_approve'], 'exactly one approval travelled');
-      const row = after.rows.find(x => x.text.includes('Comprar')) || after.rows[0];
+      // K3-15 T7/S9: the pair was on the feed's secondary section («what waits»), so once it is decided it stops waiting and
+      // leaves that section — its row, and its word, stay in its own Propuestas tab (nothing is lost).
+      assert.equal(after.props.length, 1, `the decided proposal leaves the section of what waits (${after.props.length})`);
+      assert.equal(await r.page.evaluate(id => window.__hoy.items.find(i => i.id === id).status, approveId), 'approved', 'the daemon-side store moved');
+      assert.ok(after.focus && /hoy-row|hoy-tab/.test(after.focus), `focus never falls to the body: it lands on the panel (${after.focus})`);
+      const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);
+      assert.match(live, /^Aprobada: Comprar/, `the decision is announced once (${live})`);
+      await r.page.click('#hoy-tab-propuestas');
+      await r.page.waitForTimeout(250);
+      const hist = await measure(r.page);
+      const row = hist.feed.find(x => x.text.includes('Comprar')) || hist.feed[0];
       assert.equal(row.state, 'approved', 'the row follows the daemon, not the click');
       assert.match(row.text, /Aprobada · se ejecutó/, 'and it says it ran');
       assert.equal(row.approve, null, 'the buttons leave once it is decided');
-      assert.equal(await r.page.evaluate(id => window.__hoy.items.find(i => i.id === id).status, approveId), 'approved', 'the daemon-side store moved');
-      assert.ok(after.focus && /hoy-row/.test(after.focus), `focus stays on the row that was decided (${after.focus})`);
-      const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);
-      assert.match(live, /^Aprobada: Comprar/, `the decision is announced once (${live})`);
       await r.page.locator('#island').screenshot({ path: path.join(SHOTS, 'hoy-aprobada.png') });
-      // Resolved items stay all day: the row is still there after the decision
-      assert.equal(after.rows.length, before.rows.length, 'a resolved proposal keeps its row');
+      // Resolved items stay all day: the row is still there, in the day's own list, after the decision
+      assert.equal(hist.feed.length, 3, 'a resolved proposal keeps its row in the day');
     } finally { await r.close(); }
   }
 
@@ -218,7 +247,7 @@ function verify(name, m, { grown = true } = {}) {
   {
     const r = await H.open({ hoy: DAY, hoyTab: true, hoyRefuse: 'not_pending' });
     try {
-      await r.page.click('#hoy-list .hoy-row .hoy-approve');
+      await r.page.click('#hoy-props .hoy-row .hoy-approve');
       await r.page.waitForTimeout(700);
       const m = await measure(r.page);
       verify('refusal', m);
@@ -238,8 +267,8 @@ function verify(name, m, { grown = true } = {}) {
   for (const delay of [0, 15, 200]) {
     const r = await H.open({ hoy: DAY, hoyTab: true, hoyReplyDelay: delay, hoyWait: 900 });
     try {
-      const id = await r.page.evaluate(() => document.querySelector('#hoy-list .hoy-row').dataset.id);
-      const box = await r.page.locator('#hoy-list .hoy-row .hoy-approve').first().boundingBox();
+      const id = await r.page.evaluate(() => document.querySelector('#hoy-props .hoy-row').dataset.id);
+      const box = await r.page.locator('#hoy-props .hoy-row .hoy-approve').first().boundingBox();
       await r.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { clickCount: 2, delay: 40 });
       await r.page.waitForTimeout(700);
       const sent = await r.page.evaluate(() => (window.__allCalls || [])
@@ -252,9 +281,8 @@ function verify(name, m, { grown = true } = {}) {
       assert.equal(m.problem, null, `delay ${delay}: no false refusal (${m.problem})`);
       const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);
       assert.match(live, /^Aprobada: /, `delay ${delay}: the approval is announced once the daemon shows it (${live})`);
-      assert.equal(m.rows.length, 3, `delay ${delay}: the day keeps its three proposals`);
-      assert.equal(m.rows[0].state, 'approved', `delay ${delay}: the decided row keeps its place (no re-sort under the cursor)`);
-      assert.ok(m.rows[1].approve && m.rows[1].reject, `delay ${delay}: the untouched proposal is still there to decide`);
+      assert.equal(m.props.length, 1, `delay ${delay}: the decided proposal leaves the section of what waits, the other stays`);
+      assert.ok(m.props[0].approve && m.props[0].reject, `delay ${delay}: the untouched proposal is still there to decide`);
       verify(`dblclick/${delay}`, m);
     } finally { await r.close(); }
   }
@@ -278,10 +306,10 @@ function verify(name, m, { grown = true } = {}) {
   {
     const r = await H.open({ hoy: DAY, hoyTab: true, hoySilent: true, hoyWait: 900 });
     try {
-      await r.page.click('#hoy-list .hoy-row .hoy-approve');
+      await r.page.click('#hoy-props .hoy-row .hoy-approve');
       await r.page.waitForTimeout(700);
       const waiting = await r.page.evaluate(() => ({
-        disabled: [...document.querySelectorAll('#hoy-list .hoy-acts .hoy-btn')].map(b => b.disabled),
+        disabled: [...document.querySelectorAll('#hoy-props .hoy-acts .hoy-btn, #hoy-list .hoy-acts .hoy-btn')].map(b => b.disabled),
         live: document.getElementById('hoy-live').textContent,
         problem: document.getElementById('hoy-problem').hidden ? null : document.getElementById('hoy-problem').textContent,
       }));
