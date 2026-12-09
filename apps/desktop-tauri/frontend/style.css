@@ -960,6 +960,108 @@ html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-he
    itself stays, so the picker, the drop path and the paste path keep their single entry point) */
 #capsule #chat-attach { display: none; }
 
+/* ==========================================================================
+   K3-15 T6 (S8) — «Finanzas», la página principal de un Abitobot
+   (design/isla-consola/02-visual-isla-y-estados.html, figura «Finanzas · la
+   página del Abitobot»; ODD L7/L9: interfaz con datos de prueba, sin esperar
+   a K3-13). Cabecera con volver, el nombre y el @handle; saldo del mes;
+   gráfico de seis meses; últimos movimientos; tres acciones rápidas; y el
+   compositor con la mención ya puesta.
+
+   Una sola seña manda: `data-finanzas="open"` en #capsule (finanzas-page.js).
+   #island lleva su caja escrita inline por island.js en cada fotograma, así
+   que la caja crecida sólo gana con !important, exactamente como la regla de
+   «Hoy»; con la isla plegada o el chat abierto no se dibuja nada.
+
+   TOKENS SOLO: #000/#fff y los blancos translúcidos que la isla ya usa
+   (.04/.06/.08/.12/.2/.4/.62/.88, como island-nusa.css) para una superficie
+   negra en los dos temas; --go/--faint los papeles; --fs-caption/label/title
+   (12/13/16) y --space-8 la rampa y la escala. Ningún color inventado, ningún
+   font-size en px a mano y ningún :root: la paleta no se toca.
+   ========================================================================== */
+#capsule #finanzas-page { display: none; }
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #island { height: 300px !important; }
+/* el cuerpo del notch se aparta entero: la página ES la isla mientras está abierta. Invisible, no quitado del árbol de
+   caja: #nusa conserva su celda y koda-skin no muda la mascota a otro sitio por una pantalla que se cierra. */
+#capsule[data-finanzas="open"] #nusa,
+#capsule[data-finanzas="open"] #hoy { visibility: hidden; }
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #finanzas-page {
+  position: absolute; left: 44px; right: 44px; top: 44px; bottom: 14px; z-index: 4;
+  display: flex; flex-direction: column; gap: var(--space-8); min-width: 0;
+  color: #fff; font-size: var(--fs-caption); }
+
+/* cabecera: volver con 44px de zona (el disco de 24px que usa la cabecera de la isla), el nombre del bot y su @handle.
+   La fila mide los 44px del botón: con la caja de 44 y márgenes negativos, el volver se montaba 10px sobre la cabecera
+   de la isla (que también tiene 44) y un clic en esa esquina no era de nadie. */
+#capsule #finanzas-head { display: flex; align-items: center; gap: 6px; flex: none; min-height: 44px; }
+#capsule #finanzas-back { position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none;
+  margin: 0 0 0 -10px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #fff; cursor: pointer; }
+#capsule #finanzas-back .ico { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: rgba(255, 255, 255, .12); }
+#capsule #finanzas-back:hover .ico { background: rgba(255, 255, 255, .2); }
+#capsule #finanzas-back:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+#capsule #finanzas-title { margin: 0; font-size: var(--fs-label); font-weight: 600; }
+#capsule #finanzas-handle { font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+#capsule .finanzas-spacer { flex: 1 1 auto; min-width: 0; }
+/* la marca de datos de prueba: visible, en la cabecera de la propia página y por encima de lo que marca (L7) */
+#capsule #finanzas-demo { flex: none; margin: 0; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, .12);
+  color: #fff; font-size: var(--fs-caption); font-weight: 600; letter-spacing: .02em; }
+
+/* el cuerpo scrollea; el compositor se queda abajo, como en el tablero */
+#capsule #finanzas-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+  gap: var(--space-8); padding-right: 2px; scrollbar-width: thin; }
+
+#capsule #finanzas-balance { display: flex; flex-direction: column; gap: 1px; flex: none; padding: 8px 10px; border-radius: 14px;
+  background: rgba(255, 255, 255, .06); }
+#capsule #finanzas-balance-label { font-size: var(--fs-caption); letter-spacing: .06em; text-transform: uppercase;
+  color: rgba(255, 255, 255, .62); }
+#capsule #finanzas-balance-value { font-size: var(--fs-title); font-weight: 700; font-variant-numeric: tabular-nums; }
+#capsule #finanzas-balance-note { font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+
+#capsule #finanzas-chart { position: relative; display: flex; align-items: flex-end; gap: 6px; flex: none; height: 64px;
+  padding: 16px 10px 8px; border-radius: 12px; background: rgba(255, 255, 255, .04); }
+#capsule #finanzas-chart i { flex: 1 1 0; height: var(--h, 10%); border-radius: 3px 3px 0 0; background: rgba(255, 255, 255, .2); }
+#capsule #finanzas-chart i[data-current] { background: var(--go); }
+#capsule .fin-chart-title { position: absolute; top: 4px; left: 10px; font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+
+#capsule #finanzas-movements { display: flex; flex-direction: column; gap: 2px; flex: none; margin: 0; padding: 0; list-style: none; }
+#capsule #finanzas-movements .fin-mov { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px;
+  border-radius: 8px; background: rgba(255, 255, 255, .04); font-size: var(--fs-caption); }
+#capsule .fin-mov-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#capsule .fin-mov-amount { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: rgba(255, 255, 255, .88); }
+#capsule .fin-mov-amount[data-dir="in"] { color: var(--go); }
+
+/* acciones rápidas: botones reales de 44px, la zona que la isla usa para lo que se pulsa */
+#capsule #finanzas-quick { display: flex; gap: 6px; flex: none; }
+#capsule .fin-action { flex: 1 1 0; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 10px;
+  border: 0; border-radius: 999px; background: rgba(255, 255, 255, .08); color: #fff; cursor: pointer;
+  font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; line-height: 1.2;
+  transition: background-color var(--dur-state) var(--ease-out); }
+#capsule .fin-action:hover { background: rgba(255, 255, 255, .2); }
+#capsule .fin-action:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+#capsule #finanzas-composer { display: flex; align-items: flex-end; gap: 6px; flex: none; padding: 6px 6px 6px 10px;
+  border-radius: 16px; background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+#capsule #finanzas-input { flex: 1 1 auto; min-width: 0; min-height: 32px; max-height: 64px; padding: 6px 0; border: 0;
+  resize: none; background: transparent; color: #fff; font-family: var(--font); font-size: var(--fs-caption); line-height: 1.35; }
+#capsule #finanzas-input::placeholder { color: rgba(255, 255, 255, .4); }
+#capsule #finanzas-input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 8px; }
+#capsule #finanzas-send { position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; color: #fff; }
+#capsule #finanzas-send .ico { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--go); color: #000; }
+#capsule #finanzas-send[disabled] { cursor: default; }
+#capsule #finanzas-send[disabled] .ico { background: var(--faint); color: #fff; }
+#capsule #finanzas-page .ico svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round; }
+
+/* movimiento reducido: la preferencia del sistema Y la propia de la app (html[data-motion]), como el resto de la isla */
+html[data-motion="reduce"] #capsule #finanzas-page *,
+html[data-motion="reduce"] #capsule #finanzas-page *::before,
+html[data-motion="reduce"] #capsule #finanzas-page *::after {
+  transition: none !important; animation: none !important; }
+
 /* ===================================================================
    Visual correction V1 (TaskView #328, VISUAL-AUDIT.md). Native geometry stays
    authoritative: dot 66, overview 640x160, chat 400x640, 72px right gutter,

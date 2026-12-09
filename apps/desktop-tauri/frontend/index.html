@@ -57,6 +57,8 @@
        window.desktop.close / .expand the header and Escape already use. -->
   <script defer src="island-rails.js"></script>
   <script defer src="island-rails-mount.js"></script>
+  <!-- K3-15 T6 (S8): the Abitobot page (Finanzas). Its own entry point, no host verb and no rail: T5 wires the click. -->
+  <script defer src="finanzas-page.js"></script>
   <script defer src="paused.js"></script>
   <script defer src="spotify-view.js"></script>
   <!-- K2-10 T5 (S12): the Gmail card of the icon row — read-only mail, shown only while Gmail is really connected (S3). -->
@@ -217,6 +219,39 @@
         </div>
         <p id="hoy-foot" hidden></p>
         <p id="hoy-live" class="sr-only" role="status" aria-live="polite"></p>
+      </section>
+      <!-- K3-15 T6 (S8 · ODD L7/L9; design/isla-consola/02 «Finanzas · la página del Abitobot»): the main page of an
+           Abitobot, Finanzas first — header with back, name and @handle, this month's balance, a six-month chart, the last
+           movements, three quick actions and the composer with the mention already in it. FRONTEND AND TEST DATA ONLY:
+           «Datos de prueba» is visible on the page itself, and there is no credential, no traffic and no host, daemon or
+           network call behind it — it is drawn from its own fixture (finanzas-page.js) with no server at all. The real
+           connection, the server response handling and the live proof stay with K3-13; opening it from the Abitobot rail
+           is T5, so the page exposes its own entry point (window.AbitoFinanzasPage.open()/close()). Its rows, its bars and
+           its quick actions are built at runtime with textContent: nothing here is markup from data. -->
+      <section id="finanzas-page" aria-labelledby="finanzas-title">
+        <header id="finanzas-head">
+          <button id="finanzas-back" type="button" aria-label="Volver a Inicio"><span class="ico" data-icon="arrow-left"></span></button>
+          <h2 id="finanzas-title"></h2>
+          <span id="finanzas-handle" aria-hidden="true"></span>
+          <span class="finanzas-spacer" aria-hidden="true"></span>
+          <p id="finanzas-demo" role="note">Datos de prueba</p>
+        </header>
+        <div id="finanzas-body">
+          <div id="finanzas-balance" role="group" aria-labelledby="finanzas-balance-label">
+            <span id="finanzas-balance-label"></span>
+            <b id="finanzas-balance-value"></b>
+            <span id="finanzas-balance-note"></span>
+          </div>
+          <div id="finanzas-chart"></div>
+          <ul id="finanzas-movements" aria-label="Últimos movimientos"></ul>
+          <div id="finanzas-quick" role="group" aria-label="Acciones rápidas"></div>
+        </div>
+        <form id="finanzas-composer" novalidate>
+          <label for="finanzas-input" class="sr-only">Mensaje para Finanzas</label>
+          <textarea id="finanzas-input" rows="1" maxlength="2000" spellcheck="true" aria-describedby="finanzas-help"></textarea>
+          <span id="finanzas-help" class="sr-only">Esta página muestra datos de prueba: no se envía nada.</span>
+          <button id="finanzas-send" type="submit" aria-label="Enviar" disabled><span class="ico" data-icon="arrow-up"></span></button>
+        </form>
       </section>
       <section id="overview-view" aria-label="Vista general">
         <div class="card card-left">
