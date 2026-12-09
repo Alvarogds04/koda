@@ -226,15 +226,15 @@
   // The data arrives already folded by the client (agentclient.rs: one bounded, closed `hoy` view per frame). This mount
   // only DRAWS it: every string is written with textContent from the pure model (island-nusa.js) — the item text comes
   // from models and Telegram posts, so it is never markup. A decision asks the daemon (`hoy_approve` / `hoy_reject {id}`,
-  // no PIN, L17) and the row's word comes BACK from the daemon: a click never announces its own success. The notch grows to
-  // 300 (the height the chat already reaches) with ONE attribute; because #island is sized inline by island.js, the page
-  // reports the grown box to the host itself (`island_shape`), or the lower half of Hoy would take no clicks at all.
+  // no PIN, L17) and the row's word comes BACK from the daemon: a click never announces its own success. K3-15 T10b (S15): Hoy is ONE
+  // more canvas state — the card is 504x460 like every other (geometry::CANVAS_REST), so there is no grown box and no 150 to give back;
+  // the page reports the card it draws (`island_shape`), which is what the host lays out.
   (function hoyMount() {
     const root = doc.getElementById('hoy');
     if (!root || !capsule || !N || !N.hoyRows) return;
     const island = doc.getElementById('island');
     const byId = id => doc.getElementById(id);
-    const HOY_GROWN = 300, NOTCH_FLAT = 150;
+    const HOY_CARD = { w: 504, h: 460 }; // the canvas (K3-15 T10b): Hoy no longer grows the island
     const parts = { summary: byId('hoy-summary'), problem: byId('hoy-problem'), demo: byId('hoy-demo'), tabs: byId('hoy-tabs'), panel: byId('hoy-panel'),
       list: byId('hoy-list'), empty: byId('hoy-empty'), secondary: byId('hoy-secondary'), secondaryN: byId('hoy-secondary-n'),
       props: byId('hoy-props'), fixNote: byId('hoy-fix-note'), foot: byId('hoy-foot'), live: byId('hoy-live'), open: byId('open-hoy') };
@@ -266,10 +266,8 @@
     /** The rows of what is on screen: the daemon's day, or the closed test set while there is no day (S9/L7). */
     const feedRows = now => N.hoyRows(N.hoyFeed(hoyView), Number.isFinite(now) ? now : Date.now());
     const isOpen = () => capsule.dataset.hoy === 'open';
-    // the artboard's fifth frame: a day with nothing in it needs no room, so the notch stays 150 and the empty line says why.
-    // Before the first answer arrives we keep the grown box (there IS something until the daemon says otherwise).
+    // K3-15 T10b: an empty day and a full one are the SAME card — the empty line says why, nothing gives room back
     const flatDay = () => hoyView !== null && !(Array.isArray(hoyView.items) && hoyView.items.length > 0);
-    const grownHeight = open => (open && !flatDay() ? HOY_GROWN : NOTCH_FLAT);
     const shown = () => root.offsetHeight > 0;
     // F6: the app's own switch (html[data-motion]) AND the OS preference, like the notch's own mounts
     // (settings-nusa-mount.js, question-toast.js): a system set to reduce motion is not overruled by a default switch.
@@ -278,17 +276,17 @@
     const say = text => { if (parts.live) parts.live.textContent = text || ''; };
     const problem = text => { refusal = text || ''; if (!parts.problem) return; parts.problem.textContent = refusal; parts.problem.hidden = !refusal; };
 
-    // ---- the grown box, reported to the host (the only thing the page cannot let island.js decide here) ----
-    const box = () => { const r = island ? island.getBoundingClientRect() : null; return r && r.width > 0 ? { w: Math.round(r.width), h: Math.round(r.height) } : { w: 720, h: isOpen() ? HOY_GROWN : NOTCH_FLAT }; };
+    // ---- the box, reported to the host: it must be the card the page really draws (K3-15 T10b: the canvas) ----
+    const box = () => { const r = island ? island.getBoundingClientRect() : null; return r && r.width > 0 ? { w: Math.round(r.width), h: Math.round(r.height) } : { w: HOY_CARD.w, h: HOY_CARD.h }; };
     const shape = (settled, size) => { if (!invoke) return; try { invoke('island_shape', { payload: { w: size.w, h: size.h, settled } }).catch(() => {}); } catch { /* optional bridge */ } };
     const settle = () => { clearTimeout(shapeTimer); shape(true, box()); };
-    function report(open) {                     // the destination first (the host draws air and shadow from it), then the settled box
+    function report() {                         // the destination first (the host draws air and shadow from it), then the settled box
       if (!invoke) return;
-      shape(false, { w: 720, h: grownHeight(open) });
+      shape(false, HOY_CARD);
       clearTimeout(shapeTimer);
       shapeTimer = setTimeout(settle, reduced() ? 0 : 340);
     }
-    function reassert() {                        // island.js reports its own 150 box on its transitions: restore ours
+    function reassert() {                        // island.js reports the same card on its transitions: keep the report honest
       if (!isOpen() || !shown()) return;
       clearTimeout(shapeTimer);
       shapeTimer = setTimeout(settle, 80);
@@ -433,7 +431,7 @@
       const flat = flatDay();                  // an empty day gives the room back, and the host hears about it
       if ((capsule.dataset.hoyEmpty === 'true') !== flat) {
         if (flat) capsule.dataset.hoyEmpty = 'true'; else delete capsule.dataset.hoyEmpty;
-        if (isOpen()) report(true);
+        if (isOpen()) report();
       }
       problem(refusal);
     }
@@ -538,7 +536,7 @@
       if (isOpen() === on) return;
       if (on) capsule.dataset.hoy = 'open'; else delete capsule.dataset.hoy;
       if (parts.open) parts.open.setAttribute('aria-pressed', on ? 'true' : 'false');
-      report(on);
+      report();
       // closed: the day follows the daemon's own order again when it is opened, and a deliberate re-render is exactly when
       // the feed's section lets its settled rows go (R1-001 keeps them only until then)
       rowOrder.clear(); keptInFeed.clear(); rebaseGuard();

@@ -62,17 +62,26 @@
   /**
    * The rail widths for a total inner width. Open rails take the numbers columnWidths already gives (status / blobs); a
    * minimized one takes MIN_W and the centre receives exactly what those two released, never less than the model's minimum.
+   * K3-15 T10b (S15): the card is the 504 canvas now, and the A+E centre's 330 minimum cannot sit next to both columns in it —
+   * that is what `fits:false` says (the three columns are the rails' own job in T5, and the canvas overview draws the Nusa body).
+   * The two rails' OWN tracks never depend on that: a minimized rail is still exactly its 24px toggle strip, so the widths are
+   * published either way and only the room a collapse hands to the centre is the model's to grant.
    */
   function railWidths(total, o) {
     if (!L || typeof L.columnWidths !== 'function') return null;
     const base = L.columnWidths(total, false);
-    if (!base || base.fits !== true) return null;
+    if (!base) return null;
     const s = state(o);
-    const left = s.left === MIN ? MIN_W : base.status;
-    const right = s.right === MIN ? MIN_W : base.blobs;
+    // columnWidths keeps the model's own column numbers even when it answers `fits:false`, but it zeroes the centre and blobs
+    // there; the right rail's open column falls back to the model's preferred blob column.
+    const pref = L.W && Number.isFinite(L.W.blobsPref) ? L.W.blobsPref : 0;
+    const open = { left: base.status, right: base.blobs > 0 ? base.blobs : pref };
+    const left = s.left === MIN ? MIN_W : open.left;
+    const right = s.right === MIN ? MIN_W : open.right;
+    if (base.fits !== true) return { left, right, centre: base.centre, gap: base.gap, open, fits: false };
     const centre = base.centre + (base.status - left) + (base.blobs - right);
     const min = L.W && Number.isFinite(L.W.centreMin) ? L.W.centreMin : 0;
-    return { left, right, centre: Math.max(min, centre), gap: base.gap, open: { left: base.status, right: base.blobs } };
+    return { left, right, centre: Math.max(min, centre), gap: base.gap, open: { left: base.status, right: base.blobs }, fits: true };
   }
 
   // ---- the keys: trusted, unmodified, not while typing, and only where the island shows the rails --------------------------

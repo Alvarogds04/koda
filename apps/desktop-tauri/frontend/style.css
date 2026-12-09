@@ -374,7 +374,7 @@ html[data-motion="reduce"] [data-kind="busy"] .ico svg { animation: none; }
 #capsule[data-chat-availability="blocked"] #chat-state .word { color: var(--red-11); }
 /* Spins ONLY while Abito's own motion state is «full» (the blue open arc is the still cue). */
 html[data-motion="full"] #chat-state[data-kind="busy"] .ico svg, html[data-motion="full"] #chat-state[data-kind="checking"] .ico svg { animation: spin 900ms linear infinite; }
-#chat-body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#chat-body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overflow-x: hidden; } /* K3-15 T10b: the card body scrolls when the card is shorter than its content (the host may shorten it to 240) */
 #chat-log {
   flex: 1;
   min-height: 0;
@@ -1031,7 +1031,8 @@ html[data-motion="reduce"] #capsule #chat-engine-note-btn { transition: none; }
    font-size en px a mano y ningún :root: la paleta no se toca.
    ========================================================================== */
 #capsule #finanzas-page { display: none; }
-#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #island { height: 300px !important; }
+/* K3-15 T10b (S15): an Abitobot's own page is ONE canvas state of 504x540 (the tallest), so it no longer asks the island for 300px:
+   island.js draws the page's canvas and #finanzas-page fills the card. */
 /* el cuerpo del notch se aparta entero: la página ES la isla mientras está abierta. Invisible, no quitado del árbol de
    caja: #nusa conserva su celda y koda-skin no muda la mascota a otro sitio por una pantalla que se cierra.
    R3-001: la condición es la MISMA que la de la página (phase expanded + view overview), no la del atributo a secas: un

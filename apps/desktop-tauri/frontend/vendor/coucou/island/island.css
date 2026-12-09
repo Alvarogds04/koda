@@ -39,8 +39,9 @@ html[data-theme="light"] {
 /* ── Content shell: #content padding 8px 10px 10px, #header 34px, views from y=42 ── */
 
 #island-header {
-  top: 8px; right: auto; bottom: auto; left: calc(50% - 360px);
-  width: 720px; height: 34px;
+  /* K3-15 T10b: the canvas is 504 wide, so the header spans the card body (10 px of air each side), not Coucou's 720 shell */
+  top: 8px; right: 10px; bottom: auto; left: 10px;
+  width: auto; height: 34px;
   flex-direction: row; align-items: center; justify-content: space-between;
   gap: 0; padding: 0;
 }
@@ -566,7 +567,7 @@ html[data-motion="reduce"] .dcapsule, html[data-motion="reduce"] .dcontent, html
 
 /* the shared header stays in the chat view, at the chat column's width, with the chat tab lit */
 #capsule[data-phase="expanded"][data-view="chat"] #island-header {
-  opacity: 1; visibility: visible; pointer-events: auto; left: calc(50% - 360px); width: 720px; right: auto;
+  opacity: 1; visibility: visible; pointer-events: auto; left: 10px; right: 10px; width: auto;
 }
 #capsule[data-phase="expanded"][data-view="chat"] .plan-pills, #capsule[data-phase="expanded"][data-view="chat"] .dpill { display: none; }
 #chat { padding: 42px 10px 10px; }

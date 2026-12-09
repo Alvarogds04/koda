@@ -57,30 +57,19 @@ fn input_rect(report: Report, window: (i32, i32), protected: bool) -> (i32,i32,i
 pub(crate) fn input_rects(report: Report, window: (i32, i32), protected: bool) -> Vec<(i32, i32, i32, i32)> {
     input_rects_anchored(report, window, protected, false)
 }
-/// The baseline gate (before T10a), kept for the one card the page still draws: any settled report at least this wide that the window
-/// did not clamp. TEMPORARY until T10b, which draws the canvas and deletes this branch with its r26.
-const LEGACY_CARD_MIN_W: i32 = 640;
-/// The radius that legacy card is drawn with (T10a brought the canvas' r20). TEMPORARY until T10b.
-const LEGACY_CARD_RADIUS: f64 = 26.0;
 /// The shortest box that is still a canvas card: geometry's short-screen floor (a card is never shorter than that), so the 292 the
 /// host lays out on a 320 px work area is a card and not a bare rectangle (R1-001).
 const CARD_MIN_H: i32 = koda_island::geometry::CHAT_MIN_H;
 /// K3-15 T10a (S15): is a settled report ONE canvas card? The approved canvas runs 72…760 wide (the narrowest is the island folded
 /// with both rails at their minimum, the widest is both rails open) and is never shorter than CARD_MIN_H, so a settled report that
 /// reaches both is a card and takes the canvas' own r20 wherever the rails are, whatever a short work area shortened it to. The OLD
-/// gate was «wider than 640», which the 504 rest island, the 632 left rail open and the 200/72 folded island would all have missed. A
-/// report that is not one island box (the 350x128 question toast over the disc, a transition union, a report the window had to clamp)
-/// stays one plain rectangle.
+/// gate was «wider than 640», which the 504 rest island, the 632 left rail open and the 200/72 folded island would all have missed. K3-15
+/// T10b deleted its temporary r26 branch: the page draws the canvas now, so a report that is not one island box (the 350x128 question
+/// toast over the disc, a transition union, a report the window had to clamp) stays one plain rectangle.
 fn is_canvas_card(report: Report, h: i32, window: (i32, i32)) -> bool {
     report.settled
         && report.w >= koda_island::geometry::CANVAS_FOLD_MIN.0
         && report.h >= CARD_MIN_H
-        && h == report.h.clamp(koda_island::geometry::COMPACT_DOT.1, window.1.max(0))
-}
-/// The baseline rule, kept ONLY for the old short card the page still draws until T10b: at least LEGACY_CARD_MIN_W wide and shorter
-/// than a canvas card, so a 760-wide canvas keeps its own r20 while the old 720x150 overview keeps its r26.
-fn is_legacy_card(report: Report, h: i32, window: (i32, i32)) -> bool {
-    report.settled && report.w >= LEGACY_CARD_MIN_W && report.h < CARD_MIN_H
         && h == report.h.clamp(koda_island::geometry::COMPACT_DOT.1, window.1.max(0))
 }
 /// `input_rects` for the island anchored on the window's top (`bottom` false) or bottom edge. The whole island moves with the
@@ -93,9 +82,6 @@ pub(crate) fn input_rects_anchored(report: Report, window: (i32, i32), protected
     let radius = koda_island::geometry::CANVAS_RADIUS as f64;
     let (radius_top, radius_bottom, top) = if report.settled && compact && report.h <= koda_island::geometry::COMPACT_DOT.1 {
         (16.0, 16.0, if protected || report.h >= koda_island::geometry::COMPACT_DOT.1 || h >= koda_island::geometry::COMPACT_DOT.1 { 0 } else { report.h - koda_island::geometry::COMPACT_DOT.1 })
-    } else if is_legacy_card(report, h, window) {
-        // TEMPORARY until T10b: the old 720x150 overview the page still draws, r26 exactly as at baseline.
-        (LEGACY_CARD_RADIUS, LEGACY_CARD_RADIUS, 0)
     } else if is_canvas_card(report, h, window) {
         (radius, radius, 0)
     } else { return vec![(x, y, w, h)] };
@@ -438,30 +424,20 @@ mod corners {
         // a question toast under the compact pill (350 or 440/560 wide, 128 tall) is not a canvas card: rectangular, as before
         for w in [350, 440, 560] { assert_eq!(input_rects(Report { w, h: 128, settled: true }, window, false).len(), 1, "toast shape {w}x128"); }
         // a settled report SHORTER than a card is not one: 240 is the short-screen floor (geometry::CHAT_MIN_H), so a report that
-        // reaches it IS a card (R1-001). Below it, only the baseline-wide reports stay round (the legacy r26 branch, above).
-        for (w, h) in [(504, 150), (504, 239), (600, 200)] { assert_eq!(input_rects(Report { w, h, settled: true }, window, false).len(), 1, "{w}x{h}"); }
+        // reaches it IS a card (R1-001). Below it nothing is round any more (K3-15 T10b deleted the old 720x150 r26 card).
+        for (w, h) in [(504, 150), (504, 239), (600, 200), (720, 150)] { assert_eq!(input_rects(Report { w, h, settled: true }, window, false).len(), 1, "{w}x{h}"); }
         for (w, h) in [(504, 240), (760, 300)] { assert!(input_rects(Report { w, h, settled: true }, window, false).len() > 1, "{w}x{h} reaches the 240 floor: a card, rounded"); }
         // the bounding rectangle is what it always was
         assert_eq!(input_rect(Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_REST.1, settled: true }, window, false),
             ((W.0 - koda_island::geometry::CANVAS_REST.0) / 2, 0, koda_island::geometry::CANVAS_REST.0, koda_island::geometry::CANVAS_REST.1));
     }
 
-    /// R1-001: the gate must round the TWO cards the page really draws — the old 720x150 overview (r26, as at baseline, TEMPORARY
-    /// until T10b) and every canvas card the work area shortens (504x292 on a 320 px screen, 504x372 on a 400 px one: r20) — so no
-    /// transparent corner swallows a click.
+    /// R1-001: the gate must round every canvas card the work area SHORTENS (504x292 on a 320 px screen, 504x372 on a 400 px one: r20),
+    /// so no transparent corner swallows a click. K3-15 T10b deleted the old 720x150 r26 branch with its card: a 150-tall report is
+    /// no island any more and stays a plain rectangle (asserted in `what_is_not_one_island_box_stays_rectangular`).
     #[test]
-    fn the_old_card_and_a_shortened_canvas_card_are_rounded_boxes_not_rectangles() {
-        // (a) the 720x150 overview the page still draws: r26, so its top row starts 21 px in (an r20 shell would start at 16)
-        let bx = (W.0 - 720) / 2;
-        let legacy = input_rects(Report { w: 720, h: 150, settled: true }, W, false);
-        assert!(legacy.len() > 1, "the old 720x150 card is rounded, as at baseline");
-        for y in 0..150 { for x in 0..W.0 {
-            if covers(&legacy, x, y) { assert!(inside(x, y, (bx, 0, 720, 150), (26.0, 26.0)), "({x},{y}) takes clicks outside the r26 card"); }
-        } }
-        assert!(!covers(&legacy, bx + 18, 0), "r26: nothing of the top row before x+21");
-        assert!(covers(&legacy, bx + 21, 0), "the r26 card's top row starts at x+21");
-        assert!(covers(&legacy, bx + 360, 75), "and its middle takes clicks");
-        // (b) shortened canvas cards: 504x292 (a 320 px work area) and 504x372 (400 px) are cards, r20 on all four corners
+    fn a_shortened_canvas_card_is_a_rounded_box_not_a_rectangle() {
+        // shortened canvas cards: 504x292 (a 320 px work area) and 504x372 (400 px) are cards, r20 on all four corners
         for h in [292, 372] {
             let rects = input_rects(Report { w: 504, h, settled: true }, W, false);
             assert!(rects.len() > 1, "504x{h} is a card, not a plain rectangle");

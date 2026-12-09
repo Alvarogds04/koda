@@ -1,21 +1,22 @@
 /* HU-057 T1/T2 «Notch Nusa» (design/hu-057-isla-koda/01-notch-nusa-puro.html, blocks "faithful" + "más baja"), reshaped by
-   isla-cualquier-lado S1/S5 (human: «El nocth ya no será anclado como sale en la release 0.2»; design/isla-cualquier-lado/02-tarjeta-flotante.html):
-   the expanded island is a FLOATING CARD, black in both themes, r26 on all four corners (island.js sets the radius), no concave ears,
+   isla-cualquier-lado S1/S5 (human: «El nocth ya no será anclado como sale en la release 0.2»; design/isla-cualquier-lado/02-tarjeta-flotante.html)
+   and by K3-15 T10b (S15: the island IS the approved canvas — 504x460, r20, no 150px notch left):
+   the expanded island is a FLOATING CARD, black in both themes, r20 on all four corners (island.js sets the radius), no concave ears,
    a .1 hairline and a centred drop shadow, a colour veil per state washing from the edge the card is anchored on (data-edge), and the
    Nusa header / arrows / dots. Visible only in the idle expanded overview. */
 /* the island is black in both themes, so its hairline is the dark --win-line (design/system.md) in both */
 #capsule { --win-line: rgba(255,255,255,.1); }
-#nusa { position: absolute; top: 0; left: 0; right: 0; height: 150px; z-index: 3; display: none; color: #fff; font-size: 12px; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+#nusa { position: absolute; top: 0; left: 0; right: 0; height: var(--card-h, 460px); z-index: 3; display: none; color: #fff; font-size: 12px; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --ink: #fff; --muted: rgba(255,255,255,.62); --nusa-spring: cubic-bezier(.34,1.56,.64,1); }
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa { display: block; }
-#capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #island { background: #000; border-radius: 26px; }
+#capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #island { background: #000; border-radius: 20px; }
 /* the legacy overview steps aside in that state only */
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) :is(#overview-view, #blobs, #minibots) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 
 /* veil: colour by state, washing from the edge the card is anchored on (artboard 02 [data-grow]): a card in the upper half of its
    screen hangs from its top edge and the colour rises from the bottom; in the lower half it stands on its bottom edge and the colour
    falls from the top (data-edge comes from geometry::growth_edge through __islandSetState) */
-#nusa-veil { position: absolute; inset: 0; border-radius: 26px; pointer-events: none; opacity: 0; transition: opacity .4s;
+#nusa-veil { position: absolute; inset: 0; border-radius: 20px; pointer-events: none; opacity: 0; transition: opacity .4s;
   background: linear-gradient(to top, var(--veil, transparent) 0%, transparent 85%); }
 #capsule[data-edge="bottom"] #nusa-veil { background: linear-gradient(to bottom, var(--veil, transparent) 0%, transparent 85%); }
 /* S13: --veil is set inline by island-nusa-mount.js from the model (focused agent colour; --sun / --red-11 keep their role) */
@@ -136,22 +137,36 @@ html[data-motion="reduce"] #nusa-apps .sb, html[data-motion="reduce"] #nusa-apps
   content: ""; position: absolute; left: 0; right: 0; top: 50%; min-height: 24px; transform: translateY(-50%);
 }
 
-/* HU-057 L4/L5: the expanded island is 150 high, so the 32px bands under it start at 150 - 6 = 144 (was 178 under the 184 overview). */
+/* K3-15 T10b (S15): the card is the canvas (504x460) and the bottom band shares it with the pager row. The pager keeps the last 2px of
+the card (it is the notch's own bottom affordance), so a 32px band rides ABOVE it: 460 - 2 - 16 (pager) - 8 (air) - 32 = 402.
+   R4-001: those are the CANVAS's numbers, not the card's — the host shortens the card to as little as 240 (geometry::clamp_card_height)
+   on a short work area, and a 402 band would then be drawn under its edge. So the numbers are DERIVED: --card-h is the height the page
+   actually draws (island.js publishes it once per change, with data-card-h), and 460 is the fallback, so in the canvas they resolve to
+   exactly 460 and 402 and every canvas pin stays as it was. The same holds for #nusa's own height below: the body, the dots, the arrows
+   and the house disc are all positioned inside it, so they shorten with the card and never hang past it. */
 html #capsule[data-phase="expanded"][data-notice-view="notices"] #notices[data-scroll],
 html #capsule #engine-band,
 html #capsule[data-phase="expanded"][data-notice-band="true"]:not([data-notice-view="notices"]):not([data-question="pending"]):not([data-card]) #notices,
-html #capsule[data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: 144px; } /* the extra `html` / `#capsule` outrank the vendor rules whatever the stylesheet order */
+html #capsule[data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: calc(var(--card-h, 460px) - 58px); } /* 460 - 58 = 402: the band's top IS the card's height minus the pager row, its air and the 32px band. The extra `html` / `#capsule` outrank the vendor rules whatever the stylesheet order */
 /* isla-cualquier-lado S1: the band sits on the side of the card that faces the screen centre. A card anchored on its bottom edge
-   (data-edge="bottom", lower half of the screen) carries it on TOP: the 186 island mirrors the 144..176 band to 10..42 and its
-   150 body moves down by the 36 the band adds (FINISHED_BAND_H). Only the two bands that grow the overview (engine and Avisos strip). */
+   (data-edge="bottom", lower half of the screen) carries it on its TOP edge (2..34); the Nusa body and the header move down by the 36
+   it adds (below). */
 html #capsule[data-edge="bottom"][data-phase="expanded"][data-view="overview"] #engine-band,
-html #capsule[data-edge="bottom"][data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: 10px; }
+html #capsule[data-edge="bottom"][data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: 2px; }
+/* …and at the bottom edge the body ends above the band, so the two never share a pixel (!important: the apps/flex variants below size
+   #nusa-body with a longer selector, and the band's air must win over all of them) */
+html #capsule[data-edge="top"][data-view="overview"][data-notice-strip="on"] #nusa-body,
+html #capsule[data-edge="top"][data-view="overview"][data-engine-band="hidden"] #nusa-body { bottom: 58px !important; }
 #capsule[data-edge="bottom"][data-phase="expanded"][data-view="overview"]:is([data-engine-band="on"], [data-notice-strip="on"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) :is(#nusa, #island-header) { margin-top: 36px; }
+/* R4-001, the same mirror from below: the layer is pushed down by the 36 the top band adds, so it must GIVE UP 36 of its own height or
+   its box — and the pager row hanging in its last 20px — ends 36px under the card's bottom edge (measured: 496 in a 460 card, 276 in a
+   240 one). Derived from the drawn height like the band's top, with the canvas 460 as the fallback. */
+html #capsule[data-edge="bottom"][data-phase="expanded"][data-view="overview"]:is([data-engine-band="on"], [data-notice-strip="on"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa { height: calc(var(--card-h, 460px) - 36px); }
 
 /* ── HU-057 T5 (S7/S8): Pregunta · Permiso · Terminó · Error take the notch look. The legacy cards (#question, #permission, the
    finished #notices band) stay the body with their DOM and handlers; only their chrome changes. data-takeover is set by island-nusa-mount.js
    from N.takeoverState. An engine/account band alone (view overview) keeps the Nusa body and only recolours the veil. */
-#capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #island { background: #000; border-radius: 26px; }
+#capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #island { background: #000; border-radius: 20px; }
 /* the Nusa layer is only veil + header strip here: behind the card, never in the way of a click */
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #nusa { display: block; bottom: 0; height: auto; z-index: 0; pointer-events: none; }
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #nusa :is(#nusa-panel, #nusa-state, #nusa-dots, #nusa-prev, #nusa-next, #nusa-bars, #nusa-apps, #nusa-card) { display: none; } /* K2-09: a take-over owns the island, so the icon row and the app's card step aside with the rest of the Nusa body */
@@ -206,12 +221,28 @@ html #capsule:is([data-phase="compact"], [data-compact-disc="true"]) #island::af
 }
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #question .q-approval-btn.q-approve { color: #000; } /* white face (--ink above), black text in both themes */
 
+/* ── K3-15 T10b (S15): the approved canvas. The vendor sizes Coucou's cards for its own 860 px shell (`left: calc(50% - 350px);
+   width: 700px`), which in a 504 px card paints 98 px outside it. In the canvas every one of them IS the card body: 10 px of air on
+   each side (504 - 20), never an offset outside it. */
+html #capsule[data-phase="expanded"] :is(#question, #permission, #engine-band, #overview-view, #notices) { left: 10px; right: 10px; width: auto; }
+/* K3-15 T10b: a take-over card is the card body — it spans the canvas from under the header to the 10px air, and its own grid decides how
+   the slack is spent (the question's options row grows, the outcome centres). The vendor's fixed 132px box would hang past the card. */
+html #capsule[data-phase="expanded"] :is(#question, #permission) { top: 42px; bottom: 10px; height: auto; }
+/* the notices band has its own 700 px variants (style.css and the vendor pin them per state, with more attributes than the rule above):
+   every one of them is the canvas body too. */
+html #capsule[data-phase="expanded"] #island :is(#notices[data-grouped="true"], #notices[data-list="open"], #notices[data-scroll], #notices[data-notice-band]) { left: 10px; right: 10px; width: auto; }
+/* …and a card SHORTER than its content (the host shortens it to as little as 240, geometry::clamp_card_height) scrolls its body
+   instead of clipping it: every control stays reachable. */
+#capsule[data-phase="expanded"] #question { overflow-y: auto; overflow-x: hidden; }
+/* the notices' «i» control carries Coucou's -10px margin (its band was wider than the card); on the canvas edge that margin cuts it */
+html #capsule[data-phase="expanded"] #notices #notice-info { margin-right: 0; }
+
 /* ── Scope extension of HU-057/HU-063 (human, 28-oct): Pregunta (simple · varias · cuestionario) and the «Sin motor» band in the notch.
    CSS only: the card keeps its DOM, handlers and keys. Type 13/12/11, compact rows (28px) so every option, the free-text row and the nav fit
    the frozen 340 window. Koda sits in the RIGHT mascot column like every take-over card (the takeover block above). If a question is still taller than the card, the OPTIONS
    scroll inside it (visible bar), never cut: the card itself never scrolls (notify.js sets its overflow inline, hence !important). */
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) {
-  padding: 0 16px 8px 112px; row-gap: 4px; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; overflow: hidden !important;
+  padding: 0 16px 8px 112px; row-gap: 4px; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; overflow-y: auto !important; overflow-x: hidden !important;
 }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-asker { min-height: 0; height: 44px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-skip { min-height: 44px; height: 44px; min-width: 44px; padding: 0 8px; }
@@ -393,11 +424,12 @@ html #capsule[data-phase="expanded"] #engine-band #engine-band-link { background
    which pushed it ~440px out of the island. It flows in #nusa-right in every view, not only in take-overs. */
 .koda-sprite[data-koda-slot="nusa"] { left: auto !important; top: auto !important; }
 
-/* HU-057 (human defect): the «Avisos · N» list lives INSIDE the 150px notch. The island keeps its height; the list box runs from 36px (under the
-   header strip) to 138px (12px bottom padding) and ONLY the rows area scrolls, with the same visible 6px scrollbar as #question-options.
+/* HU-057 (human defect), re-measured by K3-15 T10b (S15): the «Avisos · N» list lives INSIDE the card. The vendor's 132px band would leave
+   the rows outside the scrollport (unreadable and unclickable in the 504x460 canvas), so the list box is the whole card body: from 36px (under
+   the header strip) to the 10px bottom air, and ONLY the rows area scrolls, with the same visible 6px scrollbar as #question-options.
    Rows keep the vendor 44px hit height. The list is above #nusa (z-index) and the notch's own dots / arrows / clock are hidden while it is open. */
 html #capsule[data-phase="expanded"][data-view="overview"][data-notice-list="open"] #notices[data-list="open"] {
-  top: 36px; bottom: auto; height: 102px; padding: 0 8px; box-sizing: border-box; overflow: hidden; z-index: 5; display: flex; flex-direction: column;
+  top: 36px; bottom: 10px; height: auto; padding: 0 8px; box-sizing: border-box; overflow: hidden; z-index: 5; display: flex; flex-direction: column;
   --ink: #fff; --island-ink: #fff; --muted: rgba(255,255,255,.78); --island-muted: rgba(255,255,255,.78); --dim-3: rgba(255,255,255,.78); --dim-4: #fff; --text: #fff;
 }
 html #capsule[data-notice-list="open"] #nusa :is(#nusa-dots, #nusa-prev, #nusa-next, #nusa-clock) { display: none !important; }
@@ -456,8 +488,8 @@ html #capsule[data-notice-list="open"] #nusa :is(#nusa-dots, #nusa-prev, #nusa-n
    body right of Koda's 112px gutter, Koda painted (no opaque layer), the header says the word. */
 #capsule[data-phase="expanded"][data-takeover="waiting"]:is([data-question="outcome"], [data-question="expired"]):not([data-card]) #question[data-look]:not([data-look="approval"]),
 #capsule[data-phase="expanded"][data-takeover="waiting"][data-question="outcome"]:not([data-card]) #question {
-  width: 700px; padding: 0 6px 0 102px; row-gap: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto;
-  align-content: center; justify-items: center; text-align: center; overflow: hidden !important;
+  width: auto; padding: 0 6px 0 102px; row-gap: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto;
+  align-content: center; justify-items: center; text-align: center; overflow-y: auto !important; overflow-x: hidden !important;
 }
 #capsule[data-phase="expanded"][data-takeover="waiting"][data-question="outcome"]:not([data-card]) #question > :not(#question-head, #question-state-note, #question-live) { display: none !important; }
 #capsule[data-phase="expanded"][data-takeover="waiting"][data-question="outcome"]:not([data-card]) #question-head { display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0; min-height: 0; grid-area: auto; }
@@ -520,13 +552,8 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
    fills .06/.12/.2 (N:88, N:51, N:109), --go/--sun/--red-11/--island-live (S:11-16), radii 10/99 (N:88, S:28-29), type
    13/12/11 (N:67), the notch font (N:4). No token is invented and nothing here is themed: the island is black in both. */
 #hoy { display: none; }
-/* #island's box is written inline by island.js every frame, so the grown box can only win with !important. It goes back to
-   the 150 notch the moment data-hoy is gone (one attribute is the whole state). */
-#capsule[data-hoy="open"][data-phase="expanded"][data-view="overview"] #island { height: 300px !important; }
-#capsule[data-hoy="open"][data-phase="expanded"][data-view="overview"] #nusa { height: 300px; }
-/* an empty day needs no room: Hoy stays the 150 notch and only says that nothing waits (the artboard's fifth frame) */
-#capsule[data-hoy="open"][data-hoy-empty="true"][data-phase="expanded"][data-view="overview"] #island { height: 150px !important; }
-#capsule[data-hoy="open"][data-hoy-empty="true"][data-phase="expanded"][data-view="overview"] #nusa { height: 150px; }
+/* K3-15 T10b (S15): Hoy is ONE more canvas state — the same 504x460 card as the rest (the old 300 growth, and the 150 for an empty day,
+   are gone: the table has no per-state heights any more). The page writes #island's box inline and #nusa fills it, so both follow the card. */
 /* the Inicio body would otherwise show through the row gaps: it goes invisible but KEEPS ITS GRID CELL, so the right column
    (Koda + state chip) stays where it is instead of collapsing into the Hoy panel's place */
 #capsule[data-hoy="open"] #nusa-panel { visibility: hidden; }
@@ -587,14 +614,16 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
 /* K3-15 T7 (S9): proposals are SECONDARY — their own section under the feed, with the day's own heading and badge. TV-001:
    it is a BOUNDED flex child of the fixed-height panel: it shrinks (2px gap + heading + two 52px rows = 124 at most) and the
    list keeps the rest (>=44: one result row), so the section can neither push the feed out nor overflow the island. */
-#hoy-secondary { flex: 0 1 auto; display: flex; flex-direction: column; gap: 2px; min-height: 70px; max-height: 124px; overflow: hidden; }
+#hoy-secondary { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; min-height: 70px; max-height: 60%; overflow: hidden; } /* K3-15 T10b (R2-001): ONE minimum, and it is derived: the 16px heading + its 2px gap + the 52px slot #hoy-props keeps = 70, so the heading and one whole row are always drawn. The section grows with its rows up to 60% of the panel; more proposals scroll inside it. (The 176 it declared twice was the pre-canvas measurement — two 73px rows — and the later 70 won anyway.) Its box never moves when a row settles: that is the row's own 89px floor below, not this minimum. */
 #hoy-secondary-title { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 16px; color: rgba(255,255,255,.78); }
 #hoy-secondary-title .hoy-n { position: relative; right: auto; top: auto; }
 /* two 52px rows + the 2px gap fit WHOLE (no scroll); it never shrinks below ONE whole row, and more proposals scroll inside
    this box, never past it */
-#hoy-props { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 52px; max-height: 106px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; }
-/* a settled row keeps the height its pair gave it, so the sibling below does not slide up by the buttons' worth (R1-001) */
-#hoy-props .hoy-row { min-height: 52px; }
+#hoy-props { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 52px; max-height: none; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; } /* K3-15 T10b: the 106px cap was the 300 card's; the section grows with its rows (its parent caps it) so a whole row — and its Aprobar — is never clipped */
+/* a settled row keeps the height its pair gave it, so the sibling below does not slide up by the buttons' worth (R1-001). K3-15 T10b: in the
+   canvas a proposal row is up to 89 tall (two lines + the pair, or the settled word), so EVERY row of the section reserves that height from the
+   start — settling one changes no pixel of the section, and the bottom-anchored section therefore never moves a neighbour. */
+#hoy-props .hoy-row { min-height: 89px; }
 /* S9/S10: the honest note of the two error actions while this story wires neither */
 #hoy-fix-note { flex: none; margin: 0; font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); }
 /* a row: 32 for two lines, 44 when a result carries its summary. Opaque .06 over the black island, so the veil never runs under the text. */
@@ -682,26 +711,27 @@ html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule
    three columns. LEFT the three actions, CENTRE Koda with its state text, RIGHT the apps/minikodas as a wrap of at most 5 discs per row, every row centred.
    Same scope as the welcome rules above (no take-over, Hoy closed, no focused app) AND the same exclusions as plainInicio() in island-shortcuts-mount.js: no card and no question waiting, expired or answered (a question/approval must keep its own controls). #nusa-panel and .nusa-home dissolve (display: contents) so the dock
    and the state text become grid items of #nusa-body; #nusa-apps stays a child of #nusa and is laid over the right column. The «Hablar con Koda» ring is
-   not drawn here: the Chat action on the left is the same door. */
+   not drawn here: the Chat action on the left is the same door.
+   K3-15 T10b (S15): the card is the 504 canvas, so the two free columns are EXACTLY equal (1fr 1fr) and Koda's middle column — it is sized by the
+   nowrap state text under it — is centred on the card, not 15px right of it (the dock used to reserve 40px inside the left column, which made that
+   column 176 and the right one 145). A Minikodas row still holds 5 discs per row (S1/S6), so the row is laid in the room that is left to the RIGHT
+   of Koda: 436..640 (Koda is 64 wide, centred: 364..428, +8 air; 8 air to the card's right edge) = 204, i.e. 5 cells of 40 with the 36px disc and
+   its 4px gap inside the existing S1 tokens. Nothing overflows the card and no row touches Koda or the edges. */
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-body { left: 44px; right: 44px; top: 30px; bottom: 6px; display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: 64px auto; align-content: center; align-items: center; justify-items: center; column-gap: 0; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) :is(#nusa-panel, .nusa-home) { display: contents; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-right { grid-column: 2; grid-row: 1; height: 64px; justify-content: center; align-self: center; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-state { display: none; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-sub { grid-column: 2; grid-row: 2; text-align: center; white-space: nowrap; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-dock { grid-column: 1; grid-row: 1 / span 2; justify-self: end; margin: 0 40px 0 0; gap: 14px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps { left: auto; right: 44px; top: 30px; bottom: 6px; height: auto; width: 250px; transform: none; flex-wrap: wrap; justify-content: center; align-content: center; gap: 6px 0; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb { width: 50px; height: 58px; place-items: start center; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::before { left: 5px; top: 0; width: 40px; height: 40px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb svg { width: 18px; height: 18px; margin-top: 11px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::after { content: attr(data-tip); position: absolute; left: 0; right: 0; top: 44px; width: auto; height: auto; background: none; border-radius: 0; font-size: 10.5px; line-height: 12px; font-weight: 600; color: rgba(255,255,255,.62); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .bdg { left: 32px; top: -3px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-dock { grid-column: 1; grid-row: 1 / span 2; justify-self: end; margin: 0; gap: 14px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps { left: auto; right: 8px; top: 30px; bottom: 6px; height: auto; width: 204px; transform: none; flex-wrap: wrap; justify-content: center; align-content: center; gap: 6px 0; } /* 5 x 40 = 200 inside the 204 that are right of Koda + 8 air and left of the card's own 8 */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb { width: 40px; height: 58px; place-items: start center; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::before { left: 2px; top: 0; width: 36px; height: 36px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb svg { width: 16px; height: 16px; margin-top: 10px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::after { content: attr(data-tip); position: absolute; left: 0; right: 0; top: 40px; width: auto; height: auto; background: none; border-radius: 0; font-size: 10.5px; line-height: 12px; font-weight: 600; color: rgba(255,255,255,.62); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .bdg { left: 25px; top: -2px; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.talk { display: none; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.more { color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; line-height: 40px; cursor: default; opacity: 1; }
-/* the island grows by 70 per extra row of apps: island.js writes the box inline every frame, so the grown box can only win with !important (same as Hoy) */
-#capsule[data-app-rows="2"][data-phase="expanded"][data-view="overview"] #island { height: 220px !important; }
-#capsule[data-app-rows="2"][data-phase="expanded"][data-view="overview"] #nusa { height: 220px; }
-#capsule[data-app-rows="3"][data-phase="expanded"][data-view="overview"] #island { height: 290px !important; }
-#capsule[data-app-rows="3"][data-phase="expanded"][data-view="overview"] #nusa { height: 290px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.more { color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; line-height: 36px; cursor: default; opacity: 1; }
+/* K3-15 T10b (S15): a row of apps no longer grows the island — the canvas card holds them and scrolls if it must (the old 220/290 are gone). */
 
 /* welcome-minikodas T3: the read-only card of a minikoda (island-minikodas.js): plain text, no control in it */
 .mk-card { padding: 4px 12px; color: #fff; }

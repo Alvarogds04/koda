@@ -182,7 +182,7 @@
 
   // ---- N8: size setting ----
   const SIZES = Object.freeze([{ id: 's', label: 'S' }, { id: 'm', label: 'M' }, { id: 'l', label: 'L' }, { id: 'auto', label: 'Auto' }].map(Object.freeze));
-  const BASE_WINDOW_W = 752; // geometry::ISLAND_WINDOW.0: the notch can never outgrow the window it is drawn in
+  const BASE_WINDOW_W = 792; // geometry::ISLAND_WINDOW.0 (K3-15 T10b: 792 = the canvas 760 + its 16px air): a card can never outgrow the window it is drawn in
   function sizeScale(setting, areaW, _areaH) {
     const fixed = { s: 0.85, m: 1, l: 1.25 };
     let k = 1;
