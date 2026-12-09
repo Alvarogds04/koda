@@ -36,17 +36,22 @@ async function openIsland(engine, plan = {}) {
     window.__refresh = 0;
     core.invoke = async (cmd, args) => {
       const action = args && args.payload && args.payload.action;
+      // a ticker that never answers cannot stand in for the engine while an answer is measured (`plan.stall`)
+      if (window.__stallTicker && cmd === 'agent_action' && (action === 'view' || action === 'sessions_list')) return new Promise(() => {});
       if (cmd === 'agent_action' && action === 'refresh') {
         window.__refresh += 1;
-        // T8b: a host that cannot be reached (`reject`) and a host that answers an OLD failure (`answer` + `pin: false`)
-        if (p.reject && window.__allowRefresh !== true) throw new Error('no ipc');
-        if (p.delay) await new Promise(res => setTimeout(res, p.delay));
-        if (p.answer) {
-          if (p.pin !== false) window.__forceConn = p.answer.connection;
+        // a host that cannot be reached (`reject`), answers an OLD failure (`answer` + `pin: false`) or answers slowly (`delay`,
+        // past several identical frames); `window.__plan` lets a check change the answer between two clicks of one island
+        const q = window.__plan || p;
+        if (q.delay) await new Promise(res => setTimeout(res, q.delay));
+        if (q.stall) window.__stallTicker = true;
+        if (q.reject && window.__allowRefresh !== true) throw new Error('no ipc');
+        if (q.answer) {
+          if (q.pin !== false) window.__forceConn = q.answer.connection;
           // the fake host's notice channel follows the engine (the harness models that with `connections`): an engine that
           // really came back is not a page whose snapshot still reports zero connections
-          if (p.pin !== false && p.answer.connection === 'connected') window.__emit('desktop:state', { state: 'expanded', notices: [], card: null, request: null, revision: 7, motionOverride: false, unavailable: false, connections: 1 });
-          return structuredClone(p.answer);
+          if (q.pin !== false && q.answer.connection === 'connected') window.__emit('desktop:state', { state: 'expanded', notices: [], card: null, request: null, revision: 7, motionOverride: false, unavailable: false, connections: 1 });
+          return structuredClone(q.answer);
         }
         return original(cmd, args);
       }
@@ -86,6 +91,8 @@ const note = page => page.evaluate(() => {
     // the visible-name rule (Koda, never «Abito») over the note's text AND its spoken attributes
     spoken: [text(el), ...[...el.querySelectorAll('*')].flatMap(n => ['aria-label', 'title'].map(a => n.getAttribute(a))).filter(Boolean)],
     refresh: window.__refresh || 0,
+    // the frames the page asked the host for so far: how many identical snapshots really landed in a measured flight
+    frames: (window.__allCalls || []).filter(c => c.cmd === 'agent_action' && c.payload && c.payload.action === 'view').length,
     // the harness's OWN log: the page really called the closed refresh verb, however many times
     calls: (window.__allCalls || []).filter(c => c.cmd === 'agent_action' && c.payload && c.payload.action === 'refresh').length,
     chat: (() => { const c = document.getElementById('chat'); return c ? box(c) : null; })(),
@@ -321,6 +328,53 @@ const retryAt = page => page.evaluate(() => {
       assert.equal(/No se pudo reintentar/.test(busy.cause.text || ''), false, 'the older failure line is gone: ' + busy.cause.text);
       await r.page.waitForTimeout(900);
       assert.equal((await note(r.page)).retry.text, 'Reintentar', 'and the button comes back');
+    } finally { await r.close(); }
+  });
+
+  // ---- T8b2: only a GENUINELY newer frame supersedes a refresh ----------------------------------------------------------
+  // The ticker repeats the same snapshot every 2 s: a repeat is not news (it must not discard a slow answer), while a frame
+  // that differs in what the note turns into WHY is a newer state.
+  const causeOf = page => page.evaluate(() => (document.getElementById('chat-engine-note-cause') || {}).textContent || '');
+  const clickRetry = async (page, settle = 500) => { await page.waitForTimeout(settle); const at = await retryAt(page); await page.mouse.click(at.x, at.y); };
+  const until = (page, fn, why) => page.waitForFunction(fn, null, { timeout: 5000 }).catch(() => { throw new Error(why); });
+  const frame = (page, extra) => page.evaluate(detail => document.dispatchEvent(new CustomEvent('abito:pi-state', { detail })), Object.assign({ connection: 'no_daemon', accounts: [{ configured: true, local: false }], sessions: 'ready' }, extra));
+
+  await check('R4-002/R3-002: identical frames do not discard a slow answer (success and rejection)', async () => {
+    for (const [what, plan, done] of [
+      ['success', { answer: { connection: 'connected', accounts: [{ configured: true, local: false }] } }, () => document.getElementById('chat-engine-note').hidden === true],
+      ['rejection', { reject: true }, () => /No se pudo reintentar/.test((document.getElementById('chat-engine-note-cause') || {}).textContent || '')],
+    ]) {
+      const r = await openIsland('down', Object.assign({ delay: 2600, stall: true }, plan));
+      try {
+        const before = (await note(r.page)).frames;
+        await clickRetry(r.page);
+        await r.page.waitForTimeout(2100); // identical frames land while the answer is still on the wire
+        const flight = await note(r.page);
+        assert.ok(flight.frames > before, `the premise: identical frames landed in flight (${flight.frames} vs ${before})`);
+        await until(r.page, done, `the slow ${what} was discarded`);
+        assert.equal((await note(r.page)).refresh, 1, 'one refresh, applied and not double-fired');
+      } finally { await r.close(); }
+    }
+  });
+
+  await check('R2-002: a frame that differs only in the error code or the countdown is a real change', async () => {
+    // today's producer sends connection + accounts + sessions; a frame carrying the engine's error code or its countdown must
+    // count, because those are exactly what the note turns into WHY
+    const r = await openIsland('down', { reject: true, stall: true });
+    try {
+      await clickRetry(r.page);
+      await until(r.page, () => /No se pudo reintentar/.test((document.getElementById('chat-engine-note-cause') || {}).textContent || ''), 'a rejected retry did not state its failure');
+      await frame(r.page, { last_error: { code: 'bundled_runtime_invalid', n: 1 } }); // only the error code differs
+      await r.page.waitForTimeout(250);
+      assert.doesNotMatch(await causeOf(r.page), /No se pudo reintentar/, 'an error code alone clears the failed line');
+      // …and a countdown-only frame supersedes an answer already on the wire
+      await r.page.evaluate(() => { window.__plan = { answer: { connection: 'lost', accounts: [{ configured: true, local: false }] }, delay: 600, pin: false }; });
+      await clickRetry(r.page, 450);
+      await frame(r.page, { last_error: { code: 'bundled_runtime_invalid', n: 1 }, retry_in: 9 });
+      await r.page.waitForTimeout(900);
+      const late = await note(r.page);
+      assert.equal(late.refresh, 2, 'the second click is a second, real refresh');
+      assert.equal(late.label, 'Instalación dañada', 'the countdown-only frame superseded the older answer: ' + late.label);
     } finally { await r.close(); }
   });
 

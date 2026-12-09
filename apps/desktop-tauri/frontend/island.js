@@ -879,20 +879,24 @@
     sessions: 'El motor no devolvió la lista de sesiones.',
   });
   const NOTE_RETRYABLE = { engine: true, down: true }; // the states whose failure the connection's own `refresh` re-attempts
-  let noteSig = '', noteMovedAt = 0, noteFailed = '', noteFailedAt = '';
-  // T8b (native review R4-001): the in-flight flag belongs to the REFRESH, not to the note. A healthy frame that hides the
-  // note must NOT re-arm the button while an answer is still on the wire, and every state this page accepts bumps a version,
-  // so an answer to an OLDER refresh (landing after a newer state, or after a newer refresh) is ignored instead of
-  // overwriting what is on screen.
-  let retryBusy = false, retryVersion = 0;
-  // T8b (R3-001): the signature of the state a failed retry was written against, so the periodic frame that reports the SAME
-  // unresolved failure cannot erase the line before it is read.
+  let noteSig = '', noteMovedAt = 0, noteFailed = '';
+  // T8b (R4-001) + T8b2 (R4-002/R3-002): the in-flight flag belongs to the REFRESH, not to the note; only a GENUINELY newer
+  // frame supersedes an answer on the wire (the ticker repeats the same snapshot every 2 s, and a repeat is not news).
+  let retryBusy = false, retryVersion = 0, acceptedSig = '';
+  // What decides WHAT/CAUSE the note shows, from the fields a frame really carries: today connection, accounts and the sessions
+  // the ticker adds; the engine's status, error code and countdown are read when a frame brings them.
   function accountSig(a) {
     if (!a) return '0';
     if (a.configured) return '1';
     return a.local ? 'l' : '0';
   }
-  const stateSig = () => (piState ? `${piState.connection}|${piState.sessions}|${(Array.isArray(piState.accounts) ? piState.accounts : []).map(accountSig).join('')}` : 'none');
+  const stateSig = () => {
+    if (!piState) return 'none';
+    const error = piState.last_error && typeof piState.last_error.code === 'string' ? piState.last_error.code : '';
+    const countdown = Number.isInteger(piState.retry_in) ? piState.retry_in : '';
+    const accounts = (Array.isArray(piState.accounts) ? piState.accounts : []).map(accountSig).join('');
+    return [piState.connection || '', piState.engine || '', error, countdown, piState.sessions || '', accounts].join('|');
+  };
   const retryPayload = () => {
     const S = window.AbitoSettings;
     const payload = S && typeof S.retryPayload === 'function' ? S.retryPayload() : null;
@@ -947,11 +951,12 @@
     if (next && typeof next === 'object') {
       const accounts = Array.isArray(next.accounts) ? next.accounts.map(a => ({ configured: !!a && a.configured === true, local: !!a && a.local === true })) : null;
       piState = { connection: typeof next.connection === 'string' ? next.connection : null, accounts, sessions: piState && piState.sessions };
+      acceptedSig = stateSig(); // this answer IS the state now: the next identical frame is not news
+      retryVersion += 1;
       paintEngine();
       return;
     }
     noteFailed = 'No se pudo reintentar: el motor no respondió.';
-    noteFailedAt = stateSig();
     paintNote(engineRow);
   }
   if (noteRetry) noteRetry.addEventListener('click', event => {
@@ -1000,12 +1005,16 @@
   if (linkEngine) linkEngine.addEventListener('click', event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); });
   const openPiSection = event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); };
   for (const id of ['overview-engine-link', 'overview-engine-live-link']) { const b = $(id); if (b) b.addEventListener('click', openPiSection); }
-  // T8b (R4-001/R3-001): every accepted state bumps the version (so an older refresh answer is dropped) and only a state that
-  // really DIFFERS from the one a failed retry was written against clears that retry's line.
+  // T8b2 (R4-002/R3-002/R2-002): only a frame whose signature really differs is a NEW state — it supersedes an answer on the
+  // wire and clears a failed retry's line; an identical repeated snapshot does neither.
   document.addEventListener('abito:pi-state', event => {
     piState = event.detail || null;
-    retryVersion += 1;
-    if (noteFailed && stateSig() !== noteFailedAt) noteFailed = '';
+    const sig = stateSig();
+    if (sig !== acceptedSig) {
+      acceptedSig = sig;
+      retryVersion += 1;
+      if (noteFailed) noteFailed = '';
+    }
     paintEngine();
   });
   connectionEl.addEventListener('click', event => { if (event.isTrusted === true && lastConn && lastConn.action) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: lastConn.action.target })); });
