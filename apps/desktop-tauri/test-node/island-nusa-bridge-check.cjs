@@ -65,6 +65,11 @@ const flagBox = page => page.evaluate(() => { const f = document.getElementById(
       // island by the canvas' own 10px bottom air, and nothing of it is cut.
       const cardAir = isl.bottom - card.bottom;
       if (cardAir < 8 || cardAir > 12) bad.push(`${t}: card body ${cardAir.toFixed(1)}px above the island bottom, expected the canvas' 10px air`);
+      // …and the pair keeps its place UNDER the command: its air above the card's bottom edge is MEASURED (151.5 px with this command in
+      // the canvas' 408 px body) and pinned as a narrow range. A pair floating elsewhere in the card — the defect this section exists for —
+      // leaves that range, which an «inside the card» assertion alone can never catch.
+      const pairAir = card.bottom - Math.max(allow.bottom, deny.bottom);
+      if (!(pairAir >= 148.5 && pairAir <= 154.5)) bad.push(`${t}: the pair rides ${pairAir.toFixed(1)}px above the card's bottom, expected the measured 151.5 (148.5..154.5)`);
       if (Math.round(isl.w) !== CANVAS_W || Math.round(isl.h) !== CANVAS_H) bad.push(`${t}: island ${Math.round(isl.w)}x${Math.round(isl.h)} != the canvas ${CANVAS_W}x${CANVAS_H}`);
       for (const h of await r.hit('#allow, #deny, #card-fold')) if (!h.ok) bad.push(`${t}: ${h.id} covered by ${h.got}`);
       await r.screenshot(`/tmp/bridge-fix-card-${theme}.png`);

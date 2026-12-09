@@ -44,12 +44,20 @@ function measure(page) {
     const rows = [...document.querySelectorAll('#hoy-list .hoy-row, #hoy-props .hoy-row')].map(el => {
       const buttons = [...el.querySelectorAll('.hoy-acts .hoy-btn')];
       return { id: el.dataset.id, kind: el.dataset.kind, state: el.dataset.state, demo: el.dataset.demo === 'true', where: el.parentElement.id, ...box(el), lines: el.querySelectorAll('.hoy-tt, .hoy-sub').length,
-        // K3-15 T10b: a row BELOW the card's fold is reachable by scrolling its own list, and that is not a defect
+        // K3-15 T10b: a row BELOW the card's fold is reached by scrolling its own list — that has to be MEASURED, not assumed, so
+        // the fold reach is filled in a second pass below, after every box above was read (a scroll would move the others).
         scrollable: (() => { const s = el.parentElement && getComputedStyle(el.parentElement); return !!s && (s.overflowY === 'auto' || s.overflowY === 'scroll'); })(),
         text: (el.textContent || '').trim().slice(0, 130), chip: el.querySelector('.hoy-chip') ? el.querySelector('.hoy-chip').textContent : '',
         cause: el.querySelector('.hoy-cause') ? el.querySelector('.hoy-cause').textContent : '',
         fix: [...el.querySelectorAll('.hoy-fix .hoy-fix-btn')].map(reach),
         approve: reach(buttons[1]), reject: reach(buttons[0]) };
+    });
+    // second pass: scroll each row into view and read where it really lands — inside the card AND inside the container that scrolled it
+    const rowEls = [...document.querySelectorAll('#hoy-list .hoy-row, #hoy-props .hoy-row')];
+    rowEls.forEach((el, i) => {
+      const list = el.parentElement; el.scrollIntoView({ block: 'nearest' });
+      const b = el.getBoundingClientRect(), lb = list.getBoundingClientRect(), ib = island.getBoundingClientRect();
+      rows[i].fold = { t: +b.top.toFixed(1), b: +b.bottom.toFixed(1), lt: +lb.top.toFixed(1), lb: +lb.bottom.toFixed(1), it: +ib.top.toFixed(1), ib: +ib.bottom.toFixed(1) };
     });
     const tabs = [...document.querySelectorAll('#hoy-tabs [role="tab"]')].map(el => ({ text: (el.textContent || '').trim(), selected: el.getAttribute('aria-selected'), ...box(el), reach: reach(el) }));
     // the ONE visible control cluster of the header (the pin island.js adds lives outside it)
@@ -84,7 +92,17 @@ function verify(name, m, { grown = true } = {}) {
   assert.ok(last, `${name}: the page reported its box to the host`);
   assert.equal(last.h, height, `${name}: the reported box is the grown one (${JSON.stringify(m.shapes)})`);
   for (const row of m.rows) {
-    assert.ok(row.bottom <= m.island.bottom + 1 || row.scrollable, `${name}: row «${row.text.slice(0, 30)}» fits the island or scrolls inside its list`);
+    const who = `row «${row.text.slice(0, 30)}»`;
+    if (row.bottom > m.island.bottom + 1) {
+      // K3-15 T10b: a row below the card's fold must be REACHED by the list that scrolls it — not merely «in a container»: it has to sit
+      // inside the container's own box and, once scrolled into view, inside the card. A row clipped by its list is not reachable at all.
+      assert.ok(row.scrollable, `${name}: ${who} is inside the card (${row.bottom} > ${m.island.bottom}) or in a list that scrolls it`);
+      assert.ok(row.fold, `${name}: ${who} was reached and measured`);
+      assert.ok(row.fold.t >= row.fold.lt - 0.5 && row.fold.b <= row.fold.lb + 0.5,
+        `${name}: ${who} is not clipped by the list that scrolls it (${JSON.stringify(row.fold)})`);
+      assert.ok(row.fold.t >= row.fold.it - 0.5 && row.fold.b <= row.fold.ib + 0.5,
+        `${name}: ${who} lands inside the card once its list is scrolled (${JSON.stringify(row.fold)})`);
+    }
     if (m.koda) assert.ok(!(row.x < m.koda.right && row.right > m.koda.x), `${name}: row «${row.text.slice(0, 30)}» never covers Koda`);
     for (const [label, b] of [['Aprobar', row.approve], ['Rechazar', row.reject]]) {
       if (!b) continue;
@@ -182,6 +200,10 @@ function verify(name, m, { grown = true } = {}) {
       const m = await r.page.evaluate(name => {
         const box = el => { const b = el.getBoundingClientRect(); return { x: b.x, y: b.y, right: b.right, bottom: b.bottom, w: b.width, h: b.height }; };
         const row = document.querySelector('#hoy-props .hoy-row'), tt = row.querySelector('.hoy-tt');
+        // K3-15 T10b correction: the reach a folded list gives is a SCROLL, so the END of the title — where the recipient lives — is
+        // scrolled into view first and every box below is read afterwards: «inside the card» is then a plain fact about one snapshot,
+        // not an escape clause. (A row taller than the list it sits in can never be whole on screen; what must be readable is this text.)
+        tt.scrollIntoView({ block: 'end' });
         const text = tt.textContent, idx = text.lastIndexOf(name);
         const range = document.createRange(); range.setStart(tt.firstChild, idx); range.setEnd(tt.firstChild, idx + name.length);
         const rb = range.getBoundingClientRect(), style = getComputedStyle(tt);
@@ -201,9 +223,10 @@ function verify(name, m, { grown = true } = {}) {
       assert.equal(m.wrap, 'normal', 'it wraps over as many lines as it needs');
       assert.ok(m.lines >= 2, `the row really grew (${m.lines} lines)`);
       assert.ok(m.range.w > 0 && m.range.y >= m.row.y - 0.5 && m.range.bottom <= m.row.bottom + 0.5, `the recipient is inside the row's own box (${JSON.stringify(m.range)} in ${JSON.stringify(m.row)})`);
-      // …and inside the island (K3-15 T10b: a row that sits below the card's fold is scrolled into view by its own list, so the row's own
-      // box is what must hold it — that is asserted just above)
-      assert.ok(m.range.bottom <= m.island.bottom + 1 || m.row.bottom > m.island.bottom - 1, 'and inside the island (or off the fold, where the list scrolls)');
+      // …and the recipient itself is inside the card once its list is scrolled to it (K3-15 T10b)
+      assert.ok(m.range.bottom <= m.island.bottom + 0.5 && m.range.y >= m.island.y - 0.5,
+        `and the recipient is inside the card after scrolling it into view (range ${JSON.stringify(m.range)} in island ${JSON.stringify(m.island)})`);
+      assert.ok(m.row.x >= m.island.x - 0.5 && m.row.right <= m.island.right + 0.5, `the row itself never leaves the card sideways (${JSON.stringify(m.row)})`);
       assert.ok(m.aria[0] && m.aria[0].includes(recipient), `the button's accessible name carries it (${m.aria && m.aria[0]})`);
       await r.page.locator('#island').screenshot({ path: path.join(SHOTS, 'hoy-destino-completo.png') });
     } finally { await r.close(); }
@@ -236,13 +259,20 @@ function verify(name, m, { grown = true } = {}) {
       assert.equal(decidedRow.approve, null, 'and nothing more to press');
       const sibling = after.props.find(x => x.id === B);
       assert.ok(sibling && sibling.approve && sibling.reject, 'the proposal that was not chosen keeps its pair');
-      // K3-15 T10b: the canvas is 504 wide, so the decided row's own word can wrap one more line and nudge its sibling. The mount's order
-      // guarantee is what the canvas can prove here; the pixel-stable slot the old 720 card gave is a KNOWN DEVIATION reported to the parent
-      // (the props section re-sorts the decided row after its status changes) — it is not introduced by the canvas' size, and this check keeps
-      // saying so instead of hiding it.
-      assert.deepEqual(after.props.map(p => p.id).sort(), before.props.map(p => p.id).sort(), 'the same two rows stay in the section (their order is the open follow-up)');
-      assert.ok(Math.abs(after.props[0].y - before.props[0].y) <= 40 && Math.abs(after.props[1].y - before.props[1].y) <= 40,
-        `and neither row jumps (${before.props.map(p => p.y)} → ${after.props.map(p => p.y)})`);
+      // K3-15 T10b correction, MEASURED: the section DOES re-sort a decided proposal — the daemon's next frame is pending-first, so the
+      // decided row sinks to the section's last slot and the other rises. Each row therefore moves exactly ONE slot: 91 px here (the
+      // 89 px `#hoy-props .hoy-row { min-height: 89px }` row plus the 2 px gap), 264 → 355 and 355 → 264. The SLOTS are what is pixel
+      // stable (264 stays 264), which is why a click at the same pixel still lands on the same slot and the guard can swallow it — the
+      // rows' order in this section is a real deviation, reported to the parent, and the bound below is that one slot.
+      assert.deepEqual(after.props.map(p => p.id).sort(), before.props.map(p => p.id).sort(), 'the same two rows stay in the section');
+      const SLOT_PX = 91.5; // measured 91.0 = one 89 px row + the 2 px gap: the narrowest bound that holds the re-sort and nothing more
+      after.props.forEach((p, i) => assert.ok(Math.abs(p.y - before.props[i].y) <= 0.5,
+        `slot ${i} of the section is pixel-stable (${before.props[i].y} → ${p.y})`));
+      for (const was of before.props) {
+        const now = after.props.find(p => p.id === was.id);
+        assert.ok(now, `row ${was.id} is still in the section`);
+        assert.ok(Math.abs(now.y - was.y) <= SLOT_PX, `row ${was.id} moves at most the one slot a re-sort can move it (${was.y} → ${now.y})`);
+      }
       assert.equal(await r.page.evaluate(id => window.__hoy.items.find(i => i.id === id).status, approveId), 'approved', 'the daemon-side store moved');
       assert.ok(after.focus && /hoy-row/.test(after.focus), `focus stays on the row that was decided (${after.focus})`);
       const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);

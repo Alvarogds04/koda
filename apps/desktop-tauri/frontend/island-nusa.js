@@ -183,13 +183,22 @@
   // ---- N8: size setting ----
   const SIZES = Object.freeze([{ id: 's', label: 'S' }, { id: 'm', label: 'M' }, { id: 'l', label: 'L' }, { id: 'auto', label: 'Auto' }].map(Object.freeze));
   const BASE_WINDOW_W = 792; // geometry::ISLAND_WINDOW.0 (K3-15 T10b: 792 = the canvas 760 + its 16px air): a card can never outgrow the window it is drawn in
+  const BASE_WINDOW_H = 580; // geometry::ISLAND_WINDOW.1 (the canvas 540 + its air): the same window's HEIGHT, which the scale must fit too
+  const CANVAS_REST_W = 504; // geometry::CANVAS_REST.0: the card a scale has to fit sideways (the 760 both-rails state is T5)
+  // the tallest canvas state (geometry::CANVAS_PAGE_H): the «+» menu is 520 and Abitobot's page 540, so 540 is what any state may need
+  const TALLEST_CANVAS_H = 540;
+  /** K3-15 T10b (S15): the island's scale, bounded by BOTH axes of the ONE window. The `--nusa-size` scale is applied to the whole card in
+   *  whatever state it shows (island-nusa.css), so the height bound is the TALLEST canvas state, not the state on screen: one number for
+   *  every state, and no state can overflow. k <= min(792/504, 580/540) = 580/540 (~1.074): before this the height was ignored and, on a wide
+   *  work area, Auto (1.1) drew an Abitobot's page 540 x 1.1 = 594 in a 580 window and L (1.25) drew the «+» menu 650 and that page 675. */
   function sizeScale(setting, areaW, _areaH) {
     const fixed = { s: 0.85, m: 1, l: 1.25 };
     let k = 1;
     if (setting === 'auto') k = areaW >= 2400 ? 1.25 : areaW >= 1800 ? 1.1 : 1;
     else if (Object.prototype.hasOwnProperty.call(fixed, setting)) k = fixed[setting];
     if (Number.isFinite(areaW) && areaW > 0 && BASE_WINDOW_W * k > areaW) k = areaW / BASE_WINDOW_W;
-    return k;
+    const ceiling = Math.min(BASE_WINDOW_W / CANVAS_REST_W, BASE_WINDOW_H / TALLEST_CANVAS_H);
+    return Math.min(k, ceiling);
   }
 
   // island-free-drag S3: the fitted compact pill (HU-057 S12) is GONE — compact is only the disc, whose box lives in ONE place

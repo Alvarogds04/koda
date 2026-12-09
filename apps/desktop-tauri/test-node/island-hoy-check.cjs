@@ -128,7 +128,12 @@ test('the island reports the card it draws, and Hoy is one more canvas state (K3
   assert.match(hoyMount, /island_shape/, 'the page reports the card it draws to the host');
   assert.match(hoyMount, /const HOY_CARD = \{ w: 504, h: 460 \}/, 'the canvas, not a 300 grow');
   assert.doesNotMatch(hoyMount, /HOY_GROWN|NOTCH_FLAT/, 'no grown box and no 150 to give back');
-  assert.match(hoyMount, /shape\(false, HOY_CARD\)/, 'the destination is the card');
+  // T10b correction: the DESTINATION is the card the page DRAWs, and its height is the one island.js publishes on #capsule
+  // (`data-card-h`: the canvas 460, or the shorter card the host's 240 floor leaves) — a fixed 460 lied in a shortened card.
+  assert.match(hoyMount, /shape\(false, destination\(\)\)/, 'the destination is the card the page draws');
+  assert.doesNotMatch(hoyMount, /shape\(false, HOY_CARD\)/, 'never a fixed 460: in a 240 card that report is 220 px too tall');
+  assert.match(hoyMount, /capsule\.dataset\.cardH/, 'the drawn height comes from island.js\' own publication');
+  assert.match(hoyMount, /const cardH = \(\) =>/, 'through one reader, used by the destination and by the settle');
   assert.match(hoyMount, /settle/, 'and the settled box follows, like island.js');
 });
 

@@ -180,7 +180,10 @@ async function goAgentes(r) { const d = '.nusa-dock-btn[aria-label="Agentes"]'; 
       await r.page.waitForTimeout(800);
       const list = (await r.measure('#notice-list'))[0];
       assert.ok(list && list.shown, 'the grouped list is visible');
-      assert.ok(list.w >= 460 && list.h >= 60, `the list takes the whole card body (the canvas is 504 wide), not the 174x28 band: ${label(list)}`);
+      // K3-15 T10b correction: the pin is MEASURED, not a floor with slack — inside the canvas the list is 468 x 414, the card body from
+      // under the 36 px header to the 10 px bottom air (504 - 2 x 18 sideways). A 174x28 band, or anything that gives the list less of
+      // the card, misses it by two orders of magnitude.
+      assert.ok(list.w >= 468 && list.h >= 414, `the list takes the whole card body (468x414 measured), not the 174x28 band: ${label(list)}`);
       const rows = (await r.measure('.notice-list-row')).filter(b => b.shown);
       assert.ok(rows.length >= 2, `at least two list rows are visible and reachable, got ${rows.length}`);
       const hits = [...await r.hit('.notice-list-dismiss'), ...await r.hit('#notice-clear'), ...await r.hit('.notice-list-row')];

@@ -138,6 +138,12 @@ async function setup({ scenario, server, base, browser, page }) {
       options: scenario.question === 'approvalPi' ? [{ index: 0, label: 'Aprobar', description: '' }, { index: 1, label: 'Rechazar', description: '' }] : scenario.question === 'approval' ? [{ index: 0, label: 'Allow once', description: '' }, { index: 1, label: 'Deny', description: '' }] : [{ index: 0, label: 'vim', description: scenario.described ? 'modal, ya lo usás en el servidor' : '' }, { index: 1, label: 'emacs', description: scenario.described ? 'extensible, más pesado' : '' }, { index: 2, label: 'vscode', description: '' }],
       allow_free_text: scenario.question !== 'approval' && scenario.question !== 'approvalPi', expires_at: Date.now() + 600000, free_text_max: 2000,
     } : null;
+    // K3-15 T10b: the work area the page reads for its scale/fit decisions is the SCREEN's, not the window's. Chromium headless reports
+    // the viewport as the screen; a scenario that needs a wide (or narrow) monitor says so here, and every other scenario keeps it.
+    if (scenario.screenW || scenario.screenH) {
+      if (scenario.screenW) Object.defineProperty(window.screen, 'availWidth', { configurable: true, get: () => scenario.screenW });
+      if (scenario.screenH) Object.defineProperty(window.screen, 'availHeight', { configurable: true, get: () => scenario.screenH });
+    }
     window.__TAURI__ = {
       core: { invoke: async (cmd, args) => {
         const a = args && args.payload && args.payload.action;
@@ -199,7 +205,7 @@ async function setup({ scenario, server, base, browser, page }) {
           }
           return { connection, accounts };
         }
-        if (cmd === 'prefs_action') return { sound: true, declaredPills: scenario.declared ? scenario.declared : scenario.github ? ['integration_github'] : [], mainPill: 'abito', pillColors: {}, avatarColors: {}, autoCloseSeconds: 0, openOnHover: false };
+        if (cmd === 'prefs_action') return { sound: true, declaredPills: scenario.declared ? scenario.declared : scenario.github ? ['integration_github'] : [], mainPill: 'abito', pillColors: {}, avatarColors: {}, autoCloseSeconds: 0, openOnHover: false, islandSize: scenario.islandSize };
         if (cmd === 'github_action' && scenario.githubData === 'real') {
           // the shape src/github.rs serialises (what the validator's fake `gh` produces): PRs carry `repo`/`isDraft`/`review`, mainCI rows carry repo+branch
           const pr = { id: 'fixture/repo#42', title: 'Fixture PR', url: 'https://github.com/fixture/repo/pull/42', repo: 'fixture/repo', number: 42, isDraft: false, ci: 'failure', review: 'pending', headSha: null };

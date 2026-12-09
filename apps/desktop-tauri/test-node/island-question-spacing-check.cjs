@@ -6,7 +6,7 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
 (async () => {
   let passed = 0, failed = 0;
   const test = async (name, fn) => { try { await fn(); passed++; console.log('PASS ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
-  const r = await H.open({ question: 'plain', described: true, manyPi: true, windowCap: 340, quick: true });
+  const r = await H.open({ question: 'plain', described: true, manyPi: true, windowCap: 580, quick: true });
   const styles = sel => r.page.$eval(sel, el => { const s = getComputedStyle(el), a = getComputedStyle(el, '::after'); return { gap: s.gap, rowGap: s.rowGap, padding: s.padding, minHeight: s.minHeight, minWidth: s.minWidth, margin: s.margin, inset: a.inset, background: a.backgroundColor }; });
   try {
     await test('option edges ±1px belong to the correct row (including scrolled rows)', async () => {
@@ -98,7 +98,7 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
     } finally { await m.close(); }
   }
   for (const question of ['approvalPi', 'form']) {
-    const a = await H.open({ question, quick: true, windowCap: 340 });
+    const a = await H.open({ question, quick: true, windowCap: 580 });
     try {
       await test(question === 'form' ? 'question nav targets are at least 44px (touch target)' : 'approval targets are non-overlapping, at least 44x96px with 36px visible fill', async () => {
         const s = await a.page.$eval(question === 'form' ? '#question-nav button' : '.q-approval-btn', el => { const s = getComputedStyle(el); return { h: s.minHeight, w: s.minWidth, margin: s.margin, inset: getComputedStyle(el, '::after').inset }; });

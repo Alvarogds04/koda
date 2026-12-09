@@ -9,7 +9,7 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-nusa-spacing-check: no Pl
   let failed = 0;
   const test = async (name, fn) => { try { await fn(); console.log('PASS ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
   for (const kind of ['plain', 'multi', 'form']) {
-    const r = await H.open({ question: kind, described: true, manyPi: true, windowCap: 340, quick: true });
+    const r = await H.open({ question: kind, described: true, manyPi: true, windowCap: 580, quick: true });
     try {
       await test(kind + ': real boxes >= 44, visible fill 36, rows not overlapping, 8px of visible air', async () => {
         const m = await r.page.evaluate(() => {

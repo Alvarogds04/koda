@@ -17,7 +17,9 @@ const read = r => r.page.evaluate(() => {
   const k = document.querySelector('.koda-sprite[data-koda-slot="nusa"]'), isl = document.getElementById('island'), nav = document.getElementById('nusa-apps');
   const apps = nav ? [...nav.querySelectorAll('button:not(.talk)')].filter(b => getComputedStyle(b).display !== 'none').map(b => ({ ...box(b), label: b.getAttribute('data-tip') || b.getAttribute('title') })) : [];
   const dock = [...document.querySelectorAll('#nusa-panel .nusa-dock button')].map(b => ({ ...box(b), label: b.getAttribute('aria-label') }));
-  return { apps, dock, koda: k && box(k), island: box(isl), ih: Math.round(isl.getBoundingClientRect().height), apps2: document.getElementById('nusa').dataset.apps };
+  return { apps, dock, koda: k && box(k), island: box(isl), ih: Math.round(isl.getBoundingClientRect().height), apps2: document.getElementById('nusa').dataset.apps,
+    // K3-15 T10b: the box the page TELLS THE HOST to lay out (the input region), in order, so the last report can be read
+    shapes: (window.__shapes || []).slice(-8) };
 });
 const tracks = cols => String(cols).trim().split(/\s+/).length; // 3 = the three-column Inicio, 2 = the usual body + Koda column
 const rowsOf = apps => { const m = new Map(); for (const a of apps) { const k = Math.round(a.cy); m.set(k, [...(m.get(k) || []), a]); } return [...m.entries()].sort((x, y) => x[0] - y[0]).map(e => e[1]); };
@@ -43,6 +45,14 @@ const rowsOf = apps => { const m = new Map(); for (const a of apps) { const k = 
     const cxs = rows.map(x => (Math.min(...x.map(a => a.l)) + Math.max(...x.map(a => a.r))) / 2);
     assert.ok(Math.abs(cxs[0] - cxs[1]) <= 2, 'S1: every row is centred on the same column ' + JSON.stringify(cxs));
     assert.equal(m.ih, 460, 'S3/S15: two rows still fit the canvas, the card does not grow to 220');
+    // K3-15 T10b (S15): the card does not grow, so NOTHING may report a box other than the card's own. The LAST island_shape the page
+    // sends is what the host lays out: a 720-wide / 220- or 290-high report leaves a clickable input region ~108px wider than the 504 card
+    // on each side, where transparent pixels swallow clicks, and then «settles» on a 720-wide box around a 504 card.
+    assert.ok(m.shapes.length > 0, 'the page reported its box to the host at all');
+    const lastShape = m.shapes[m.shapes.length - 1];
+    assert.equal(lastShape.w, 504, `the LAST island_shape is the drawn card's width, never the retired 720: ${JSON.stringify(m.shapes)}`);
+    assert.equal(lastShape.h, m.ih, `and the card's own height, never a 220/290 growth: ${JSON.stringify(m.shapes)}`);
+    assert.deepEqual(m.shapes.filter(s => s.w > 504), [], `no report is wider than the card (the disc's own 40x32 is not a card): ${JSON.stringify(m.shapes)}`);
     assert.ok(Math.abs(m.koda.cx - kx) <= 3, 'Koda still centred with two rows');
     // 14 → three rows (5+5+4); more is capped to the three rows, never taller
     await register(r, 6, 8); m = await read(r);

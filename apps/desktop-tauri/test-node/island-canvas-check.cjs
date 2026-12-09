@@ -153,7 +153,18 @@ const probe = (page, bodies) => page.evaluate(list => {
   // ── (b) SHORTENED BY THE HOST: a 268 px work area leaves the 240 floor. The card body scrolls; the last control is reachable ─────
   for (const st of [{ name: 'chat', sc: { chat: true }, last: '#chat-send' },
     { name: 'pregunta', sc: { question: 'plain' }, last: '#question-skip' },
-    { name: 'pregunta larga', sc: { question: 'plain' }, drive: longQuestion, last: '#question-primary', long: true }]) {
+    { name: 'pregunta larga', sc: { question: 'plain' }, drive: longQuestion, last: '#question-primary', long: true },
+    // K3-15 T10b (S15) correction: a SHORT card must keep every other take-over and page usable, not only the chat and the question — the
+    // permission pair, «Terminó», the error / no-connection overview (its dock), Hoy's last tab, an Abitobot's page and the composer's «+»
+    // menu. Each state's LAST control is scrolled into view and must land inside the 240 card; whatever clips it must be a container that
+    // really scrolls (an «overflow: hidden» clip is a control nobody can reach, at any scroll position).
+    { name: 'permiso (Claude)', sc: { question: 'approval' }, last: '#question-approval-actions > *:last-child' },
+    { name: 'terminó', sc: { finishedCard: 'pi', sessions: [], quick: true }, last: '#notice-card-ok' },
+    { name: 'sin motor', sc: { engine: 'down' }, last: '#nusa-panel .nusa-dock button:last-child' },
+    { name: 'conexión perdida', sc: { unavailable: true }, last: '#nusa-panel .nusa-dock button:last-child' },
+    { name: 'Hoy', sc: { hoy: HOY_RESULT, hoyTab: true }, last: '#hoy-tab-errores' },
+    { name: 'página del Abitobot', sc: {}, drive: async p => { await p.evaluate(() => window.AbitoFinanzasPage.open()); await p.waitForTimeout(600); }, last: '#finanzas-send' },
+    { name: 'menú «+»', sc: { chat: true }, drive: async p => { await p.click('#chat-plus'); await p.waitForTimeout(600); }, last: '#composer-menu > *:last-child' }]) {
     const r = await H.open(st.sc);
     try {
       if (st.drive) await st.drive(r.page);
@@ -174,12 +185,20 @@ const probe = (page, bodies) => page.evaluate(list => {
         if (!el) return { found: false };
         el.scrollIntoView({ block: 'nearest' });
         const b = el.getBoundingClientRect(), i = isl.getBoundingClientRect();
-        return { found: true, top: b.top, bottom: b.bottom, islTop: i.top, islBottom: i.bottom, h: b.height };
+        // every ancestor that would CLIP this control, and whether it scrolls: a `hidden` clip can never be scrolled out of the way
+        const clips = [];
+        for (let x = el.parentElement; x && x !== document.body; x = x.parentElement) {
+          const s = getComputedStyle(x);
+          if (s.overflowY === 'auto' || s.overflowY === 'scroll' || s.overflowY === 'hidden') clips.push({ who: x.id || x.className, oy: s.overflowY });
+        }
+        return { found: true, top: b.top, bottom: b.bottom, islTop: i.top, islBottom: i.bottom, h: b.height, clips };
       }, st.last);
       if (!reach.found) bad.push(`${st.name}: ${st.last} exists in the shortened card`);
       else if (!(reach.h > 0)) bad.push(`${st.name}: ${st.last} keeps a real box (${reach.h})`);
       else if (!(reach.top >= reach.islTop - 1 && reach.bottom <= reach.islBottom + 1))
         bad.push(`${st.name}: ${st.last} is reachable inside the shortened card (${Math.round(reach.top)}..${Math.round(reach.bottom)} vs card ${Math.round(reach.islTop)}..${Math.round(reach.islBottom)})`);
+      // whatever clips it must scroll: a hidden clip is a control nobody can reach, whatever the scroll position
+      else for (const c of reach.clips || []) if (c.oy === 'hidden') bad.push(`${st.name}: ${st.last} is clipped by ${c.who} (overflow-y hidden) instead of being scrolled into view`);
       // the take-over takes the CARD's height (240 - the 42px header strip - the 10px air) and scrolls its own body, so the five rows
       // (four wire options and «Otra») and the submit control are reached by scrolling instead of being clipped under the island's edge
       // with the tall canvas height.
@@ -219,7 +238,7 @@ const probe = (page, bodies) => page.evaluate(list => {
   for (const st of OVERVIEW_SHORT) {
     const r = await H.open(st.sc);
     try {
-      if (st.drive) await st.drive(r.page);      // the state is reached at full height (a 240 card cannot click its own dock today)…
+      if (st.drive) await st.drive(r.page);      // the state is reached at full height, then the window is shrunk under it
       // …and the harness's window IS the work area the page can read (screen.availHeight): 268 -> the 240 floor of clamp_card_height
       await r.page.setViewportSize({ width: 792, height: 268 });
       await r.page.waitForTimeout(700);
@@ -245,6 +264,70 @@ const probe = (page, bodies) => page.evaluate(list => {
         if (m.card.b - m.band.b < 19) bad.push(`${st.name}: the pager row keeps the card's last 20 px under the strip (strip ends ${Math.round(m.band.b - m.card.t)} of ${Math.round(m.card.h)})`);
         if (m.band.t < m.card.t + 1) bad.push(`${st.name}: the strip rides the card (top ${Math.round(m.band.t - m.card.t)})`);
       }
+    } finally { await r.close(); }
+  }
+
+  // ── (b3) THE DOCK IS CLICK-REACHABLE IN A SHORT CARD (S15) ─────────────────────────────────────────────────────────────────
+  // A native review said the overview's dock (the tab buttons under Koda) could not be clicked in a 240 card. MEASURED here, every one of
+  // them is inside the card and elementFromPoint at its centre returns IT (3/3 on a 0..240 card, at 113..143): the assertion stays as the
+  // guard, and the band/pager row must never reach over it either.
+  {
+    const r = await H.open({ sessions: [], quick: true });
+    try {
+      await r.page.setViewportSize({ width: 792, height: 268 });   // the work area the page reads -> the 240 floor
+      await r.page.waitForTimeout(800);
+      const m = await r.page.evaluate(() => {
+        const isl = document.getElementById('island').getBoundingClientRect();
+        const vis = el => { const s = getComputedStyle(el), b = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0 && b.width > 0 && b.height > 0; };
+        const dock = [...document.querySelectorAll('#nusa-panel .nusa-dock button')].filter(vis).map(el => {
+          const b = el.getBoundingClientRect(), top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return { label: el.getAttribute('aria-label'), t: b.top, b: b.bottom, l: b.left, r: b.right,
+            within: b.top >= isl.top - 0.5 && b.bottom <= isl.bottom + 0.5 && b.left >= isl.left - 0.5 && b.right <= isl.right + 0.5,
+            ok: !!top && (top === el || el.contains(top)), got: top ? (top.id || top.className || top.tagName) : null };
+        });
+        return { h: isl.height, dock };
+      });
+      ran += 1;
+      if (Math.round(m.h) !== 240) bad.push(`el dock: a 268 px work area shortens the card to the 240 floor (got ${Math.round(m.h)})`);
+      if (!m.dock.length) bad.push('el dock: the Inicio offers its tab buttons in the short card (found none)');
+      for (const d of m.dock) {
+        if (!d.within) bad.push(`el dock: «${d.label}» ${Math.round(d.t)}..${Math.round(d.b)} x ${Math.round(d.l)}..${Math.round(d.r)} is outside the 240 card`);
+        if (!d.ok) bad.push(`el dock: «${d.label}» is not click-reachable (elementFromPoint gives ${d.got})`);
+      }
+      if (m.dock.length && m.dock.length !== 3) bad.push(`el dock: the three actions are drawn (${m.dock.map(d => d.label).join(', ')})`);
+    } finally { await r.close(); }
+  }
+
+  // ── (d) THE SCALE IS BOUNDED BY BOTH AXES (S15) ──────────────────────────────────────────────────────────────────────────────────
+  // `--nusa-size` scales the WHOLE card (island-nusa.css: #capsule[data-phase="expanded"] { transform: scale(var(--nusa-size,1));
+  // transform-origin: 50% 0 }) and the rule behind it only looked at the window's WIDTH (NUSA_MAX_SCALE = 792/504). The ONE window is
+  // 792x580, so a TALL state outgrew it: on a wide work area the default Auto is k = 1.1 and an Abitobot's page is 540 x 1.1 = 594, and
+  // size L is k = 1.25: the «+» menu 520 x 1.25 = 650, that page 675. Whatever hangs below the window is drawn nowhere and takes no click,
+  // and the input region the host lays out is the window: the scaled card must fit BOTH axes.
+  const SCALE_STATES = [
+    { name: 'descanso', sc: {}, h: H460 },
+    { name: 'menú «+»', sc: { chat: true }, drive: async p => { await p.click('#chat-plus'); await p.waitForTimeout(600); }, h: MENU },
+    { name: 'página del Abitobot', sc: {}, drive: async p => { await p.evaluate(() => window.AbitoFinanzasPage.open()); await p.waitForTimeout(600); }, h: PAGE },
+  ];
+  for (const setting of ['auto', 'l']) for (const st of SCALE_STATES) {
+    // a 1920px-wide work area is what makes Auto 1.1 and L 1.25: the page reads the SCREEN, so the harness reports that one
+    const r = await H.open({ ...st.sc, islandSize: setting, screenW: 1920 });
+    try {
+      if (st.drive) await st.drive(r.page);
+      await r.page.waitForTimeout(600);
+      const m = await r.page.evaluate(() => {
+        const cap = document.getElementById('capsule'), b = document.getElementById('island').getBoundingClientRect();
+        return { k: cap.style.getPropertyValue('--nusa-size') || '', t: b.top, b: b.bottom, h: b.height, w: b.width,
+          win: innerHeight, grant: window.__grantedWindowHeight || 0 };
+      });
+      ran += 1;
+      const tag = `${st.name} · escala ${setting}`;
+      const ceil = m.grant || m.win;                 // the window itself is the input region; a granted height is never more
+      if (m.t < -0.5 || m.b > ceil + 0.5) bad.push(`${tag}: the card ${Math.round(m.w)}x${Math.round(m.h)} rides ${Math.round(m.t)}..${Math.round(m.b)} of the ${m.win} px window (--nusa-size ${m.k || '1'}) — the scale must be bounded by the height too`);
+      // the state is still the state and the scale is the only growth: a clip or a re-layout would not be a scale at all
+      const k = Number(m.k) || 1;
+      if (Math.abs(m.h - st.h * k) > 1.5) bad.push(`${tag}: ${Math.round(m.h)} is not the ${st.h} canvas x ${k} (${Math.round(st.h * k)})`);
+      if (Math.abs(m.w - W * k) > 1.5) bad.push(`${tag}: ${Math.round(m.w)} is not the ${W} canvas x ${k} (${Math.round(W * k)})`);
     } finally { await r.close(); }
   }
 

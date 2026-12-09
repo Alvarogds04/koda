@@ -80,13 +80,25 @@ test('S6: notices list is one line each with a bounded text; mark-all is offered
   assert.equal(v.lines[0].text, 'Pi terminó'); assert.equal(v.lines[1].tone, 'sun');
   assert.deepEqual(N.noticeLines([], 0), { lines: [], markAll: false });
 });
-test('S9: size setting S/M/L/Auto scales the notch, bigger on wide monitors, never beyond the work area', () => {
+test('S9/S15: size S/M/L/Auto scales the card, bigger on wide monitors, never beyond the window it is drawn in (BOTH axes)', () => {
   assert.deepEqual(N.SIZES.map(s => s.id), ['s', 'm', 'l', 'auto']);
-  assert.equal(N.sizeScale('m', 1920, 1920), 1); assert.equal(N.sizeScale('s', 1920, 1920), 0.85); assert.equal(N.sizeScale('l', 2560, 2560), 1.25);
-  assert.equal(N.sizeScale('auto', 1366, 1366), 1); assert.equal(N.sizeScale('auto', 2560, 2560), 1.25); assert.equal(N.sizeScale('auto', 1920, 1920), 1.1);
-  // K3-15 T10b: the window it may never outgrow is geometry::ISLAND_WINDOW.0 = 792 (the canvas 760 + its 16px air)
-  assert.equal(N.sizeScale('l', 800, 800), 800 / 792, 'bounded by the work area');
+  assert.equal(N.sizeScale('m', 1920, 1920), 1); assert.equal(N.sizeScale('s', 1920, 1920), 0.85);
+  assert.equal(N.sizeScale('auto', 1366, 1366), 1);
+  // K3-15 T10b correction (S15): the ONE window is 792x580 and `--nusa-size` scales the WHOLE card in whatever state it shows, so the
+  // ceiling is min(792/504, 580/540) = 580/540 (~1.074) — the tallest canvas state (an Abitobot's page, 540) fits the 580 window.
+  // Before it the height was ignored: on a wide work area Auto (1.1) drew that page 540 x 1.1 = 594 and L (1.25) 675, below the edge.
+  const CEILING = 580 / 540;
+  assert.equal(N.sizeScale('l', 2560, 2560), CEILING, 'was 1.25: 540 x 1.25 = 675 > 580');
+  assert.equal(N.sizeScale('auto', 2560, 2560), CEILING, 'was 1.25');
+  assert.equal(N.sizeScale('auto', 1920, 1920), CEILING, 'was 1.1: 540 x 1.1 = 594 > 580');
+  assert.equal(N.sizeScale('l', 800, 800), 800 / 792, 'the work area WIDTH still binds first when it is narrower (1.0101 < the ceiling)');
   assert.ok(N.sizeScale('l', 800, 800) < 1.25);
+  // no setting on any work area can push a canvas state out of the window it is drawn in
+  for (const size of ['s', 'm', 'l', 'auto', 'zzz']) for (const w of [0, 320, 800, 1366, 1800, 1920, 2560, 5120]) {
+    const k = N.sizeScale(size, w, 580);
+    assert.ok(k * 540 <= 580 + 1e-9, `${size}@${w}: the tallest canvas state (540 x ${k}) leaves the 580 window`);
+    assert.ok(k * 504 <= 792 + 1e-9, `${size}@${w}: the card (504 x ${k}) leaves the 792 window`);
+  }
   assert.equal(N.sizeScale('zzz', 1920, 1920), 1, 'unknown setting falls back to M'); assert.equal(N.sizeScale('m', 0, 0), 1);
 });
 test('island-free-drag S3: there is no fitted compact pill any more, and the disc has ONE size declaration', () => {

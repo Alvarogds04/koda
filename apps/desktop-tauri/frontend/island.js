@@ -234,6 +234,17 @@
     m.set(key, value);
     if (key === 'viewBox') el.setAttribute(key, value); else el.style[key] = value;
   };
+  // The page runs in the WebView and in test VMs that stub only part of the DOM (the same reason every listener here is reached through
+  // `window`): a CSS custom-property write is skipped when the element's style does not offer it, so a partial stub loses the variable
+  // and never the render. #493: the last value is remembered, so an unchanged write stays a no-op.
+  const lastVar = new WeakMap();
+  const setVar = (el, name, value) => {
+    if (!el || !el.style || typeof el.style.setProperty !== 'function') return;
+    let m = lastVar.get(el); if (!m) { m = new Map(); lastVar.set(el, m); }
+    if (m.get(name) === value) return;
+    m.set(name, value);
+    el.style.setProperty(name, value);
+  };
 
   // Only transition boundaries cross IPC, never the animation's per-frame samples.
   function shapeReporter(invoke) {
@@ -306,7 +317,7 @@
       // …and as a custom property, so the card-relative positions of the stylesheet (#nusa's own height, the bottom band's top, the pager
       // row) follow the card the page DRAWS instead of the canvas: in a 460 card they resolve to the canvas numbers (460 / 402), and in a
       // card the host shortened (the 240 floor) they shorten with it. 460 stays the CSS fallback for a page that has not rendered yet.
-      capsule.style.setProperty('--card-h', `${drawnCardH}px`);
+      setVar(capsule, '--card-h', `${drawnCardH}px`);
       document.dispatchEvent(new CustomEvent('abito:card-size', { detail: { h: drawnCardH } }));
     }
     // isla-cualquier-lado T6b: the toast box is the disc plus the toast on EITHER edge (the edge decides only where Rust anchors
@@ -468,7 +479,7 @@
   const num = (n) => (Number.isFinite(Number(n)) ? Math.round(Number(n)) : 0);
   window.__islandSetShift = (disc, card) => {
     discShift = num(disc); cardShift = card === undefined ? 0 : num(card);
-    capsule.style.setProperty('--disc-shift', `${discShift}px`);
+    setVar(capsule, '--disc-shift', `${discShift}px`);
     render();
   };
   // U1: called from Rust (chathost::apply_view) with the chat height from
@@ -633,7 +644,7 @@
     const w = r.width / scale, h = r.height / scale;
     const box = { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
     const next = O.hoverScale(point, box, { reduced: motionReduced(), dragging: pressed });
-    if (next !== scale) clayEl.style.setProperty('--hover', String(next));
+    if (next !== scale) setVar(clayEl, '--hover', String(next));
     character.hover(!!point && !pressed && next > 1);
   }
   window.addEventListener('pointermove', e => {
@@ -859,15 +870,16 @@
     paintPin();
   }
   // HU-057 S9: S/M/L/Auto. The scale is AbitoNusa.sizeScale(setting, work-area width) published as --nusa-size on #capsule
-  // (the expanded notch scales as one piece, origin top-centre). The native window is 792 wide and the rest canvas 504 (K3-15 T10b;
-  // the widest canvas is 760 with both rails open, T5), so anything above 792/504 is clamped: a scaled card can never outgrow the
-  // window it is drawn in (geometry::ISLAND_WINDOW is untouched).
+  // (the expanded notch scales as one piece, origin top-centre). The native window is 792x580 and the rest canvas 504 wide (K3-15 T10b;
+  // the widest canvas is 760 with both rails open, T5), so anything above 792/504 is clamped here; the model bounds the HEIGHT too
+  // (k <= 580/540, the tallest canvas state), because the scaled card must fit the window it is drawn in either way
+  // (geometry::ISLAND_WINDOW is untouched).
   const NUSA_MAX_SCALE = 792 / 504;
   function applyIslandSize(setting) {
     const N = window.AbitoNusa; if (!N || !capsule) return;
     const area = (window.screen && Number(window.screen.availWidth)) || 0;
     const k = Math.min(N.sizeScale(N.SIZES.some(x => x.id === setting) ? setting : 'auto', area, 0), NUSA_MAX_SCALE);
-    capsule.style.setProperty('--nusa-size', String(+k.toFixed(4)));
+    setVar(capsule, '--nusa-size', String(+k.toFixed(4)));
   }
   function applyInteractionPrefs(p) {
     if (!interaction || !p) return;

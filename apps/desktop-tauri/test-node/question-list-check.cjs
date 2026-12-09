@@ -67,7 +67,7 @@ const calls = r => r.page.evaluate(() => (window.__allCalls || []).map(c => ({ c
 
 (async () => {
   // ---- 1. the five families on the island card --------------------------------------------------------------------------------
-  const r = await H.open({ question: 'plain', windowCap: 340 });
+  const r = await H.open({ question: 'plain', windowCap: 580 });
   try {
     await atest('S5 single: the FULL question text stays readable (wraps anywhere, scrolls inside the pinned card, never ellipsised)', async () => {
       await feed(r, FAMILIES.single);
@@ -184,7 +184,7 @@ const calls = r => r.page.evaluate(() => (window.__allCalls || []).map(c => ({ c
   } finally { await r.close(); }
 
   // ---- 2. the host call: the finished card's own verb and payload shape, never a new capability --------------------------------
-  const t = await H.open({ question: 'plain', windowCap: 340 });
+  const t = await H.open({ question: 'plain', windowCap: 580 });
   try {
     await atest('S5 «Ver en la terminal» sends focus_host with the host\'s own pending origin and the question id', async () => {
       await feed(t, ask({ agent: 'claude-code', agent_label: 'Claude Code' }));
@@ -209,7 +209,7 @@ const calls = r => r.page.evaluate(() => (window.__allCalls || []).map(c => ({ c
   } finally { await f.close(); }
 
   // ---- 3. the toast: S5's mark, and S4's order on the pair ---------------------------------------------------------------------
-  const s = await H.open({ question: 'plain', windowCap: 340 });
+  const s = await H.open({ question: 'plain', windowCap: 580 });
   try {
     await s.page.evaluate(() => window.__islandSetState('compact'));
     await s.page.waitForTimeout(700);

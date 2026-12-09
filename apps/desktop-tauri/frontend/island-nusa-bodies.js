@@ -278,11 +278,16 @@
 
     // ---- the box, reported to the host: it must be the card the page really draws (K3-15 T10b: the canvas) ----
     const box = () => { const r = island ? island.getBoundingClientRect() : null; return r && r.width > 0 ? { w: Math.round(r.width), h: Math.round(r.height) } : { w: HOY_CARD.w, h: HOY_CARD.h }; };
+    // T10b correction: the height the card WILL take is island.js' own publication (`#capsule[data-card-h]`: the canvas 460, or the shorter
+    // card a 240-floor work area leaves). The destination used to be a fixed 460, so opening Hoy in a shortened card told the host a box
+    // 220 px taller than the one drawn; the fallback is the canvas for a page that has not rendered yet.
+    const cardH = () => { const h = Number(capsule.dataset.cardH); return Number.isFinite(h) && h > 0 ? Math.round(h) : HOY_CARD.h; };
+    const destination = () => ({ w: HOY_CARD.w, h: cardH() });
     const shape = (settled, size) => { if (!invoke) return; try { invoke('island_shape', { payload: { w: size.w, h: size.h, settled } }).catch(() => {}); } catch { /* optional bridge */ } };
     const settle = () => { clearTimeout(shapeTimer); shape(true, box()); };
     function report() {                         // the destination first (the host draws air and shadow from it), then the settled box
       if (!invoke) return;
-      shape(false, HOY_CARD);
+      shape(false, destination());
       clearTimeout(shapeTimer);
       shapeTimer = setTimeout(settle, reduced() ? 0 : 340);
     }
