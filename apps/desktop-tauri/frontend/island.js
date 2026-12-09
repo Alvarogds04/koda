@@ -695,15 +695,19 @@
   // when it starts and writes NOTHING unless it is still the current one, so callback order can never decide.
   let foldEpoch = 0;
   const ANSWER_CONTROLS = 'button, input, textarea, select, [contenteditable="true"]';
-  // ONE rule: an event is part of the answer gesture iff its target is INSIDE #question and IS one of those controls (the target
-  // itself, never a container), and it is one of the five that compose and send an answer — any key, since typing fires keydown
-  // before input; `submit` is the one exception, its target IS the form. A wheel, or a press on the background/text, is not.
+  // ONE rule: an event is part of the answer gesture iff it is inside #question and it lands on one of those controls OR on something
+  // drawn INSIDE one of them — a row/approval button draws its label, its number/box and its key as <span> children, so a real mouse
+  // click lands on a <span> inside the <button>, never on the button itself (a bigger target is still the same gesture). Any key is
+  // part of it, since typing fires keydown before input; `submit` is the one exception, its target IS the form. A wheel, or a press
+  // on the background/text of the card, is not; a control outside #question is not the card's.
   const ANSWER_EVENTS = ['pointerdown', 'click', 'input', 'keydown', 'submit'];
   const answerGesture = event => {
     const target = event && event.target;
-    if (!target || typeof target.closest !== 'function' || typeof target.matches !== 'function') return false;
-    if (!ANSWER_EVENTS.includes(event.type) || target.closest('#question') === null) return false;
-    return target.matches(ANSWER_CONTROLS) || (event.type === 'submit' && target.matches('form'));
+    if (!target || typeof target.closest !== 'function') return false;
+    if (!ANSWER_EVENTS.includes(event.type)) return false;
+    if (event.type === 'submit') return typeof target.matches === 'function' && target.matches('form') === true && target.closest('#question') !== null;
+    const control = target.closest(ANSWER_CONTROLS);
+    return !!control && control.closest('#question') !== null;
   };
   function clearAskFold() { if (askFoldTimer !== null) { clearTimeout(askFoldTimer); askFoldTimer = null; } askFoldMs = 0; }
   function armAskFold() {
