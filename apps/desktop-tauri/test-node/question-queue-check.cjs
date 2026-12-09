@@ -515,6 +515,69 @@ test('K3-11 (c): a pending island-agent ask keeps the merged fact pending after 
   assert.deepEqual(settledEvents(h), [{ pending: false, foldAfterMs: 3000 }], 'the last lane emptying settles the whole app');
 });
 
+// ---- H6 (K3-11 real chronology): the host clears the head with notice «sent» and only confirms «answered» after the producer
+// round trip (transport.rs:137 commit_delivery + :142 notice=Sent in ONE locked section, vs :1138-1140 Inbound::Resolved later).
+// notify.js must therefore request the confirmed fold on the OUTCOME edge too, not on the pending flag alone — and exactly once
+// per confirmed answer. These three drive that real order: «sent» first, «answered» in a LATER snapshot.
+test('K3-11 (H6-a): the confirmed fold is requested EXACTLY once per answer, however often the outcome is re-rendered', async () => {
+  const h = boot(state(pA()));
+  await h.settle();
+  h.advance(1000);
+  h.host.reply = () => state(null, [], { notice: 'sent' }); // the human's answer: the head clears carrying «Enviada»
+  h.key('y');
+  await h.settle();
+  assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: null }], '«Enviada» alone is not a confirmation: no fold request');
+  await h.push(state(null, [], { notice: 'answered' })); // the producer's question_resolved
+  assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: null }, { pending: false, foldAfterMs: 3000 }],
+    'the confirmation asks for the fold, with the «Recibida» 3000 ms');
+  for (let i = 0; i < 6; i += 1) await h.push(state(null, [], { notice: 'answered' }));
+  h.advance(2000);
+  await h.push({ ...state(null, [], { notice: 'answered' }), ready_connections: 2 }); // an unrelated snapshot, same outcome
+  assert.equal(foldEvents(h).length, 2, 're-renders and unrelated snapshots never republish it');
+  assert.equal(foldEvents(h).filter(d => d.foldAfterMs !== null).length, 1, 'exactly one fold request per confirmed answer');
+});
+
+test('K3-11 (H6-b): once «Enviada» cleared the head, an expiry, a cancel, a decline or a problem outcome never folds', async () => {
+  for (const notice of ['expired', 'cancelled', 'human_cancelled', 'disconnected', 'rejected', 'ack_lost', 'outcome_unknown']) {
+    const h = boot(state(pA()));
+    await h.settle();
+    h.advance(1000);
+    h.host.reply = () => state(null, [], { notice: 'sent' });
+    h.key('y');
+    await h.settle();
+    await h.push(state(null, [], { notice }));
+    assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: null }],
+      `${notice}: not a confirmation — the idle notice-opened island keeps its inactivity fold`);
+  }
+});
+
+test('K3-11 (H6-c): a second question still pending means no fold on the first confirmation; the last one folds exactly once', async () => {
+  const h = boot(state(pA(), [pB()]));
+  await h.settle();
+  h.advance(1000);
+  h.host.reply = () => state(pB(), [], { notice: 'sent' }); // A answered: B is the head now
+  h.key('y');
+  await h.settle();
+  await h.push(state(pB(), [], { notice: 'answered' })); // A's own confirmation lands while B still waits
+  assert.deepEqual(foldEvents(h), [], 'something still waits: no fold, whatever the outcome word says');
+  h.advance(1000);
+  h.host.reply = () => state(null, [], { notice: 'sent' }); // B answered
+  h.key('y');
+  await h.settle();
+  await h.push(state(null, [], { notice: 'answered' })); // B's confirmation
+  assert.deepEqual(foldEvents(h), [{ pending: false, foldAfterMs: null }, { pending: false, foldAfterMs: 3000 }],
+    'the last confirmation publishes one cancellation and one fold request, never two of either');
+});
+
+test('K3-11 (H6-d): a boot replay of an old «answered» notice never asks for a fold', async () => {
+  const h = boot(state(null, [], { notice: 'answered' }));
+  await h.settle();
+  for (let i = 0; i < 3; i += 1) await h.push(state(null, [], { notice: 'answered' }));
+  h.advance(1000);
+  await h.push(state(null, [], { notice: 'answered' }));
+  assert.deepEqual(foldEvents(h), [], 'history, not a live answer: the page never saw this head, so it asks for nothing');
+});
+
 // ---- part 2: the real CSS in headless Chromium ------------------------------------------------------------------------------
 async function browserChecks() {
   const H = require('./island-geometry-harness.cjs');

@@ -58,7 +58,7 @@
   const stepEl = $('question-step'), stepHeader = $('question-step-header'), summaryEl = $('question-summary');
   const navEl = $('question-nav'), prevEl = $('question-prev'), primaryEl = $('question-primary');
   // structured answers: the wizard state for a questionnaire, the draft for a multi-select (both die with the question)
-  let wizard = null, multiDraft = N.newDraft(), structuredId = null;
+  let wizard = null, multiDraft = N.newDraft();
 
   let expiryTimer = null;
   function syncExpiryTimer() {
@@ -79,9 +79,27 @@
   // card is not read here: it is the host's own protected fact, and `auto_close_verdict` refuses the fold while it is live.
   const laneLive = s => !!s && s.available !== false && !!N.fromPending(s.pending);
   let mergedPending = null; // null until the first render: the boot state is not a transition
+  // K3-11/H6: the host clears the head and sets `notice = sent` in ONE locked section (src/transport.rs:137 commit_delivery,
+  // :142 notice = Sent) and only publishes `notice = answered` AFTER the producer's round trip (:1138-1140 Inbound::Resolved).
+  // The merged boolean therefore stops moving on «Enviada», and the confirmation — the only fact that asks for a fold — would
+  // never be published. So the confirmed answer is an edge of its own: it is named by the head it belongs to (`pendingHeadId`,
+  // the card the human was answering) and published exactly once per answer (`confirmedAnswer`), however many times the
+  // «Recibida» outcome re-renders.
+  let pendingHeadId = null;
+  let confirmedAnswer = undefined; // the answer whose confirmed fold request is already published (undefined = none yet)
   function publishPending(view) {
     const pending = laneLive(questionSnap) || laneLive(chatSnap);
-    if (pending === mergedPending) return;
+    if (pending && view && view.notification) pendingHeadId = view.notification.id;
+    if (pending === mergedPending) {
+      // The pending flag did not move. The ONE fact still missing is the confirmation of the answer that already cleared it:
+      // «Enviada» published a cancellation and «Recibida» — the same answer, a later snapshot — asks for the fold. Only an answer
+      // this page saw live counts (a boot replay of an old notice is history), and only once per answer.
+      if (pending || !pendingHeadId || !view || !view.outcome || view.outcome.outcome !== 'answered') return;
+      if (pendingHeadId === confirmedAnswer) return;
+      confirmedAnswer = pendingHeadId;
+      document.dispatchEvent(new CustomEvent('abito:asks-pending', { detail: { pending: false, foldAfterMs: OUTCOME_MS } }));
+      return;
+    }
     const boot = mergedPending === null;
     mergedPending = pending;
     if (boot) return; // nothing happened yet: a boot replay never asks for a fold
@@ -89,8 +107,11 @@
     // fold, with the confirmation's own 3 s. An expiry, a cancel, an agent closing its question or a problem outcome leaves an idle
     // notice-opened island to the inactivity fold it already has.
     const outcome = !pending && view && view.outcome ? view.outcome : null;
+    const confirmed = !!outcome && outcome.outcome === 'answered';
+    // a host that confirms without the intermediate «sent» render publishes the confirmation HERE: it counts as published
+    confirmedAnswer = confirmed ? pendingHeadId : undefined;
     document.dispatchEvent(new CustomEvent('abito:asks-pending', {
-      detail: { pending, foldAfterMs: outcome && outcome.outcome === 'answered' ? OUTCOME_MS : null },
+      detail: { pending, foldAfterMs: confirmed ? OUTCOME_MS : null },
     }));
   }
   // an ask answered from this card sends ONCE: the id is marked before the write and a second gesture sends nothing
