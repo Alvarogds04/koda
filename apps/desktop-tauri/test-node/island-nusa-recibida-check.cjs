@@ -2,7 +2,7 @@
 /* HU-075 «Recibida»: answering a question shows ONE clear confirmation in the Nusa notch (human, v0.3.0-preview.4:
    «cuando se la mando y manda recibido sale muy mal el UI UX»). Real layout (island-geometry-harness), dark and light, REAL mouse click.
    Pure parts live in island-nusa-takeover-check (takeoverTitle); this file measures what the human sees.
-   Tolerances: centre x ±2px, centre y ±3px; exit pixels: max channel diff <= 40 (the veil's own 0.4→0 opacity fade is still running, measured 28; a beige/white ghost panel is >100) over the former card's top band (the black notch is #000; the veil follows the island state). */
+   Tolerances: centre x ±2px, centre y ±3px; exit pixels: max LUMINANCE diff <= 40 (the veil's own 0.4→0 opacity fade is still running, measured 28; a beige/white ghost panel is >100) over the former card's top band (the black notch is #000; the veil follows the island state), leaving out the Koda sprites the page measured (the sheet animates). */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const H = require('./island-geometry-harness.cjs');
@@ -40,7 +40,15 @@ async function sequence(theme, pre = {}) {
     }
     // Koda painted: the same box with and without the sprite must differ (sampled while the outcome shows)
     const steady = await r.page.screenshot({ clip: { x: 0, y: 0, width: 752, height: 270 } });
-    return { rows, pendingH, firstAfter, steady, r: null };
+    // K3-15 T5a (measured 10-dic): the Inicio's Koda is not the only sprite on screen — the Abitobots rail lists the agent «Koda»,
+    // whose disc says the same character — so the pixel comparison leaves out EVERY sprite box the page really draws, measured here
+    // and never hardcoded (the canvas moved the Inicio Koda from x342..410 to x364..428, and a pinned box let its animated edge
+    // (18px) count as a ghost).
+    const sprites = await r.page.evaluate(() => [...document.querySelectorAll('.koda-sprite')]
+      .map(e => { const b = e.getBoundingClientRect(), s = getComputedStyle(e); return { l: b.left, t: b.top, r: b.right, b: b.bottom, vis: s.visibility, op: s.opacity }; })
+      .filter(x => x.r > x.l && x.b > x.t && x.vis !== 'hidden' && x.op !== '0')
+      .map(x => ({ l: x.l, t: x.t, r: x.r, b: x.b })));
+    return { rows, pendingH, firstAfter, steady, sprites, r: null };
   } finally { await r.close(); }
 }
 async function kodaPainted(theme) {
@@ -61,7 +69,7 @@ async function kodaPainted(theme) {
 (async () => {
   const bad = [];
   for (const theme of ['dark', 'light']) {
-    const { rows, pendingH, firstAfter, steady } = await sequence(theme);
+    const { rows, pendingH, firstAfter, steady, sprites } = await sequence(theme);
     const oc = rows.filter(x => x.q === 'outcome' && x.oc === 'answered' && x.state);
     assert.ok(oc.length >= 10, `${theme}: the «Recibida» outcome must show for a while (${oc.length} samples)`);
     // (1) the card spans the notch
@@ -94,8 +102,8 @@ async function kodaPainted(theme) {
     assert.ok(ex > 0, `${theme}: the outcome must end by itself`);
     for (const s of rows.slice(ex)) { if (s.qVis) { bad.push(`${theme}: #question still visible after the outcome (@${s.ms}ms)`); break; } if (s.askerDot) { bad.push(`${theme}: loose dot after the outcome`); break; } }
     // pixels: the former card region equals the steady Inicio (Koda/clock animate, so compare the card region right of the gutter, below the header)
-    const diff = await pixelDiff(firstAfter, steady, theme);
-    if (diff > 40) bad.push(`${theme}: first frame after exit differs from steady Inicio by ${diff} (max channel) in the former card's top band`);
+    const diff = await pixelDiff(firstAfter, steady, sprites);
+    if (diff > 40) bad.push(`${theme}: first frame after exit differs from steady Inicio by ${diff.toFixed(0)} (max luminance) in the former card's top band`);
     console.log(`  ${theme}: pending ${pendingH}, heights ${hs.join('→')}, ${oc.length} outcome samples, exit diff ${diff}`);
   }
   // (7) the other outcomes render the same centred word in the same full-width card
@@ -119,23 +127,31 @@ async function kodaPainted(theme) {
   console.log('island-nusa-recibida-check: ok');
 })().catch(e => { console.error('FAIL', e.message); process.exit(1); });
 
-// decode two PNG screenshots in a throwaway page canvas and return the max per-channel diff over the former card's top band (x 20..600, y 36..76: past the header, above the veil gradient), leaving out the Koda sprite's box
-async function pixelDiff(a, b, theme) {
+// decode two PNG screenshots in a throwaway page canvas and return the max LUMINANCE diff over the former card's top band (x 20..600, y 36..76:
+// past the header, above the veil gradient), leaving out the Koda sprite boxes the page measured
+async function pixelDiff(a, b, sprites) {
   const { chromium } = H.findPlaywright();
   const br = await chromium.launch(); const p = await br.newPage();
   try {
-    return await p.evaluate(async ([x, y]) => {
+    return await p.evaluate(async ([x, y, sp]) => {
       const load = u => new Promise(res => { const i = new Image(); i.onload = () => res(i); i.src = u; });
       const g = async u => { const i = await load(u); const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const t = c.getContext('2d'); t.drawImage(i, 0, 0); return t.getImageData(20, 36, 580, 40).data; };
       const A = await g('data:image/png;base64,' + x), B = await g('data:image/png;base64,' + y); let m = 0;
-      // welcome-home: Koda is centred in the Inicio (x344..408, y28..92), inside this band, and it animates (its frame changes every ~166 ms and an idle
-      // beat swaps the whole sheet row): compare everything EXCEPT its box (+2px), so the check still catches a ghost of the former card anywhere else.
+      // welcome-home: Koda animates (its frame changes every ~166 ms and an idle beat swaps the whole sheet row) and there is now more
+      // than one of it (the Inicio's and the rail's): compare everything EXCEPT the sprite boxes the page measured (+2px), so the check
+      // still catches a ghost of the former card anywhere else.
+      // K3-15 T5a (measured 10-dic): the difference is LUMINANCE, not each channel. The rail is drawn the very frame the take-over ends,
+      // and Chromium renders its text first with greyscale antialiasing and then with LCD subpixel antialiasing: 38 px of the static «K»
+      // of the rail moved by up to 82 per channel with the luminance within 23, which is a rasterisation artefact and never a ghost.
+      // A ghost is a PANEL (another colour and another lightness: a beige card over the black notch is >100 luminance), so the 40 ceiling
+      // keeps its power while the subpixel fringing cannot reach it.
+      const lum = (d, i) => 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
       for (let px = 0; px < A.length / 4; px++) {
         const cx = 20 + (px % 580), cy = 36 + Math.floor(px / 580);
-        if (cx >= 342 && cx <= 410 && cy >= 26 && cy <= 94) continue;
-        for (let k = 0; k < 4; k++) m = Math.max(m, Math.abs(A[px * 4 + k] - B[px * 4 + k]));
+        if (sp.some(k => cx >= k.l - 2 && cx <= k.r + 2 && cy >= k.t - 2 && cy <= k.b + 2)) continue;
+        m = Math.max(m, Math.abs(lum(A, px * 4) - lum(B, px * 4)));
       }
       return m;
-    }, [a.toString('base64'), b.toString('base64')]);
+    }, [a.toString('base64'), b.toString('base64'), sprites]);
   } finally { await br.close(); }
 }

@@ -298,7 +298,11 @@
     new MutationObserver(syncCanvasStates).observe(capsule, { attributes: true, attributeFilter: ['data-finanzas'] });
     // K3-15 T5a: a rail opened or closed is a card the page must draw again (632/760/504) — the state lives on the root, so the ONE
     // observer that already re-renders on a canvas change re-renders on this one too (no second reporter of island_shape).
-    new MutationObserver(syncRails).observe(capsule, { attributes: true, attributeFilter: ['data-left', 'data-right'] });
+    // T5a fix (10-dic, measured): `railsOn` ALSO depends on what takes the card AWAY — a take-over, a card, a question, the «Ver»
+    // list — and those attributes are written by other modules, so the observer watches them too: after a question the island kept
+    // the take-over's rails-less, full-width header (154..638, no rails) for 1.6 s in the Inicio until an unrelated event happened
+    // to re-render it (island-nusa-recibida-check saw that 484-wide header in the first frame after the outcome).
+    new MutationObserver(syncRails).observe(capsule, { attributes: true, attributeFilter: ['data-left', 'data-right', 'data-takeover', 'data-question', 'data-card', 'data-notice-list'] });
   }
   // the work area the card is clamped to is the window's own (screen.availHeight): when the screen changes, so does the card.
   // window.addEventListener, like every other listener in this file: the page runs in the WebView and in test VMs that stub only part of

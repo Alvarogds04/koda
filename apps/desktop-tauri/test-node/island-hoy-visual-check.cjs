@@ -260,19 +260,25 @@ function verify(name, m, { grown = true } = {}) {
       const sibling = after.props.find(x => x.id === B);
       assert.ok(sibling && sibling.approve && sibling.reject, 'the proposal that was not chosen keeps its pair');
       // K3-15 T10b correction, MEASURED: the section DOES re-sort a decided proposal — the daemon's next frame is pending-first, so the
-      // decided row sinks to the section's last slot and the other rises. Each row therefore moves exactly ONE slot: 91 px here (the
-      // 89 px `#hoy-props .hoy-row { min-height: 89px }` row plus the 2 px gap), 264 → 355 and 355 → 264. The SLOTS are what is pixel
-      // stable (264 stays 264), which is why a click at the same pixel still lands on the same slot and the guard can swallow it — the
-      // rows' order in this section is a real deviation, reported to the parent, and the bound below is that one slot.
+      // decided row sinks to the section's last slot and the other rises. K3-15 T5a (measured 10-dic): in the canvas the section is 224
+      // wide, so a target wraps to ONE or TWO lines (B3: it is never cut) and the rows are NOT equal height — the old «every row is 89»
+      // assumption was the wide notch's (the two rows measure 95 and 111 here). What R1-001 needs is pinned exactly instead:
+      //   (a) deciding a row changes NO row's height (the pair's 44px line is replaced by the settled word's own 44px line, never shrunk),
+      //   (b) the section keeps its top, and
+      //   (c) a row keeps its pixel unless the re-sort changed its SLOT — then it moves by the height of the rows it passed, at most one
+      //       whole row of the section (the tallest, 111) plus the 2 px gap: 113 measured, where the old pin was 91.5 = 89 + 2.
       assert.deepEqual(after.props.map(p => p.id).sort(), before.props.map(p => p.id).sort(), 'the same two rows stay in the section');
-      const SLOT_PX = 91.5; // measured 91.0 = one 89 px row + the 2 px gap: the narrowest bound that holds the re-sort and nothing more
-      after.props.forEach((p, i) => assert.ok(Math.abs(p.y - before.props[i].y) <= 0.5,
-        `slot ${i} of the section is pixel-stable (${before.props[i].y} → ${p.y})`));
-      for (const was of before.props) {
+      const beforeH = new Map(before.props.map(p => [p.id, p.h])), afterH = new Map(after.props.map(p => [p.id, p.h]));
+      for (const [id, h] of beforeH) assert.ok(Math.abs(afterH.get(id) - h) <= 0.5, `row ${id} keeps its own height when decided (${h} → ${afterH.get(id)})`);
+      assert.ok(Math.abs(after.props[0].y - before.props[0].y) <= 0.5, `the section keeps its top (${before.props[0].y} → ${after.props[0].y})`);
+      const ONE_ROW = Math.round(Math.max(...beforeH.values(), ...afterH.values()) + 2); // the tallest row + the section's own gap
+      before.props.forEach((was, i) => {
         const now = after.props.find(p => p.id === was.id);
         assert.ok(now, `row ${was.id} is still in the section`);
-        assert.ok(Math.abs(now.y - was.y) <= SLOT_PX, `row ${was.id} moves at most the one slot a re-sort can move it (${was.y} → ${now.y})`);
-      }
+        const resorted = !!after.props[i] && after.props[i].id !== was.id;
+        assert.ok(Math.round(Math.abs(now.y - was.y)) <= (resorted ? ONE_ROW : 0.5),
+          `row ${was.id} ${resorted ? `moves at most the one row the re-sort swapped (${ONE_ROW})` : 'keeps its pixel in its slot'} (${was.y} → ${now.y})`);
+      });
       assert.equal(await r.page.evaluate(id => window.__hoy.items.find(i => i.id === id).status, approveId), 'approved', 'the daemon-side store moved');
       assert.ok(after.focus && /hoy-row/.test(after.focus), `focus stays on the row that was decided (${after.focus})`);
       const live = await r.page.evaluate(() => document.getElementById('hoy-live').textContent);
@@ -400,11 +406,15 @@ function verify(name, m, { grown = true } = {}) {
         assert.ok(L.list.h >= 43, `${n}: the feed above keeps a visible row (${L.list.h})`);
         assert.ok(L.feedRows >= 1, `${n}: and really draws it (${L.feedRows} rows fully visible)`);
         assert.ok(L.list.bottom <= L.sec.y + 0.5, `${n}: the feed and the section never overlap (${L.list.bottom} > ${L.sec.y})`);
-        if (n === 2) {
-          assert.ok(L.scroll.sh <= L.scroll.ch + 0.5, `2: both proposals are fully visible, no scroll (${L.scroll.sh} in ${L.scroll.ch})`);
-        } else {
-          assert.ok(L.scroll.sh > L.scroll.ch, `${n}: more proposals scroll inside their own box (${L.scroll.sh} in ${L.scroll.ch})`);
-        }
+        // K3-15 T5a (measured 10-dic): in the canvas a proposal row is 95 (a one-line target) or 111 (two lines) — the pair keeps its 44px
+        // hit line UNDER the text, B3 never cuts a target and the 224px row wraps — so the 187px section holds ONE whole proposal and the
+        // rest scroll inside it: «2 fit with no scroll» was the 89px equal row of the wide notch (2x89 + 2 = 180 in 187), and it cannot hold
+        // any more. What the canvas does guarantee, and the notch's pin was standing in for, is ONE whole proposal visible with its pair, so
+        // every n scrolls and the FIRST proposal's pair is inside the section; what is visible must be reachable and what is not, must not be
+        // (asserted for each control right below).
+        assert.ok(L.scroll.sh > L.scroll.ch, `${n}: the proposals scroll inside their own box (${L.scroll.sh} in ${L.scroll.ch})`);
+        assert.ok(L.pair.length >= 2 && L.pair[0].inside && L.pair[0].bottom <= L.props.bottom + 0.5 && L.pair[1].bottom <= L.props.bottom + 0.5,
+          `${n}: and one whole proposal is visible with its pair (${JSON.stringify(L.pair.slice(0, 2).map(p => [p.y, p.bottom]))} in ${L.props.y}..${L.props.bottom})`);
         for (const b of L.pair) {
           if (!b.inside) { assert.ok(!b.reach, `${n}: a control scrolled out of the box is not reachable (${b.cy})`); continue; }
           assert.ok(b.reach, `${n}: a visible control receives the click`);

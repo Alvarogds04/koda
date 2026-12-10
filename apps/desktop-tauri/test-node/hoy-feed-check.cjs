@@ -76,6 +76,7 @@ const snapshot = page => page.evaluate(() => {
     wrong: [...li.querySelectorAll('[role]')].map(el => el.getAttribute('role')),
   });
   const list = sel => { const ul = document.querySelector(sel); return ul ? { tag: ul.tagName, role: ul.getAttribute('role'), name: ul.getAttribute('aria-label'),
+    top: box(ul).top, scrollTop: ul.scrollTop, // K3-15 T5a: a row's SLOT is its offset inside this list's own content, scroll discounted
     kids: [...ul.children].map(c => c.tagName), rows: [...ul.children].filter(c => c.classList.contains('hoy-row')).map(row) } : null; };
   const capsule = document.getElementById('capsule'), island = document.getElementById('island'), hoy = document.getElementById('hoy');
   const tabs = [...document.querySelectorAll('#hoy-tabs [role="tab"]')].map(t => ({ id: t.id, tab: t.dataset.tab, selected: t.getAttribute('aria-selected'),
@@ -211,7 +212,13 @@ const kindCount = (rows, kind) => rows.filter(r => r.kind === kind).length;
 
       await check('S9/L7: a demo decision acts on the fixture IN PLACE, says it is test data, and sends nothing to the host', async () => {
         const before = s.calls.filter(c => /^hoy_(approve|reject)$/.test(c.action || '')).length;
-        const was = s.secondary.props.rows[0];
+        const was = s.secondary.props.rows[0], wasList = s.secondary.props;
+        // K3-15 T5a (measured 10-dic): the section is 224 wide in the canvas, so its row (95 or 111 tall — the pair has its own 44px line
+        // under the text) is TALLER than the 187 px list that scrolls it, and the click itself scrolls the list to reach the button
+        // (scrollTop 0 → 23 measured): a PAGE coordinate cannot be the «slot» any more. The slot is the row's offset inside the list's own
+        // content — where it sits once the scroll is discounted — and that is exactly what R1-001 pins: nothing slides under the button
+        // that was just pressed.
+        const slot = (l, r) => Math.round((r.top - l.top + l.scrollTop) * 10) / 10;
         await page.locator('#hoy-props .hoy-row .hoy-approve').click();
         await page.waitForTimeout(300);
         s = await snapshot(page);
@@ -222,7 +229,7 @@ const kindCount = (rows, kind) => rows.filter(r => r.kind === kind).length;
         assert.ok(kept, 'with its decided state, in place');
         assert.equal(kept.pair.length, 0, 'and nothing more to press');
         assert.match(kept.sentence, /datos de prueba/, `and it still says it is test data (${kept.sentence})`);
-        assert.ok(Math.abs(kept.top - was.top) <= 0.5, `it did not move a pixel (${was.top} → ${kept.top})`);
+        assert.equal(slot(s.secondary.props, kept), slot(wasList, was), `it did not move a pixel in its list (${slot(wasList, was)} → ${slot(s.secondary.props, kept)})`);
         assert.match(s.live, /datos de prueba/i, `the change is announced as test data (${s.live})`);
         assert.ok(!/se ejecutó/.test(s.live), 'nothing claims a real run');
         assert.equal(s.calls.filter(c => /^hoy_(approve|reject)$/.test(c.action || '')).length, before, 'no decision verb left the page (the demo decides nothing in the daemon)');

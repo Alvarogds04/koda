@@ -789,6 +789,17 @@ html #capsule[data-phase="expanded"][data-rails="on"] #island :is(#notices, #eng
 .hoy-fix-btn::after { content: ""; position: absolute; inset: 8px 0; z-index: -1; border-radius: 14px; background: rgba(255,255,255,.12); }
 .hoy-fix-btn[aria-disabled="true"] { cursor: default; }
 .hoy-fix-btn:focus-visible { outline: 2px solid #fff; outline-offset: -8px; border-radius: 14px; }
+/* K3-15 T5a (S4 · S15/L19, measured 10-dic): the Hoy panel IS the 360 centre inset, so its row is 224 wide — and the pair does not fit
+   beside the text there: it took 158 of the 224 and left the body 12px, so the target wrapped to 352 and the row (377 tall) could not be
+   scrolled WHOLE inside its 187 list (island-hoy-visual-check: a row below the fold must be reached by the list that scrolls it). A
+   proposal row wraps its pair under the text, the same idiom as an error's two actions above: S4's «pegado a lo que va a decidir» is
+   the line directly under the target, and the row is a couple of lines tall again.
+   R1-001: the pair's line is 44 (the island's hit ring) and the settled word takes that SAME line — 44 tall, wrapping inside it — so a
+   pending row and a decided one are the same height for any target length and the section's slots never move. */
+.hoy-row[data-kind="proposal"] { flex-wrap: wrap; align-items: flex-start; }
+.hoy-row[data-kind="proposal"] .hoy-glyph { margin-top: 2px; }
+.hoy-row[data-kind="proposal"] :is(.hoy-acts, .hoy-state) { flex: 1 1 100%; min-height: 44px; }
+.hoy-row[data-kind="proposal"] .hoy-state { white-space: normal; }
 #hoy-empty { flex: none; margin: 0; padding: 10px; border-radius: 10px; background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; font-size: 12px; color: rgba(255,255,255,.62); text-align: center; }
 #hoy-foot { flex: none; margin: 0; min-height: 14px; font-size: 12px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #hoy-foot[hidden], #hoy-empty[hidden], #hoy-problem[hidden], #hoy-demo[hidden], #hoy-secondary[hidden], #hoy-fix-note[hidden] { display: none; }

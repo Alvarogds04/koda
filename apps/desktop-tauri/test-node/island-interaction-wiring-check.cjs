@@ -264,8 +264,12 @@ function engagementFixture(openOnHover, options) {
     seed(state) {
       snapshotState = { ...snapshotState, state };
       for (const fn of desktopHandlers) fn(snapshotState);
-      byId.get('capsule').dataset.phase = state === 'expanded' ? 'expanded' : 'compact';
+      // K3-15 T5a: the page derives `data-phase` from its OWN spring (island.js render), and this VM stubs requestAnimationFrame, so a
+      // render publishes «compact» whatever the fake host says — the spring never lands here. The fake host therefore has the LAST word on
+      // the phase, AFTER the page has reacted to the state change (a real spring settles on this same value; island-canvas-check measures
+      // the landing in real Chromium). The published `data-view`/`data-rails` still come from the page's own render.
       for (const o of observers) o.cb([]);
+      byId.get('capsule').dataset.phase = state === 'expanded' ? 'expanded' : 'compact';
     },
     enter() { hovering = true; byId.get('capsule').fire('pointerenter', pointer({ type: 'pointerenter' })); byId.get('island').fire('pointerenter', pointer({ type: 'pointerenter' })); },
     leave() { hovering = false; byId.get('capsule').fire('pointerleave', pointer({ type: 'pointerleave' })); byId.get('island').fire('pointerleave', pointer({ type: 'pointerleave' })); },
