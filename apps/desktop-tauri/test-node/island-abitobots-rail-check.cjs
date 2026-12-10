@@ -514,7 +514,9 @@ const appRows = cells => {
         await page.evaluate(() => document.getElementById('abitobots-rail').style.setProperty('--ab-visible', '3'));
         await page.waitForTimeout(200);
         const three = await probe(page);
-        assert.equal(three.scroll.maxH, '156px', `the same property clamps three rows (${three.scroll.maxH})`);
+        // R2-001 (native review of 952ed44): the gaps are DERIVED from the same number (n rows hold n-1 of them), so the
+        // three-row clamp is 3*50 + 2*2, not the old 3*50 + 3*2 that re-typed the four-row gap count.
+        assert.equal(three.scroll.maxH, '154px', `the same property clamps three rows (${three.scroll.maxH})`);
         assert.ok(three.items[2].item.b <= three.scroll.b + 1, `the third row is the last one inside the clamp (${three.items[2].item.b} vs ${three.scroll.b})`);
         assert.ok(three.items[3].item.t >= three.scroll.b - 1, `the fourth row is past it (${three.items[3].item.t} vs ${three.scroll.b})`);
         await page.evaluate(() => document.getElementById('abitobots-rail').style.removeProperty('--ab-visible'));

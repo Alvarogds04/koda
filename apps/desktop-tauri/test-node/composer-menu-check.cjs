@@ -818,6 +818,103 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       await page.waitForTimeout(150);
       await clearDraft();
     });
+
+    // ══ Native review of 952ed44: the keys the search field and the picker own ═════════════════════════════════════════
+    const submits = () => page.evaluate(() => (window.__allCalls || []).filter(c => c.cmd === 'chat_action' && c.payload && c.payload.action === 'submit').map(c => c.payload.text));
+    // the field of the «Abitobot ›» panel, emptied through its own event (the panel repaints from the page's search)
+    const emptyFind = () => page.evaluate(() => { const f = document.querySelector('#composer-menu .pm-find'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })); });
+    // a settled, ready engine: this check really SENDS a draft, and the page refuses to send while the last turn is in flight
+    const readyEngine = async () => {
+      await page.evaluate(() => window.__emit('chat:state', { conversation_id: 'c-1', availability: { state: 'ready', message: '' }, active_turn: null, turns: [] }));
+      await page.waitForTimeout(250);
+    };
+
+    await check('R1-001: Enter in the bot search with NO result never submits the draft — the form is not implicitly sent', async () => {
+      await clearDraft();
+      await readyEngine();
+      await page.click('#chat-input');
+      await page.keyboard.type('un borrador válido');
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => document.getElementById('chat-send').disabled), false, 'the draft is sendable, so an implicit submit would really send it');
+      await page.evaluate(() => { window.__allCalls = []; });
+      await openBotPanel();
+      await page.keyboard.type('zzz');
+      await page.waitForTimeout(250);
+      let s = await pick();
+      assert.equal(s.panel.none.hidden, false, 'the filter matches nothing, so there is no option to take');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(400);
+      assert.deepEqual(await submits(), [], 'Enter in the search field must not send the chat draft');
+      s = await pick();
+      assert.equal(s.menu.hidden, false, 'the menu stays open');
+      assert.equal(s.input.value, 'un borrador válido', 'and the draft is untouched');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+      await clearDraft();
+    });
+
+    await check('R3-001: Space typed in the bot search lands IN the field (a two-word filter is typeable)', async () => {
+      await openBotPanel();
+      await page.keyboard.type('nutri cion');
+      await page.waitForTimeout(250);
+      const s = await pick();
+      assert.equal(s.panel.find.value, 'nutri cion', 'the field keeps every character, the space included');
+      await emptyFind();
+      await page.waitForTimeout(150);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+    });
+
+    await check('R3-002/R4-001: with the picker out, Shift+Enter adds a line (no acceptance) and Enter still takes the bot', async () => {
+      await clearDraft();
+      await page.click('#chat-input');
+      await page.keyboard.type('dale @');
+      await page.waitForTimeout(250);
+      let s = await pick();
+      assert.equal(s.picker.hidden, false, 'the picker is out with every bot');
+      assert.ok(s.picker.rows.length > 0, 'and it has rows to take');
+      await page.evaluate(() => { window.__allCalls = []; });
+      await page.keyboard.down('Shift');
+      await page.keyboard.press('Enter');
+      await page.keyboard.up('Shift');
+      await page.waitForTimeout(300);
+      s = await pick();
+      assert.equal(s.input.value, 'dale @\n', `Shift+Enter adds a line, it never accepts (got «${JSON.stringify(s.input.value)}»)`);
+      assert.equal(s.picker.hidden, true, 'the token ended with the newline, so no picker is left behind');
+      assert.deepEqual(await submits(), [], 'and nothing was sent');
+      await clearDraft();
+      await page.click('#chat-input');
+      await page.keyboard.type('dale @fin');
+      await page.waitForTimeout(250);
+      s = await pick();
+      assert.deepEqual(s.picker.rows.map(r => r.id), ['finanzas'], 'the token narrows the list');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      s = await pick();
+      assert.equal(s.input.value, 'dale @finanzas ', `Enter still takes the active bot (got «${s.input.value}»)`);
+      assert.equal(s.picker.hidden, true, 'and the picker closes');
+      await clearDraft();
+    });
+
+    await check('R3-002/R4-001: with NO matching bot the picker never swallows Enter — the draft goes on the FIRST press', async () => {
+      await clearDraft();
+      await readyEngine();
+      await page.click('#chat-input');
+      await page.keyboard.type('hola @zzz');
+      await page.waitForTimeout(250);
+      let s = await pick();
+      assert.equal(s.picker.hidden, false, 'the picker is out');
+      assert.deepEqual(s.picker.rows, [], 'with nothing matching');
+      await page.evaluate(() => { window.__allCalls = []; });
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(600);
+      s = await pick();
+      assert.deepEqual(await submits(), ['hola @zzz'], 'the FIRST Enter sends the draft');
+      assert.equal(s.picker.hidden, true, 'and no picker is left behind');
+      await clearDraft();
+    });
   } finally { await r.close(); }
 
   console.log(`\ncomposer-menu-check: ${passed} passed, ${failures.length} failed`);

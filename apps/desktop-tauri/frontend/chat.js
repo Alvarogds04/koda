@@ -1260,11 +1260,15 @@
         event.preventDefault();
         return;
       }
-      if (key === 'Enter' || key === 'Tab') {
+      if ((key === 'Enter' || key === 'Tab') && mentions.rows.length > 0 && !event.shiftKey) {
+        // R3-002/R4-001 (native review of 952ed44): the picker only owns the key when there IS an option to take and the
+        // key is not modified. Shift+Enter is a newline, never an acceptance, and with no matching bot the picker never
+        // swallows Enter (the draft went out on the second press): it steps aside and the draft's own Enter runs below.
         event.preventDefault();
         acceptMention();
         return;
       }
+      if (key === 'Enter' && !event.shiftKey) closeMentions(); // nothing to take: no key is swallowed here
       if (key === 'Escape') {
         event.preventDefault();
         event.stopPropagation(); // the island's own Escape (leave the field) never runs behind it

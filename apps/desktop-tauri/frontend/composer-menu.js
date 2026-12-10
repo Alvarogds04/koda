@@ -342,9 +342,11 @@
         const panel = panelRow ? panelEl() : null;
         const find = panel ? panel.querySelector('.pm-find') : null;
         if (panel && find && doc.activeElement === find && key === 'Enter') {
+          // R1-001 (native review of 952ed44): the field lives INSIDE the chat's form, so Enter is cancelled here ALWAYS —
+          // with no option to take (a filter that matches nothing) the browser would otherwise implicitly submit the draft.
+          event.preventDefault();
           const active = panelOptions().find(option => option.getAttribute('aria-selected') === 'true');
           if (!active) return;
-          event.preventDefault();
           pickOption(active, panel);
           return;
         }
