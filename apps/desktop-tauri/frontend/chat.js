@@ -1260,10 +1260,11 @@
         event.preventDefault();
         return;
       }
-      if ((key === 'Enter' || key === 'Tab') && mentions.rows.length > 0 && !event.shiftKey) {
-        // R3-002/R4-001 (native review of 952ed44): the picker only owns the key when there IS an option to take and the
-        // key is not modified. Shift+Enter is a newline, never an acceptance, and with no matching bot the picker never
-        // swallows Enter (the draft went out on the second press): it steps aside and the draft's own Enter runs below.
+      // R4-001 (native review of 952ed44): ONLY an unmodified key is the picker's. Any modifier (Shift, Ctrl, Alt, Meta)
+      // leaves Enter/Tab to its own job: Shift+Enter is a newline, Shift+Tab moves the focus back, and a modified Enter
+      // never takes a suggestion — it falls through to the draft's own handling, exactly as it does with no picker out.
+      const modified = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+      if ((key === 'Enter' || key === 'Tab') && mentions.rows.length > 0 && !modified) {
         event.preventDefault();
         acceptMention();
         return;

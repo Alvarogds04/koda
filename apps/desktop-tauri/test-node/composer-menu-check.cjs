@@ -915,6 +915,35 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(s.picker.hidden, true, 'and no picker is left behind');
       await clearDraft();
     });
+
+    await check('R4-001: only an UNMODIFIED Enter/Tab takes a mention — Ctrl/Alt/Meta+Enter and Shift+Tab never accept', async () => {
+      // the draft cannot be sent (no ready engine), so the field keeps its text and a fall-through is observable
+      await page.evaluate(() => window.__emit('chat:state', { conversation_id: 'c-1', availability: { state: 'unavailable', message: 'Sin motor.' }, active_turn: null, turns: [] }));
+      await page.waitForTimeout(250);
+      await page.evaluate(() => { window.__submits = 0; document.addEventListener('submit', () => { window.__submits += 1; }, true); });
+      const openMention = async () => { await clearDraft(); await page.click('#chat-input'); await page.keyboard.type('dale @fin'); await page.waitForTimeout(250); };
+      for (const mod of ['Control', 'Alt', 'Meta']) {
+        await openMention();
+        const before = await page.evaluate(() => window.__submits);
+        await page.keyboard.press(mod + '+Enter');
+        await page.waitForTimeout(300);
+        const s = await pick();
+        assert.equal(s.input.value, 'dale @fin', `${mod}+Enter never takes the suggestion (got «${s.input.value}»)`) ;
+        assert.equal(await page.evaluate(() => window.__submits), before + 1, `${mod}+Enter is not swallowed: it falls through to the draft's own Enter`);
+      }
+      await openMention();
+      await page.keyboard.press('Shift+Tab');
+      await page.waitForTimeout(250);
+      let s = await pick();
+      assert.equal(s.input.value, 'dale @fin', 'Shift+Tab never takes the suggestion');
+      assert.notEqual(await page.evaluate(() => document.activeElement && document.activeElement.id), 'chat-input', 'a modified Tab keeps its own job: the focus moves back');
+      await openMention();
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      s = await pick();
+      assert.equal(s.input.value, 'dale @finanzas ', `an unmodified Enter still takes the active bot (got «${s.input.value}»)`) ;
+      await clearDraft();
+    });
   } finally { await r.close(); }
 
   console.log(`\ncomposer-menu-check: ${passed} passed, ${failures.length} failed`);
