@@ -1,9 +1,10 @@
 'use strict';
 /* welcome-minikodas (odd/tasks/welcome-minikodas.md S1-S3, S6; artboard design/koda-bienvenida/10-koda-botones-a-los-lados.html, comment m8eankv9):
-   with apps connected the Inicio is three columns: the actions (Chat, Agentes, Avisos) on the LEFT, Koda centred with its state text, and the apps /
-   minikodas on the RIGHT, at most 5 per row, every row centred in the right column; more than 5 wraps to a new centred row inside the card
-   (K3-15 T10b/S15: the island no longer grows 70 per row up to 290 — every state is the canvas, 504x460). Real layout, real clicks. Cards are
-   registered from the page (the same contract gmail/github/calendar use). */
+   with apps connected the Inicio is one row of the actions (Chat, Agentes, Avisos) on the LEFT and Koda centred with its state text, and the apps /
+   minikodas wrap into their own CENTRED rows UNDER Koda — at most 5 per row (K3-15 T5a, human 10-dic: the centre is the canvas' 360, so the room
+   right of Koda is 57px, one disc of five; the earlier layout put the rows on the right of a 504-wide Inicio). More than 5 wraps to another centred
+   row inside the card. K3-15 T10b/S15: the island no longer grows 70 per row up to 290 — every state is the canvas, 504x460. Real layout, real
+   clicks. Cards are registered from the page (the same contract gmail/github/calendar use). */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-welcome-minikodas-check: no playwright — NOT a pass'); process.exit(0); }
@@ -33,7 +34,8 @@ const rowsOf = apps => { const m = new Map(); for (const a of apps) { const k = 
     assert.equal(m.apps.length, 3, 'three minikodas drawn: ' + JSON.stringify(m.apps.map(a => a.label)));
     const kx = (m.island.l + m.island.r) / 2;
     assert.ok(Math.abs(m.koda.cx - kx) <= 3, `Koda stays centred ${m.koda.cx} vs ${kx}`);
-    for (const a of m.apps) assert.ok(a.l > m.koda.r + 8, `S1: «${a.label}» is on the RIGHT of Koda (${a.l} vs ${m.koda.r})`);
+    // K3-15 T5a (human 10-dic «Minikodas debajo de Koda»): the rows live UNDER Koda, centred, never beside it.
+    for (const a of m.apps) assert.ok(a.t >= m.koda.b - 1, `S1: «${a.label}» is BELOW Koda (${a.t} vs Koda's bottom ${m.koda.b})`);
     assert.deepEqual(m.dock.map(d => d.label), ['Conversar con Koda', 'Agentes', 'Avisos'], 'S2: the three actions stay');
     for (const d of m.dock) assert.ok(d.r < m.koda.l - 8, `S2: «${d.label}» is on the LEFT of Koda (${d.r} vs ${m.koda.l})`);
     assert.equal(rowsOf(m.apps).length, 1, 'three fit one row');

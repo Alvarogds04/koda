@@ -281,10 +281,24 @@
     composerMenuOpen = open; finanzasOpen = page;
     render();
   }
+  /** K3-15 T5a (S1 · S15/L19): the width of the rail state, from the ONE model that owns the three columns (island-rails.js) —
+   *  72|360|72 = 504 at rest, 632 with one rail open, 760 with both. It is the same state the mount publishes as --rail-left /
+   *  --rail-right, so the drawn card and the columns it draws can never disagree. */
+  function railCard() {
+    const R = window.AbitoIslandRails;
+    const w = R && typeof R.railWidths === 'function' ? R.railWidths({ left: capsule.dataset.left, right: capsule.dataset.right }).width : CANVAS.w;
+    return Number.isFinite(w) && w > 0 ? w : CANVAS.w;
+  }
+  /** K3-15 T5a: a rail opened or closed is a card the page must draw again (632/760/504), and a wider card needs its scale
+   *  re-bounded (a 760 card at the 1.074 ceiling would be 816 in a 792 window). One function for the ONE observer below. */
+  function syncRails() { render(); applyIslandSize(lastIslandSize); }
   if (typeof MutationObserver === 'function') {
     const menuEl = $('composer-menu');
     if (menuEl) new MutationObserver(syncCanvasStates).observe(menuEl, { attributes: true, attributeFilter: ['hidden'] });
     new MutationObserver(syncCanvasStates).observe(capsule, { attributes: true, attributeFilter: ['data-finanzas'] });
+    // K3-15 T5a: a rail opened or closed is a card the page must draw again (632/760/504) — the state lives on the root, so the ONE
+    // observer that already re-renders on a canvas change re-renders on this one too (no second reporter of island_shape).
+    new MutationObserver(syncRails).observe(capsule, { attributes: true, attributeFilter: ['data-left', 'data-right'] });
   }
   // the work area the card is clamped to is the window's own (screen.availHeight): when the screen changes, so does the card.
   // window.addEventListener, like every other listener in this file: the page runs in the WebView and in test VMs that stub only part of
@@ -298,7 +312,30 @@
     // island is settled at its DISC size, which is what the compact CSS and the Koda sprite's centring key on.
     const settledCompact = p < 0.001 && q.x < 0.001;
     if ((capsule.dataset.compactDisc === 'true') !== settledCompact) capsule.dataset.compactDisc = String(settledCompact);
-    const w = lerp(compactW, lerp(OVERVIEW.w, CHAT.w, q.x), p);
+    // M1 semantics unchanged: expanded as soon as the island reached it
+    // (spring overshoot included); the chat is a VIEW of the expanded phase.
+    // #439: the settled phase latches while an animation runs — the spring's
+    // overshoot dip used to toggle expanded/expanding (and compact/collapsing)
+    // per frame, which re-applied every delayed view rule and re-fired the
+    // capsule observers mid-resize: the navigation flashes. See O.viewPhase.
+    const landed = mode !== 'idle'
+      ? (target === 1 && p >= 1 ? 'expanded' : target === 0 && p <= 0 ? 'compact' : null)
+      : null;
+    if (mode === 'idle') settledPhase = null;
+    else if (landed) settledPhase = landed;
+    const phase = O.viewPhase(p, target, mode, settledPhase);
+    const view = q.target === 1 ? 'chat' : noticeLane && noticeLane.view === 'notices' ? 'notices' : 'overview';
+    // K3-15 T5a (S1 · S15/L19): the rails own the card's columns in ONE state — the expanded overview with no card, no question and no
+    // take-over — and the SAME flag is published as data-rails so the stylesheet, the card and the native input region cannot
+    // disagree. There the card is the canvas' three columns (island-rails.js owns the tracks: 72|360|72 = 504 at rest, 632 with one
+    // rail open, 760 with both); anywhere else it is the rest canvas. The rail state is the page's own (data-left / data-right).
+    const railsOn = phase === 'expanded' && view === 'overview' && !cardShown && !questionShown && !noticeLane && !capsule.dataset.takeover
+      && capsule.dataset.noticeList !== 'open'; // the «Ver» list is a full-card overlay of its own: it owns the card, rails included
+    const ovW = railsOn ? railCard() : CANVAS.w;
+    if (capsule.dataset.rails !== (railsOn ? 'on' : 'off')) capsule.dataset.rails = railsOn ? 'on' : 'off';
+    if (capsule.dataset.view !== view) capsule.dataset.view = view;
+    if (capsule.dataset.phase !== phase) capsule.dataset.phase = phase;
+    const w = lerp(compactW, lerp(ovW, CHAT.w, q.x), p);
     const compactClayX = COMPACT.clayX;
     // K3-15 T10b (S15): ONE card height per state — the canvas, the «+» menu (520) or an Abitobot's page (540), clamped to the room
     // the work area leaves (floor 240) exactly like geometry::clamp_card_height. Nothing here grows with its content.
@@ -370,8 +407,6 @@
       if (at) { badge.style.left = at.left + 'px'; badge.style.top = at.top + 'px'; }
     }
     if (capsule.dataset.edge !== edge) capsule.dataset.edge = edge;
-    const view = q.target === 1 ? 'chat' : noticeLane && noticeLane.view === 'notices' ? 'notices' : 'overview';
-    if (capsule.dataset.view !== view) capsule.dataset.view = view;
     const home = $('home-tab');
     // Coucou: the home tab is lit only on the overview itself, not behind an approval or a question card
     const homeOn = q.target === 0 && !noticeLane && !cardShown && !questionShown ? 'true' : 'false';
@@ -379,19 +414,6 @@
     const chatTab = $('open-chat');
     if (chatTab && chatTab.getAttribute('aria-pressed') !== (q.target === 1 ? 'true' : 'false'))
       chatTab.setAttribute('aria-pressed', q.target === 1 ? 'true' : 'false');
-    // M1 semantics unchanged: expanded as soon as the island reached it
-    // (spring overshoot included); the chat is a VIEW of the expanded phase.
-    // #439: the settled phase latches while an animation runs — the spring's
-    // overshoot dip used to toggle expanded/expanding (and compact/collapsing)
-    // per frame, which re-applied every delayed view rule and re-fired the
-    // capsule observers mid-resize: the navigation flashes. See O.viewPhase.
-    const landed = mode !== 'idle'
-      ? (target === 1 && p >= 1 ? 'expanded' : target === 0 && p <= 0 ? 'compact' : null)
-      : null;
-    if (mode === 'idle') settledPhase = null;
-    else if (landed) settledPhase = landed;
-    const phase = O.viewPhase(p, target, mode, settledPhase);
-    if (capsule.dataset.phase !== phase) capsule.dataset.phase = phase;
   }
 
   function tick(now) {
@@ -869,16 +891,19 @@
     if (interaction) { const why = interaction.snapshot().why; if (capsule.dataset.autoClose !== why) capsule.dataset.autoClose = why; }
     paintPin();
   }
-  // HU-057 S9: S/M/L/Auto. The scale is AbitoNusa.sizeScale(setting, work-area width) published as --nusa-size on #capsule
-  // (the expanded notch scales as one piece, origin top-centre). The native window is 792x580 and the rest canvas 504 wide (K3-15 T10b;
-  // the widest canvas is 760 with both rails open, T5), so anything above 792/504 is clamped here; the model bounds the HEIGHT too
-  // (k <= 580/540, the tallest canvas state), because the scaled card must fit the window it is drawn in either way
-  // (geometry::ISLAND_WINDOW is untouched).
+  // HU-057 S9: S/M/L/Auto. The scale is AbitoNusa.sizeScale(setting, work-area width, 0, the drawn card's width) published as --nusa-size on
+  // #capsule (the expanded card scales as one piece, origin on its anchored edge).
+  // K3-15 T10b: the native window is 792x580 and the model bounds BOTH axes — k <= 580/540 (the tallest canvas state), and
+  // K3-15 T5a: k * card <= 792 too, so a 760 card with both rails open can never be scaled out of the window (it is 760 x 1.04 at
+  // most); the rest canvas keeps the 1.074 ceiling it measured with. geometry::ISLAND_WINDOW is untouched.
   const NUSA_MAX_SCALE = 792 / 504;
+  let lastIslandSize = 'auto';
   function applyIslandSize(setting) {
     const N = window.AbitoNusa; if (!N || !capsule) return;
+    lastIslandSize = N.SIZES.some(x => x.id === setting) ? setting : 'auto';
     const area = (window.screen && Number(window.screen.availWidth)) || 0;
-    const k = Math.min(N.sizeScale(N.SIZES.some(x => x.id === setting) ? setting : 'auto', area, 0), NUSA_MAX_SCALE);
+    const drawnW = island && island.clientWidth > 0 ? Math.max(CANVAS.w, island.clientWidth) : CANVAS.w;
+    const k = Math.min(N.sizeScale(lastIslandSize, area, 0, drawnW), NUSA_MAX_SCALE);
     setVar(capsule, '--nusa-size', String(+k.toFixed(4)));
   }
   function applyInteractionPrefs(p) {

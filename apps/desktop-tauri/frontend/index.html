@@ -52,9 +52,13 @@
   <script defer src="island-nusa.js"></script>
   <script defer src="island-nusa-bodies.js"></script>
   <script defer src="island-nusa-mount.js"></script>
-  <!-- K3-15 T1 (S1/S3): the two rails of the island and the fold to Koda. The pure model first (it takes its widths from
-       island-layout.js, so it loads after it), then its mount. No host verb is added: the fold is the same
-       window.desktop.close / .expand the header and Escape already use. -->
+  <!-- K3-15 T5a (S1/L16, ODD L16): the Abitobots slice imported verbatim from bca0437 (PROVENANCE in island-abitobots-mount.js).
+       The MODEL first — it is the ONE source of the Abitobots list the island's left rail is drawn from (island-rails-mount.js).
+       Its own K3-12 view (island-abitobots-mount.js) is imported with it and stays inert until that view (#bots) exists. -->
+  <script defer src="island-abitobots.js"></script>
+  <!-- K3-15 T1 (S1/S3) · T5a: the two rails of the island and the fold to Koda. The pure model first (the canvas' 72|360|200
+       tracks live in it), then its mount. No host verb is added: the fold is the same window.desktop.close / .expand the
+       header and Escape already use. -->
   <script defer src="island-rails.js"></script>
   <script defer src="island-rails-mount.js"></script>
   <!-- K3-15 T6 (S8): the Abitobot page (Finanzas). Its own entry point, no host verb and no rail: T5 wires the click. -->
@@ -188,15 +192,29 @@
           <button id="nusa-tab-avisos" type="button" role="tab" data-tab="avisos" aria-selected="false" aria-label="Avisos" tabindex="-1"><i class="nd"></i><span class="ni" aria-hidden="true"></span></button>
         </div>
       </section>
-      <!-- K3-15 T1 (S1 · S3): the island's rails. Two real buttons fold the left column (the status/Minikodas rail) and the
-           right one (the blobs/queue rail), and the third folds the whole island to Koda. The state lives on #capsule as
-           data-left / data-right (open|min) and data-fold (on|off); the keys are [ ] \ (island-rails.js is the model,
-           island-rails-mount.js paints). Labels are accessible names only (S11): the icons come from the header's closed
-           registry and the counters are the island's own (AbitoIslandLayout.statusCounts), drawn only when N > 0. -->
+      <!-- K3-15 T1 (S1 · S3) · T5a (S1/L16/L19): the island's two rails ARE the canvas' three columns — left 72|200 (Abitobots),
+           centre 360, right 72|200 (the queue) — so the card is 504 at rest, 632 with one rail open and 760 with both. Each rail is a
+           real column: the toggle of each one lives in its own header, the fold in the queue's foot (the design's action cluster), and
+           the Abitobots list (#abitobots-list) is drawn by island-rails-mount.js from the ONE model (window.AbitoBots, the file
+           imported verbatim from bca0437) — no second list, no second face, no second count. The state lives on #capsule as
+           data-left / data-right (open|min) and data-fold (on|off); the keys are [ ] \ (island-rails.js is the model). Labels are
+           accessible names only (S11): the icons come from the header's closed registry and the toggles' counters are the island's
+           own (AbitoIslandLayout.statusCounts), drawn only when N > 0. -->
       <div id="island-rails" role="group" aria-label="Barras de la isla">
-        <button id="rail-left" class="rail-btn" type="button" aria-controls="col-status" aria-expanded="true" aria-label="Minimizar Minikodas"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-left-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
-        <button id="rail-fold" class="rail-btn" type="button" aria-expanded="true" aria-label="Minimizar todo a Koda"><span class="ico" data-cc-icon="chevronUp"></span></button>
-        <button id="rail-right" class="rail-btn" type="button" aria-controls="blobs" aria-expanded="true" aria-label="Minimizar la cola"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-right-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+        <div id="abitobots-rail" class="island-rail" aria-label="Minikodas">
+          <div class="rail-top">
+            <button id="rail-left" class="rail-btn" type="button" aria-controls="abitobots-rail" aria-expanded="true" aria-label="Minimizar Minikodas"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-left-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+          </div>
+          <div id="abitobots-list" class="rail-list"></div>
+        </div>
+        <div id="queue-rail" class="island-rail" aria-label="Cola">
+          <div class="rail-top">
+            <button id="rail-right" class="rail-btn" type="button" aria-controls="queue-rail" aria-expanded="true" aria-label="Minimizar la cola"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-right-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+          </div>
+          <div class="rail-foot">
+            <button id="rail-fold" class="rail-btn" type="button" aria-expanded="true" aria-label="Minimizar todo a Koda"><span class="ico" data-cc-icon="chevronUp"></span></button>
+          </div>
+        </div>
       </div>
       <!-- K2-13 T6b-1 «Hoy» + K3-15 T7 (S9/S10 · ODD L7/L9): the island's day. It is a SIBLING of #nusa — the notch keeps its
            own three-tab pager — and shows only in the idle expanded overview. S9 (human, 6-dic): «me gustaría más que la

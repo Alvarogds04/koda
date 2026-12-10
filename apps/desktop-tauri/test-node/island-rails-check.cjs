@@ -1,9 +1,10 @@
 'use strict';
-/* K3-15 T1 (S1 · S3 · S11 · S13): the island's two rails and the fold to Koda, driven through the PUBLIC UI — real keys
+/* K3-15 T1 (S1 · S3 · S11 · S13) + T5a (human 10-dic): the island's two rails and the fold to Koda, driven through the PUBLIC UI — real keys
    and real clicks in a real Chromium on the real index.html + css + scripts — and never through internal storage: the
    state is read from #capsule's data-* attributes and from the controls' a11y attributes, so every assertion here is
    something a person or a screen reader would notice on the screen.
-   S1  three columns with two minimizable rails; keys `[` (left) `]` (right) `\` (fold to Koda)
+   S1  the canvas' three columns (Abitobots 72|200 · centro 360 · cola 72|200) with two minimizable rails; keys `[` (left) `]` (right) `\` (fold to Koda).
+       L19: the REST card is 504x460 with BOTH rails at their 72 minimum, so `min` is the state a fresh island is in and `open` is 200.
    S3  the counter rides the icon's top-right corner and nothing is drawn at 0, while the accessible name keeps the
        number (the 24px discs keep the recorded decision: count in the accessible name, no badge on the disc)
    S11 no decorative copy: the new controls are icon + accessible name only
@@ -46,19 +47,20 @@ const foldNotOurs = async (page, why) => {
     try {
       await test('S1: the left rail, the right rail and the fold are buttons inside the island, each with its accessible name', async () => {
         const island = await box(r, '#island');
-        for (const [sel, label] of [['#rail-left', 'Minimizar Minikodas'], ['#rail-right', 'Minimizar la cola'], ['#rail-fold', 'Minimizar todo a Koda']]) {
+        for (const [sel, label] of [['#rail-left', 'Ampliar Minikodas'], ['#rail-right', 'Ampliar la cola'], ['#rail-fold', 'Minimizar todo a Koda']]) {
           const b = await box(r, sel);
           assert.ok(b && b.shown, `${sel} is on screen`);
           // the rails carry their counter in the accessible name (S3), so the design's words are the name's beginning
           assert.match(await page.getAttribute(sel, 'aria-label'), new RegExp(`^${label}( · \\d+ (activa|activas|espera|esperan))?$`), `${sel} says «${label}»`);
-          assert.equal(await page.getAttribute(sel, 'aria-expanded'), 'true', `${sel} starts expanded`);
+          // L19: a fresh island is the canvas' rest card, i.e. both rails already at their 72 minimum (the fold is not folded)
+          assert.equal(await page.getAttribute(sel, 'aria-expanded'), sel === '#rail-fold' ? 'true' : 'false', `${sel} starts at its state`);
           assert.ok(b.left >= island.left && b.right <= island.right && b.top >= island.top && b.bottom <= island.bottom, `${sel} sits inside the island`);
           // S11: no decorative copy — the only text a rail control can hold is the counter itself
           const copy = await page.evaluate(id => [...document.getElementById(id).childNodes].filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join(''), sel.slice(1));
           assert.equal(copy, '', `${sel} carries no decorative copy (S11)`);
         }
-        assert.equal(await page.getAttribute('#rail-left', 'aria-controls'), 'col-status', 'the left rail names the column it folds');
-        assert.equal(await page.getAttribute('#rail-right', 'aria-controls'), 'blobs', 'the right rail names the queue column it folds');
+        assert.equal(await page.getAttribute('#rail-left', 'aria-controls'), 'abitobots-rail', 'the left rail names the column it folds');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-controls'), 'queue-rail', 'the right rail names the queue column it folds');
       });
 
       await test('S1: the rails never cover another control (arrows, clock, pager)', async () => {
@@ -70,45 +72,51 @@ const foldNotOurs = async (page, why) => {
       });
 
       // ── S1: the keys ────────────────────────────────────────────────────────────────────────────────────────────────
-      await test('S1: `[` minimizes the left rail and back: the state lives on the island root, the control says so', async () => {
-        assert.equal(await attr(page, 'left'), 'open', 'the left rail starts open');
+      await test('S1: `[` opens the left rail to the canvas\' 200 and back: the state lives on the island root, the control says so', async () => {
+        assert.equal(await attr(page, 'left'), 'min', 'the left rail starts at its minimum');
         await press(page, '[');
-        assert.equal(await attr(page, 'left'), 'min', '`[` minimized the left rail');
-        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'false');
-        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /^Ampliar Minikodas( · \d+ activas?)?$/, 'the toggle now offers to enlarge');
-      });
-      await test('S1: the left rail column really collapses and its room goes to the centre', async () => {
-        assert.equal(await css(page, '#col-status', 'display'), 'none', 'the status/Minikodas column is folded');
-        assert.equal(await css(page, '#capsule', '--rail-left'), '24px', 'the rail keeps only its own 24px toggle strip');
-        await press(page, '[');
-        assert.equal(await attr(page, 'left'), 'open', '`[` opens it again');
-        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /^Minimizar Minikodas( · \d+ activas?)?$/);
+        assert.equal(await attr(page, 'left'), 'open', '`[` opened the left rail');
         assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'true');
-        assert.notEqual(await css(page, '#col-status', 'display'), 'none', 'the column is back');
-        assert.equal(await css(page, '#capsule', '--rail-left'), '108px', 'and its width is the layout model\'s own');
+        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /^Minimizar Minikodas( · \d+ activas?)?$/, 'the toggle now offers to minimize');
       });
-      await test('S1: `]` minimizes the right rail (the queue column) and back', async () => {
-        assert.equal(await attr(page, 'right'), 'open');
+      await test('S1: the left rail column really is the canvas track — 72 at rest, 200 open, and the card grows with it', async () => {
+        assert.equal(await css(page, '#capsule', '--rail-left'), '200px', 'the open track is the canvas\' own 200');
+        assert.equal(Math.round((await box(r, '#island')).w), 632, '504 + the 128 the left rail opened');
+        assert.notEqual(await css(page, '#abitobots-list', 'display'), 'none', 'the bots are still listed at 200');
+        await press(page, '[');
+        assert.equal(await attr(page, 'left'), 'min', '`[` closes it again');
+        assert.match(await page.getAttribute('#rail-left', 'aria-label'), /^Ampliar Minikodas( · \d+ activas?)?$/);
+        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'false');
+        assert.equal(await css(page, '#capsule', '--rail-left'), '72px', 'the track is the canvas\' 72 minimum');
+        assert.equal(Math.round((await box(r, '#island')).w), 504, 'and the card is the rest canvas again');
+        assert.notEqual(await css(page, '#abitobots-list', 'display'), 'none', 'the bots stay listed at the minimum too (S3: icon + label)');
+      });
+      await test('S1: `]` opens the right rail (the queue column) to 200 and back', async () => {
+        assert.equal(await attr(page, 'right'), 'min');
         await press(page, ']');
-        assert.equal(await attr(page, 'right'), 'min', '`]` minimized the right rail');
-        assert.equal(await page.getAttribute('#rail-right', 'aria-expanded'), 'false');
-        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Ampliar la cola');
-        assert.equal(await css(page, '#blobs', 'display'), 'none', 'the queue column is folded');
-        await press(page, ']');
-        assert.equal(await attr(page, 'right'), 'open', '`]` opens it again');
+        assert.equal(await attr(page, 'right'), 'open', '`]` opened the right rail');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-expanded'), 'true');
         assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Minimizar la cola');
-        assert.notEqual(await css(page, '#blobs', 'display'), 'none', 'the queue column is back');
+        assert.equal(await css(page, '#capsule', '--rail-right'), '200px', 'the queue track is the canvas\' 200');
+        assert.equal(Math.round((await box(r, '#island')).w), 632, 'one rail open is 632');
+        await press(page, ']');
+        assert.equal(await attr(page, 'right'), 'min', '`]` closes it again');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Ampliar la cola');
+        assert.equal(await css(page, '#capsule', '--rail-right'), '72px');
+        assert.equal(Math.round((await box(r, '#island')).w), 504, 'and the rest canvas again');
       });
       await test('S1: the two buttons do exactly what the two keys do (a real click, not a script)', async () => {
         await realClick(r, '#rail-left');
-        assert.equal(await attr(page, 'left'), 'min');
-        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'false');
+        assert.equal(await attr(page, 'left'), 'open');
+        assert.equal(await page.getAttribute('#rail-left', 'aria-expanded'), 'true');
         await realClick(r, '#rail-right');
-        assert.equal(await attr(page, 'right'), 'min');
+        assert.equal(await attr(page, 'right'), 'open');
+        assert.equal(Math.round((await box(r, '#island')).w), 760, 'both rails open is the canvas\' 760');
         await realClick(r, '#rail-left');
         await realClick(r, '#rail-right');
-        assert.equal(await attr(page, 'left'), 'open');
-        assert.equal(await attr(page, 'right'), 'open');
+        assert.equal(await attr(page, 'left'), 'min');
+        assert.equal(await attr(page, 'right'), 'min');
+        assert.equal(Math.round((await box(r, '#island')).w), 504);
       });
 
       // ── S3: the counter rides the icon's top-right corner, hidden at 0 ─────────────────────────────────────────────
@@ -126,7 +134,7 @@ const foldNotOurs = async (page, why) => {
         const none = await box(r, '#rail-right-badge');
         assert.ok(!none || !none.shown, 'nothing waiting: no badge is drawn');
         assert.equal(await page.getAttribute('#rail-right-badge', 'hidden'), '', 'the badge is hidden at 0');
-        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Minimizar la cola', 'and the name carries no «0»');
+        assert.equal(await page.getAttribute('#rail-right', 'aria-label'), 'Ampliar la cola', 'and the name carries no «0»');
         const font = await css(page, '#rail-right-badge', 'font-variant-numeric');
         assert.equal(font, 'tabular-nums', 'digits do not dance while the count changes');
       });
@@ -139,7 +147,7 @@ const foldNotOurs = async (page, why) => {
           return ev.defaultPrevented;
         });
         assert.equal(prevented, false, 'a script\'s key is never prevented');
-        assert.equal(await attr(page, 'left'), 'open', 'and changes no rail');
+        assert.equal(await attr(page, 'left'), 'min', 'and changes no rail');
       });
     } finally { await r.close(); }
   }
@@ -190,7 +198,7 @@ const foldNotOurs = async (page, why) => {
           return ev.defaultPrevented;
         });
         assert.equal(prevented, false, 'the rail key is left to the card');
-        assert.equal(await attr(page, 'left'), 'open', 'and no rail moves');
+        assert.equal(await attr(page, 'left'), 'min', 'and no rail moves');
       });
       await test('S13: `\\` over a permission card is NOT ours either (no close, no preventDefault)', async () => {
         await foldNotOurs(page, 'permission');
@@ -212,8 +220,8 @@ const foldNotOurs = async (page, why) => {
         await press(page, ']');
         await press(page, '\\');
         assert.equal(await page.inputValue('#chat-input'), '[]\\', 'the three keys landed in the field');
-        assert.equal(await attr(page, 'left'), 'open', 'no rail moved');
-        assert.equal(await attr(page, 'right'), 'open', 'no rail moved');
+        assert.equal(await attr(page, 'left'), 'min', 'no rail moved');
+        assert.equal(await attr(page, 'right'), 'min', 'no rail moved');
         assert.equal(await attr(page, 'fold'), 'off', 'nothing folded');
       });
       await test('S13: `\\` in the chat view (not typing) is NOT ours: the chat does not lose its fold key to the rails', async () => {

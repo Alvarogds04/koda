@@ -190,14 +190,18 @@
   /** K3-15 T10b (S15): the island's scale, bounded by BOTH axes of the ONE window. The `--nusa-size` scale is applied to the whole card in
    *  whatever state it shows (island-nusa.css), so the height bound is the TALLEST canvas state, not the state on screen: one number for
    *  every state, and no state can overflow. k <= min(792/504, 580/540) = 580/540 (~1.074): before this the height was ignored and, on a wide
-   *  work area, Auto (1.1) drew an Abitobot's page 540 x 1.1 = 594 in a 580 window and L (1.25) drew the «+» menu 650 and that page 675. */
-  function sizeScale(setting, areaW, _areaH) {
+   *  work area, Auto (1.1) drew an Abitobot's page 540 x 1.1 = 594 in a 580 window and L (1.25) drew the «+» menu 650 and that page 675.
+   *  K3-15 T5a (S1/L19): a card can also be WIDER than the 504 rest canvas — 632 with one rail open and 760 with both — so the width bound is
+   *  taken over the card actually drawn (`cardW`, the box island.js reports): 760 x 1.074 = 816 would leave the 792 window, so a 760 card is
+   *  capped at 792/760 (~1.042) and the rest canvas keeps the 1.074 it measured with. An absent/foreign cardW is the rest canvas. */
+  function sizeScale(setting, areaW, _areaH, cardW) {
     const fixed = { s: 0.85, m: 1, l: 1.25 };
     let k = 1;
     if (setting === 'auto') k = areaW >= 2400 ? 1.25 : areaW >= 1800 ? 1.1 : 1;
     else if (Object.prototype.hasOwnProperty.call(fixed, setting)) k = fixed[setting];
     if (Number.isFinite(areaW) && areaW > 0 && BASE_WINDOW_W * k > areaW) k = areaW / BASE_WINDOW_W;
-    const ceiling = Math.min(BASE_WINDOW_W / CANVAS_REST_W, BASE_WINDOW_H / TALLEST_CANVAS_H);
+    const widest = Number.isFinite(cardW) && cardW > 0 ? Math.max(CANVAS_REST_W, cardW) : CANVAS_REST_W;
+    const ceiling = Math.min(BASE_WINDOW_W / widest, BASE_WINDOW_H / TALLEST_CANVAS_H);
     return Math.min(k, ceiling);
   }
 

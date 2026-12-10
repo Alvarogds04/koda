@@ -515,24 +515,34 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
 @media (prefers-reduced-motion: reduce) { #question[data-enter] :is(#question-asker, #question-body, #question-approval, #question-options) { animation: none; transform: none; } }
 
 /* ── K3-15 T1 (S1 · S3) «Isla Consola»: the island's rails ───────────────────────────────────────────────────────────────
-   The expanded island is three columns (Minikodas · centro · cola) and the two side ones are minimizable. The state is TWO
+   The expanded island is three columns (Abitobots · centro · cola) and the two side ones are minimizable. The state is TWO
    attributes of the island root — data-left and data-right, open|min (island-rails-mount.js) — so the whole look of a folded
-   rail is decided here, and nothing else decides it. The strip paints only in the one state whose columns the rails own: the
-   idle expanded overview (a take-over card and the chat keep their keys and their controls).
+   rail is decided here, and nothing else decides it. The strip paints only in the one state whose columns the rails own; that
+   state is ONE attribute too — data-rails="on", published by island.js from the same flags it sizes the card with, so the
+   columns and the card can never disagree.
+   K3-15 T5a (S1 · S15/L19, human 10-dic «Minikodas debajo de Koda»): each rail is a REAL column of the canvas — 72 at its
+   minimum, 200 open (--rail-left / --rail-right, island-rails.js) — with its toggle in its own header and the fold in the
+   queue's foot, like the design's action cluster. The LEFT one lists the Abitobots (one item per bot of the model: face, name
+   and the S3 badge on the icon's corner) and at 72 it keeps icon + label with the label under the icon, truncated.
    Both toggles and the fold are 24px, drawn from the header's CLOSED icon registry (one chevron, turned by CSS: no second icon
    set, no sprite), and S11's «no decorative copy» is kept: their words live in aria-label and in the island's own tooltip. */
-#island-rails { position: absolute; inset: 0; z-index: 5; pointer-events: none; display: none; color: #fff; }
-#capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]):not([data-takeover]) #island-rails { display: block; }
-#island-rails .rail-btn { position: absolute; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.2); color: #fff;
+#island-rails { position: absolute; inset: 0; z-index: 6; pointer-events: none; display: none; color: #fff; }
+#capsule[data-rails="on"] #island-rails { display: block; }
+#island-rails .island-rail { position: absolute; top: 0; bottom: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 8px 10px; pointer-events: auto; }
+#abitobots-rail { left: 0; width: var(--rail-left, 72px); border-right: 1px solid rgba(255,255,255,.08); background: linear-gradient(180deg, rgba(255,255,255,.04), transparent 40%); }
+#queue-rail { right: 0; width: var(--rail-right, 72px); border-left: 1px solid rgba(255,255,255,.08); background: linear-gradient(180deg, rgba(255,255,255,.04), transparent 40%); }
+#island-rails .rail-top { flex: none; height: 32px; display: flex; align-items: center; justify-content: flex-end; }
+#queue-rail .rail-top { justify-content: flex-start; }
+#island-rails .rail-foot { flex: none; margin-top: auto; height: 32px; display: flex; align-items: center; justify-content: flex-start; }
+#island-rails .rail-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; align-items: stretch; overflow-x: hidden; overflow-y: auto; }
+#island-rails .rail-btn { position: relative; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.2); color: #fff;
   display: grid; place-items: center; cursor: pointer; pointer-events: auto; transition: background .15s, transform .15s; }
 #island-rails .rail-btn:hover { background: rgba(255,255,255,.4); }
 #island-rails .rail-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
-#island-rails .rail-btn::after { content: ""; position: absolute; inset: -6px; } /* a 36px hit box inside the 44px gutter */
+#island-rails .rail-btn::after { content: ""; position: absolute; inset: -6px; } /* a 36px hit box inside the rail's own 8px padding */
 #island-rails .rail-btn:active { transform: scale(.94); }
 #island-rails .rail-btn .ico { display: grid; place-items: center; transition: transform .25s var(--nusa-spring, ease); }
-#rail-left { left: 8px; top: 30px; }
-#rail-right { right: 8px; top: 30px; }
-#rail-fold { left: 8px; top: 92px; } /* under the «previous» arrow (64..88), in the free left gutter: no existing control moves, and it does not travel when the notch grows for Hoy */
 #rail-left .ico, #capsule[data-right="min"] #rail-right .ico { transform: rotate(-90deg); }
 #rail-right .ico, #capsule[data-left="min"] #rail-left .ico { transform: rotate(90deg); }
 #capsule[data-fold="on"] #rail-fold .ico { transform: rotate(180deg); }
@@ -542,8 +552,57 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
   background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   font-variant-numeric: tabular-nums; text-align: center; }
 #island-rails .rail-bdg[hidden] { display: none; }
+/* the Abitobots items: the model's face, its name and its count (S3). At the 200 open track the name sits beside the icon; at the
+   72 minimum it sits UNDER it (S3's «icono con su texto» inside the canvas' own column, truncated, never wrapped). */
+#island-rails .ab-item { position: relative; flex: none; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 40px; padding: 0 6px;
+  border: 0; border-radius: 12px; background: transparent; color: #fff; text-align: left; cursor: pointer; }
+#island-rails .ab-item:hover { background: rgba(255,255,255,.08); }
+#island-rails .ab-item[aria-pressed="true"] { background: rgba(255,255,255,.12); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+#island-rails .ab-item:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#island-rails .ab-ico { position: relative; flex: none; width: 32px; height: 32px; display: grid; place-items: center; }
+#island-rails .ab-disc { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.14);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); font: 700 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+#island-rails .ab-disc[data-ring="working"] { box-shadow: inset 0 0 0 1.5px var(--island-live); }
+#island-rails .ab-disc[data-ring="waiting"] { box-shadow: inset 0 0 0 1.5px var(--sun); }
+#island-rails .ab-disc[data-ring="done"] { box-shadow: inset 0 0 0 1.5px var(--go); }
+#island-rails .ab-disc[data-ring="error"] { box-shadow: inset 0 0 0 1.5px var(--red-11); }
+#island-rails .ab-name { min-width: 0; font-size: 12px; font-weight: 600; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#island-rails .ab-badge { position: absolute; right: -5px; top: -5px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: #fff; color: #000;
+  box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
+#island-rails .ab-badge[hidden] { display: none; }
+#capsule[data-left="min"] #abitobots-rail .rail-list { align-items: center; }
+#capsule[data-left="min"] #island-rails .ab-item { flex-direction: column; justify-content: center; gap: 1px; height: 50px; padding: 0 2px; border-radius: 14px; }
+#capsule[data-left="min"] #island-rails .ab-name { width: 100%; font-size: 9.5px; line-height: 11px; text-align: center; }
 html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #island-rails .rail-btn .ico { transition: none; }
 @media (prefers-reduced-motion: reduce) { #island-rails .rail-btn, #island-rails .rail-btn .ico { transition: none; } }
+
+/* ── K3-15 T5a (S1 · S15/L19, human 10-dic): the centre column and its re-flow ────────────────────────────────────────
+   With the rails drawn the island IS three columns: --rail-left | 360 | --rail-right (72|200 tracks, island-rails.js). The
+   centre keeps its canvas 360 in every rail state, and everything that belongs to the centre — the Nusa layer, the island
+   header, Hoy and an Abitobot's page — is inset to it, so nothing of the centre is ever drawn under a rail. Inside, the centre
+   takes the boards' own 16px of air (the design's `.vm` padding 10px 16px 16px) instead of the notch's 44px gutters. */
+#capsule[data-rails="on"] :is(#nusa, #island-header) { left: var(--rail-left, 72px); right: var(--rail-right, 72px); }
+#capsule[data-rails="on"] #nusa-body { left: 16px; right: 16px; }
+/* Hoy: the feed takes the centre's own air and never the 148 that used to leave room for the 92px Koda column of a 504 notch;
+   the Koda column keeps its 92 + 12 gap inside the centre, so the feed is 360 - 16 - 104 - 16 = 224 (the human's ~240). */
+#capsule[data-rails="on"][data-phase="expanded"][data-view="overview"][data-hoy="open"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #hoy {
+  left: calc(var(--rail-left, 72px) + 16px); right: calc(var(--rail-right, 72px) + 120px); }
+/* an Abitobot's page is drawn in the centre too (the rail keeps listing the bots beside it, as the design's page does) */
+#capsule[data-rails="on"][data-finanzas="open"][data-phase="expanded"][data-view="overview"] #finanzas-page {
+  left: calc(var(--rail-left, 72px) + 16px); right: calc(var(--rail-right, 72px) + 16px); }
+/* the page owns its card: the rails stay drawn (with their bots) at their minimum and their toggles step aside, so the page can
+   never be dragged out of its 504x540 canvas by a rail (L19) */
+#capsule[data-finanzas="open"] #island-rails .rail-btn { display: none; }
+/* the two bottom bands (the notice strip and the engine band) are CENTRE furniture too: the strip's own actions used to sit at the card's
+   right end, which is now the queue rail's column — with the rails drawn both bands take the centre's 12px inset like #nusa and the header.
+   The `html` + `#capsule[data-phase]` + `#island` home matches line 233's idiom, so this wins on the cascade by coming later. */
+html #capsule[data-phase="expanded"][data-rails="on"] #island :is(#notices, #engine-band) { left: calc(var(--rail-left, 72px) + 12px); right: calc(var(--rail-right, 72px) + 12px); width: auto; }
+/* the 360 centre's top band (L19): the tab's title and the clock sit at the LEFT — a clock centred on the card would be drawn under the
+   header's own action cluster (144 of the 340, at the right end), and the head is 184 wide once that room is reserved — and the activity
+   bars are not drawn there: #nusa-veil already says «working» and the rails' own counter says what waits. The clock keeps the ring and the
+   time; the day is the one part that does not fit, and it is the part the Hoy panel shows anyway. */
+#capsule[data-rails="on"] #nusa-head { left: 10px; right: calc(10px + 148px); grid-template-columns: auto auto 1fr; gap: 8px; }
+#capsule[data-rails="on"] #nusa-date, #capsule[data-rails="on"] #nusa-bars { display: none; }
 
 /* ── K2-13 T6b-1 «Hoy» (design/k2-13-minikodas/02-hoy-todo-en-la-isla.html, the human's choice L38) ─────────────────────
    The island's day: three tabs (Propuestas · Resultados · Errores) over the daemon's stored items. The notch grows to 300
@@ -710,24 +769,23 @@ html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule
 /* welcome-minikodas (odd/tasks/welcome-minikodas.md S1-S3, S6; design/koda-bienvenida/10-koda-botones-a-los-lados.html, comment m8eankv9): with apps the plain Inicio is
    three columns. LEFT the three actions, CENTRE Koda with its state text, RIGHT the apps/minikodas as a wrap of at most 5 discs per row, every row centred.
    Same scope as the welcome rules above (no take-over, Hoy closed, no focused app) AND the same exclusions as plainInicio() in island-shortcuts-mount.js: no card and no question waiting, expired or answered (a question/approval must keep its own controls). #nusa-panel and .nusa-home dissolve (display: contents) so the dock
-   and the state text become grid items of #nusa-body; #nusa-apps stays a child of #nusa and is laid over the right column. The «Hablar con Koda» ring is
+   and the state text become grid items of #nusa-body; #nusa-apps stays a child of #nusa and is laid under Koda. The «Hablar con Koda» ring is
    not drawn here: the Chat action on the left is the same door.
-   K3-15 T10b (S15): the card is the 504 canvas, so the two free columns are EXACTLY equal (1fr 1fr) and Koda's middle column — it is sized by the
-   nowrap state text under it — is centred on the card, not 15px right of it (the dock used to reserve 40px inside the left column, which made that
-   column 176 and the right one 145). A Minikodas row still holds 5 discs per row (S1/S6), so the row is laid in the room that is left to the RIGHT
-   of Koda: 436..640 (Koda is 64 wide, centred: 364..428, +8 air; 8 air to the card's right edge) = 204, i.e. 5 cells of 40 with the 36px disc and
-   its 4px gap inside the existing S1 tokens. Nothing overflows the card and no row touches Koda or the edges. */
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-body { left: 44px; right: 44px; top: 30px; bottom: 6px; display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: 64px auto; align-content: center; align-items: center; justify-items: center; column-gap: 0; }
+   K3-15 T10b (S15) + T5a (human 10-dic «Minikodas debajo de Koda»): the card is the 504 canvas and the centre is its 360, so the Inicio is ONE
+   row of dock + Koda and the minikodas wrap into their own CENTRED rows UNDER Koda (the room right of Koda inside a 360 centre is 57px, i.e.
+   one disc of five). The row still holds 5 discs per row inside the centre's 328 of air (5 cells of 40 = 200, each cell 36px disc + its label
+   under it, 50px tall, so three rows 5+5+4 are 154 and fit under Koda in the 460 card). Nothing overflows the card and no row touches Koda. */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-body { left: 16px; right: 16px; top: 30px; bottom: 6px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-rows: 64px auto; align-content: center; align-items: center; justify-items: center; column-gap: 0; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) :is(#nusa-panel, .nusa-home) { display: contents; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-right { grid-column: 2; grid-row: 1; height: 64px; justify-content: center; align-self: center; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-state { display: none; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-sub { grid-column: 2; grid-row: 2; text-align: center; white-space: nowrap; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-dock { grid-column: 1; grid-row: 1 / span 2; justify-self: end; margin: 0; gap: 14px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps { left: auto; right: 8px; top: 30px; bottom: 6px; height: auto; width: 204px; transform: none; flex-wrap: wrap; justify-content: center; align-content: center; gap: 6px 0; } /* 5 x 40 = 200 inside the 204 that are right of Koda + 8 air and left of the card's own 8 */
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb { width: 40px; height: 58px; place-items: start center; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-dock { grid-column: 1; grid-row: 1; justify-self: center; align-self: center; margin: 0; gap: 10px; } /* centred in the left column: the 128 of three 36px pills is 11 wider than the column the sub text leaves, so it takes the centre's own air on both sides instead of pushing Koda off the card's centre, and keeps 11px of air to Koda */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps { left: 50%; right: auto; top: calc(50% + 57px); bottom: auto; height: auto; width: 204px; transform: translateX(-50%); flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 2px 0; } /* centred under Koda (Koda ends at 50% + 30, its state line under it): 5 cells of 40 = 200 inside the 204, the rows grow DOWN from there */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb { width: 40px; height: 50px; place-items: start center; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::before { left: 2px; top: 0; width: 36px; height: 36px; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb svg { width: 16px; height: 16px; margin-top: 10px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::after { content: attr(data-tip); position: absolute; left: 0; right: 0; top: 40px; width: auto; height: auto; background: none; border-radius: 0; font-size: 10.5px; line-height: 12px; font-weight: 600; color: rgba(255,255,255,.62); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::after { content: attr(data-tip); position: absolute; left: 0; right: 0; top: 36px; width: auto; height: auto; background: none; border-radius: 0; font-size: 10.5px; line-height: 12px; font-weight: 600; color: rgba(255,255,255,.62); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .bdg { left: 25px; top: -2px; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.talk { display: none; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.more { color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; line-height: 36px; cursor: default; opacity: 1; }

@@ -1,22 +1,27 @@
 'use strict';
 /* K3-15 T1 (S1 · S3) «Isla Consola»: the two rails of the expanded island and the fold to Koda.
    Pure view-model first (Node-testable, no DOM): the state of each rail (open|min), the data-* attributes that carry it, the
-   labels and aria the three controls show, the keys `[` `]` `\` with their gates, the S3 counter rule and the rail widths —
-   the widths come from AbitoIslandLayout.columnWidths (the A+E model this island already draws with), never from a second
-   width model. The DOM lives in island-rails-mount.js. Loaded as a classic script (window.AbitoIslandRails) and by
-   test-node/island-rails-check.cjs, and required by nothing else: no host verb is added and no state is duplicated. */
+   labels and aria the three controls show, the keys `[` `]` `\` with their gates, the S3 counter rule and the rail tracks.
+   K3-15 T5a (S15/L19): the tracks ARE the approved canvas' own table — 72 minimized | 360 centre | 200 open — so the card is
+   504 at rest, 632 with one rail open and 760 with both. Nothing here is a second width model: the three numbers are the
+   canvas' and the mount publishes them; the island reads the SAME rail state for the one box it reports to the host.
+   The DOM lives in island-rails-mount.js. Loaded as a classic script (window.AbitoIslandRails) and by
+   test-node/island-rails-check.cjs: no host verb is added and no state is duplicated. */
 (function (root, factory) {
   const isNode = typeof module === 'object' && module.exports;
-  const layout = isNode ? require('./island-layout.js') : root.AbitoIslandLayout;
-  const api = factory(layout);
+  const api = factory();
   if (isNode) module.exports = api;
   else root.AbitoIslandRails = Object.freeze(api);
-})(typeof self !== 'undefined' ? self : this, L => {
+})(typeof self !== 'undefined' ? self : this, () => {
   const RAILS = Object.freeze(['left', 'right']);
   const OPEN = 'open';
   const MIN = 'min';
-  // A minimized rail keeps exactly its own toggle: the freed room goes to the centre (railWidths), never to a second rail.
-  const MIN_W = 24;
+  // A minimized rail keeps its own COLUMN — the canvas 72, where an Abitobot item still shows icon + label + badge (S3) — and an
+  // open rail takes the canvas 200. The centre never moves: it is the canvas 360 in every rail state, so the card is
+  // 72+360+72 = 504 at rest and 632/760 as the rails open (L19's own table, the only width model left in the island).
+  const MIN_W = 72;
+  const OPEN_W = 200;
+  const CENTRE_W = 360;
   // «Abrir/Mín» names: the design's own words (left = Minikodas, right = the queue), S11 keeps them out of the screen's copy:
   // they only ever reach an accessible name and the island's own tooltip.
   const NAME = Object.freeze({ left: 'Minikodas', right: 'la cola' });
@@ -24,8 +29,9 @@
   const FOLD_OFF = 'Minimizar todo a Koda';
 
   const isRail = rail => rail === 'left' || rail === 'right';
-  /** The state of the two rails, from anything: a missing or unknown value is the open rail (never a guessed collapse). */
-  const state = o => ({ left: o && o.left === MIN ? MIN : OPEN, right: o && o.right === MIN ? MIN : OPEN });
+  /** The state of the two rails, from anything. K3-15 T5a (S1/L19): the canvas' REST card is 72|360|72, i.e. both rails are at
+   *  their minimum, so an absent or unknown value is that minimum — never a guessed open rail (632/760 have to be asked for). */
+  const state = o => ({ left: o && o.left === OPEN ? OPEN : MIN, right: o && o.right === OPEN ? OPEN : MIN });
   /** One rail toggled; an unknown rail changes nothing. */
   function toggle(o, rail) {
     const s = state(o);
@@ -58,36 +64,25 @@
   /** The accessible name keeps the count the badge draws (the 16px badge is a picture; the name is the reading). */
   const withCount = (label, count) => (count ? `${label} · ${count}` : label);
 
-  // ---- the widths: the A+E model decides, this only says what a minimized rail releases -----------------------------------
+  // ---- the tracks: the canvas table, and nothing else ---------------------------------------------------------------
   /**
-   * The rail widths for a total inner width. Open rails take the numbers columnWidths already gives (status / blobs); a
-   * minimized one takes MIN_W and the centre receives exactly what those two released, never less than the model's minimum.
-   * K3-15 T10b (S15): the card is the 504 canvas now, and the A+E centre's 330 minimum cannot sit next to both columns in it —
-   * that is what `fits:false` says (the three columns are the rails' own job in T5, and the canvas overview draws the Nusa body).
-   * The two rails' OWN tracks never depend on that: a minimized rail is still exactly its 24px toggle strip, so the widths are
-   * published either way and only the room a collapse hands to the centre is the model's to grant.
+   * The three tracks of a rail state and the card they add up to: 72|360|72 = 504 at rest, 200|360|72 = 632 with the left
+   * rail open and 200|360|200 = 760 with both. A minimized rail is NEVER zero: it is the canvas' own 72 with its items on it.
    */
-  function railWidths(total, o) {
-    if (!L || typeof L.columnWidths !== 'function') return null;
-    const base = L.columnWidths(total, false);
-    if (!base) return null;
+  function railWidths(o) {
     const s = state(o);
-    // columnWidths keeps the model's own column numbers even when it answers `fits:false`, but it zeroes the centre and blobs
-    // there; the right rail's open column falls back to the model's preferred blob column.
-    const pref = L.W && Number.isFinite(L.W.blobsPref) ? L.W.blobsPref : 0;
-    const open = { left: base.status, right: base.blobs > 0 ? base.blobs : pref };
-    const left = s.left === MIN ? MIN_W : open.left;
-    const right = s.right === MIN ? MIN_W : open.right;
-    if (base.fits !== true) return { left, right, centre: base.centre, gap: base.gap, open, fits: false };
-    const centre = base.centre + (base.status - left) + (base.blobs - right);
-    const min = L.W && Number.isFinite(L.W.centreMin) ? L.W.centreMin : 0;
-    return { left, right, centre: Math.max(min, centre), gap: base.gap, open: { left: base.status, right: base.blobs }, fits: true };
+    const left = s.left === MIN ? MIN_W : OPEN_W;
+    const right = s.right === MIN ? MIN_W : OPEN_W;
+    return { left, right, centre: CENTRE_W, width: left + CENTRE_W + right, open: { left: OPEN_W, right: OPEN_W }, min: MIN_W };
   }
+  /** The card's width for a rail state (504 / 632 / 760) — the number island.js reports as the drawn box. */
+  const cardWidth = o => railWidths(o).width;
 
   // ---- the keys: trusted, unmodified, not while typing, and only where the island shows the rails --------------------------
   const isTyping = el => !!el && (el.isContentEditable === true || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || ''));
-  /** The idle expanded overview: the only state whose columns the rails own (a take-over card keeps its keys). */
-  const idle = ctx => !!ctx && ctx.phase === 'expanded' && ctx.view === 'overview' && !ctx.card
+  /** The idle expanded overview: the only state whose columns the rails own (a take-over card keeps its keys, and an
+   *  Abitobot's own page keeps the card at its 504x540 canvas with the rails at their minimum). */
+  const idle = ctx => !!ctx && ctx.phase === 'expanded' && ctx.view === 'overview' && !ctx.card && !ctx.finanzas
     && !['pending', 'expired', 'outcome'].includes(ctx.question || '') && !ctx.takeover;
   /**
    * `[` left · `]` right · `\` fold. null = not ours: the key is left untouched (no preventDefault), so a question, an
@@ -106,5 +101,5 @@
     return k === '[' ? 'left' : 'right';
   }
 
-  return { RAILS, MIN_W, NAME, FOLD_ON, FOLD_OFF, state, toggle, folded, attrs, labels, badge, countLabel, withCount, railWidths, key, idle, isTyping };
+  return { RAILS, MIN_W, OPEN_W, CENTRE_W, NAME, FOLD_ON, FOLD_OFF, state, toggle, folded, attrs, labels, badge, countLabel, withCount, railWidths, cardWidth, key, idle, isTyping };
 });
