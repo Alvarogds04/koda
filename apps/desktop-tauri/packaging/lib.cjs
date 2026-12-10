@@ -22,6 +22,9 @@ FRONTEND_FILES.push('composer-menu.js');
 FRONTEND_FILES.push('island-rails.js', 'island-rails-mount.js');
 // K3-15 T6 (S8): the Abitobot page (Finanzas) — interface with marked test data, its own entry point and no host verb.
 FRONTEND_FILES.push('finanzas-page.js');
+// K3-15 T5a (S1/S2, ODD L16): the Abitobots slice imported verbatim from bca0437 — its pure model (the ONE source of the
+// Abitobots list) and its own K3-12 view, which stays inert until that view exists in the island.
+FRONTEND_FILES.push('island-abitobots.js', 'island-abitobots-mount.js');
 // Every embedded vendor source, generated module and license is a closed input.
 FRONTEND_FILES.push(
   'vendor/coucou/LICENSE', 'vendor/coucou/bridge-abito.js', 'vendor/coucou/package.json',
