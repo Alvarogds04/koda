@@ -554,11 +554,11 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
 #island-rails .rail-bdg[hidden] { display: none; }
 /* the Abitobots items: the model's face, its name and its count (S3). At the 200 open track the name sits beside the icon; at the
    72 minimum it sits UNDER it (S3's «icono con su texto» inside the canvas' own column, truncated, never wrapped). */
-#island-rails .ab-item { position: relative; flex: none; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 40px; padding: 0 6px;
+#island-rails :is(.ab-item, .ab-more, .ab-new) { position: relative; flex: none; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 40px; padding: 0 6px;
   border: 0; border-radius: 12px; background: transparent; color: #fff; text-align: left; cursor: pointer; }
-#island-rails .ab-item:hover { background: rgba(255,255,255,.08); }
+#island-rails :is(.ab-item, .ab-more, .ab-new):hover { background: rgba(255,255,255,.08); }
 #island-rails .ab-item[aria-pressed="true"] { background: rgba(255,255,255,.12); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
-#island-rails .ab-item:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#island-rails :is(.ab-item, .ab-more, .ab-new):focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
 #island-rails .ab-ico { position: relative; flex: none; width: 32px; height: 32px; display: grid; place-items: center; }
 #island-rails .ab-disc { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.14);
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); font: 700 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
@@ -571,10 +571,53 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
   box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
 #island-rails .ab-badge[hidden] { display: none; }
 #capsule[data-left="min"] #abitobots-rail .rail-list { align-items: center; }
-#capsule[data-left="min"] #island-rails .ab-item { flex-direction: column; justify-content: center; gap: 1px; height: 50px; padding: 0 2px; border-radius: 14px; }
+#capsule[data-left="min"] #island-rails :is(.ab-item, .ab-more, .ab-new) { flex-direction: column; justify-content: center; gap: 1px; height: 50px; padding: 0 2px; border-radius: 14px; }
 #capsule[data-left="min"] #island-rails .ab-name { width: 100%; font-size: 9.5px; line-height: 11px; text-align: center; }
 html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #island-rails .rail-btn .ico { transition: none; }
 @media (prefers-reduced-motion: reduce) { #island-rails .rail-btn, #island-rails .rail-btn .ico { transition: none; } }
+
+/* ── K3-15 T5b (S2) «la lista no entra»: four rows, a faded clipped edge, «+N más» and the search list ─────────────────────────
+   The human's own limit is four («que pasa si tengo mas de 4 abitobot? es importante que me muestre eso»), so the rail's
+   column keeps FOUR rows and the list scrolls under them — the card never grows (the rail is a column of the 460/540 canvas).
+   island-rails.js decides the count and the words (overflow()); this stylesheet only draws them: the scroll box is clamped with
+   the row height of each track (50 at the 72 minimum, 40 at the 200 open), the clipped edge is faded with a gradient that
+   only exists while something is hidden, the control reads «+N» at 72 (icon only) and «+N más» at 200, and «Nuevo» is pinned
+   at the foot with margin-top:auto — it can never scroll away because it is not inside the scrolling list. */
+#abitobots-rail { --ab-row: 50px; }
+#capsule[data-left="open"] #abitobots-rail { --ab-row: 40px; }
+#abitobots-rail .rail-scroll { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  max-height: calc(4 * var(--ab-row) + 3 * 2px); }
+#abitobots-rail .rail-scroll::after { content: ""; position: absolute; left: -2px; right: -2px; bottom: 0; height: 42px; display: none;
+  pointer-events: none; z-index: 2; background: linear-gradient(to bottom, rgba(0,0,0,0), #000 92%); }
+#abitobots-rail[data-overflow="true"] .rail-scroll::after { display: block; }
+#island-rails .ab-more { margin-top: 4px; }
+#island-rails .ab-new { margin-top: auto; }
+#island-rails :is(.ab-more, .ab-new) .ab-disc { background: none; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.28);
+  font: 700 11px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+#island-rails .ab-new .ab-disc .ico { display: grid; place-items: center; }
+#capsule[data-left="min"] #island-rails .ab-more .ab-name { display: none; } /* 72: icon only, «+N»; the aria-label says «+N más» */
+#abitobots-rail .ab-more[hidden], #abitobots-rail .ab-new[hidden] { display: none; }
+/* the search list: a panel INSIDE the card, beside the rail. 238 wide from the rail's edge + 6 lands inside the centre's 360 in
+   every canvas (78..316 in the 504 rest card) and never reaches the queue rail's controls. Its list scrolls in a short box. */
+#abitobots-rail .ab-search { position: absolute; left: calc(100% + 6px); top: 54px; z-index: 8; width: 238px; pointer-events: auto;
+  max-height: calc(100% - 66px); display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 16px; background: #141518;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), 0 18px 40px rgba(0,0,0,.55); }
+#abitobots-rail .ab-search[hidden] { display: none; }
+#abitobots-rail .ab-find-in { flex: none; height: 30px; padding: 0 8px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08);
+  color: #fff; font: 500 12px/30px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+#abitobots-rail .ab-find-in:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#abitobots-rail .ab-found { flex: 1 1 auto; min-height: 0; max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+#abitobots-rail .ab-found[hidden] { display: none; }
+#abitobots-rail .ab-opt { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0 6px;
+  border: 0; border-radius: 10px; background: transparent; color: #fff; text-align: left; cursor: pointer; }
+#abitobots-rail .ab-opt:hover { background: rgba(255,255,255,.08); }
+#abitobots-rail .ab-opt[aria-selected="true"] { background: rgba(255,255,255,.12); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+#abitobots-rail .ab-opt:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#abitobots-rail .ab-opt-ico { position: relative; flex: none; width: 24px; height: 24px; display: grid; place-items: center; }
+#abitobots-rail .ab-opt-ico .ab-disc { width: 24px; height: 24px; font-size: 10px; }
+#abitobots-rail .ab-opt-name { min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#abitobots-rail .ab-none { margin: 0; padding: 6px 4px; font-size: 12px; color: rgba(255,255,255,.62); }
+#abitobots-rail .ab-none[hidden] { display: none; }
 
 /* ── K3-15 T5a (S1 · S15/L19, human 10-dic): the centre column and its re-flow ────────────────────────────────────────
    With the rails drawn the island IS three columns: --rail-left | 360 | --rail-right (72|200 tracks, island-rails.js). The

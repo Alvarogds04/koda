@@ -201,11 +201,29 @@
            accessible names only (S11): the icons come from the header's closed registry and the toggles' counters are the island's
            own (AbitoIslandLayout.statusCounts), drawn only when N > 0. -->
       <div id="island-rails" role="group" aria-label="Barras de la isla">
-        <div id="abitobots-rail" class="island-rail" aria-label="Minikodas">
+        <div id="abitobots-rail" class="island-rail" aria-label="Minikodas" data-overflow="false">
           <div class="rail-top">
             <button id="rail-left" class="rail-btn" type="button" aria-controls="abitobots-rail" aria-expanded="true" aria-label="Minimizar Minikodas"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-left-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
           </div>
-          <div id="abitobots-list" class="rail-list"></div>
+          <div class='rail-scroll'>
+            <div id='abitobots-list' class='rail-list'></div>
+          </div>
+          <!-- S2 (K3-15 T5b): «+N más» (hidden while nothing is hidden) opens the search list of every Abitobot, and «Nuevo»
+               stays pinned at the foot. Both are rows of this column — never inside the scrolling list — and the search panel is
+               drawn INSIDE the card beside the rail (island-nusa.css). -->
+          <button id='abitobots-more' class='ab-more' type='button' aria-expanded='false' aria-controls='abitobots-search' aria-haspopup='listbox' hidden>
+            <span class='ab-ico'><span class='ab-disc' aria-hidden='true'></span></span>
+            <span class='ab-name'></span>
+          </button>
+          <button id='abitobots-new' class='ab-new' type='button' aria-label='Nuevo Minikoda' title='Nuevo Minikoda' aria-disabled='true'>
+            <span class='ab-ico'><span class='ab-disc' aria-hidden='true'><span class='ico' data-cc-icon='plus'></span></span></span>
+            <span class='ab-name'>Nuevo</span>
+          </button>
+          <div id='abitobots-search' class='ab-search' hidden>
+            <input id='abitobots-find' class='ab-find-in' type='search' role='combobox' autocomplete='off' spellcheck='false' placeholder='Buscar' aria-label='Buscar Minikoda' aria-controls='abitobots-found' aria-autocomplete='list' aria-expanded='false'>
+            <div id='abitobots-found' class='ab-found' role='listbox' aria-label='Todos los Minikodas' hidden></div>
+            <p id='abitobots-none' class='ab-none' hidden>Sin resultados</p>
+          </div>
         </div>
         <div id="queue-rail" class="island-rail" aria-label="Cola">
           <div class="rail-top">

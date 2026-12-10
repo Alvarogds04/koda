@@ -64,6 +64,34 @@
   /** The accessible name keeps the count the badge draws (the 16px badge is a picture; the name is the reading). */
   const withCount = (label, count) => (count ? `${label} · ${count}` : label);
 
+  // ---- S2: the rail shows four Abitobots, counts the rest and offers them in a search list ----------------------------------
+  /** The rows the rail's column keeps before it starts scrolling. The human's own limit — «que pasa si tengo mas de 4
+   *  abitobot?» — and the one number the fade, the count and the search list all agree on. */
+  const RAIL_VISIBLE = 4;
+  const MORE_MAX = 99;
+  const capped = n => (n > MORE_MAX ? `${MORE_MAX}+` : String(n));
+  /**
+   * S2: what the rail shows of a list and what it hides. The column keeps RAIL_VISIBLE rows and the list scrolls under them,
+   * so `hidden` is exactly what does not fit and the control says it in the same number the disc and the row carry:
+   * «+N» at the 72 minimum (icon only) and «+N más» at the 200 open. With nothing hidden there is no control at all.
+   */
+  function overflow(total) {
+    const n = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+    const visible = Math.min(n, RAIL_VISIBLE);
+    const hidden = n - visible;
+    return { total: n, visible, hidden, show: hidden > 0, word: `+${capped(hidden)}`, label: `+${capped(hidden)} más` };
+  }
+  // the search list is case AND accent insensitive (NFD + the combining marks dropped), and it is a substring filter: what a
+  // person types in a search box is a piece of a name, not its beginning.
+  const fold = s => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  /** S2: the Abitobots the search list offers for a query — all of them when it is empty, by name or by id otherwise. */
+  function searchBots(bots, query) {
+    const list = Array.isArray(bots) ? bots.filter(b => b && typeof b === 'object') : [];
+    const q = fold(query).trim();
+    if (!q) return list;
+    return list.filter(bot => fold(bot.name).includes(q) || fold(bot.id).includes(q));
+  }
+
   // ---- the tracks: the canvas table, and nothing else ---------------------------------------------------------------
   /**
    * The three tracks of a rail state and the card they add up to: 72|360|72 = 504 at rest, 200|360|72 = 632 with the left
@@ -101,5 +129,5 @@
     return k === '[' ? 'left' : 'right';
   }
 
-  return { RAILS, MIN_W, OPEN_W, CENTRE_W, NAME, FOLD_ON, FOLD_OFF, state, toggle, folded, attrs, labels, badge, countLabel, withCount, railWidths, cardWidth, key, idle, isTyping };
+  return { RAILS, MIN_W, OPEN_W, CENTRE_W, NAME, FOLD_ON, FOLD_OFF, RAIL_VISIBLE, state, toggle, folded, attrs, labels, badge, countLabel, withCount, overflow, searchBots, railWidths, cardWidth, key, idle, isTyping };
 });

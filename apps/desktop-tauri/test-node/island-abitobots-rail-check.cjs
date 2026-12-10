@@ -12,6 +12,13 @@
          NOTHING drawn at 0 (no «0»), with the count kept in the item's accessible name
      S8  a click on the bot that has a page (Finanzas) opens it through the page's own entry point: the card becomes
          504x540, the rails are still drawn at their minimum and nothing else opens it
+     S2  T5b: the rail never grows the card — with four Abitobots it shows no overflow affordance at all, and with more it
+         scrolls the list inside its own column, fades the clipped edge, counts what does not fit in BOTH tracks («+N» at
+         the 72 minimum, «+N más» at the 200 open) and keeps «Nuevo» pinned at its foot; the control opens a search list of
+         every Abitobot INSIDE the card (never over the right rail), case/diacritic-insensitive, keyboard navigable, with
+         «Sin resultados» for a miss, and Enter opens the bot through the same entry a rail item uses
+     R2-001/R3-001: the rail's mark is the page the island actually SHOWS (never a history of clicks): a bot without a page
+         is never marked and the previous page is never left open under a wrong mark
      the model is the ONE source: the rail's items are exactly AbitoBots.bots() (same ids, same cleaned names, same
          unread counts), and island-abitobots.js is the imported file (byte-identical apart from the mount's provenance).
    Run: node test-node/island-abitobots-rail-check.cjs */
@@ -34,12 +41,45 @@ const probe = page => page.evaluate(() => {
   const box = el => { if (!el) return null; const b = el.getBoundingClientRect(); const s = getComputedStyle(el);
     return { l: R(b.left - card.left), r: R(b.right - card.left), t: R(b.top - card.top), b: R(b.bottom - card.top), w: R(b.width), h: R(b.height), shown: s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0 && b.width > 0 && b.height > 0 }; };
   const vis = el => el && (() => { const s = getComputedStyle(el), b = el.getBoundingClientRect(); return s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0 && b.width > 0 && b.height > 0; })();
-  const items = [...document.querySelectorAll('#abitobots-rail .ab-item')].map(el => ({ id: el.dataset.id, pressed: el.getAttribute('aria-pressed'), name: el.getAttribute('aria-label'),
+  const items = [...document.querySelectorAll('#abitobots-list .ab-item')].map(el => ({ id: el.dataset.id, pressed: el.getAttribute('aria-pressed'), name: el.getAttribute('aria-label'),
     item: box(el), disc: box(el.querySelector('.ab-disc')), label: box(el.querySelector('.ab-name')), badge: box(el.querySelector('.ab-badge')),
     badgeHidden: el.querySelector('.ab-badge') ? el.querySelector('.ab-badge').hasAttribute('hidden') : null,
     badgeText: el.querySelector('.ab-badge') ? el.querySelector('.ab-badge').textContent : null,
     labelText: el.querySelector('.ab-name') ? el.querySelector('.ab-name').textContent : null, discText: el.querySelector('.ab-disc') ? el.querySelector('.ab-disc').textContent : null }));
+  const more = document.getElementById('abitobots-more'), brandNew = document.getElementById('abitobots-new');
+  const listEl = document.getElementById('abitobots-list'), scroll = document.querySelector('#abitobots-rail .rail-scroll');
+  const findEl = document.getElementById('abitobots-search'), inputEl = document.getElementById('abitobots-find');
+  const foundEl = document.getElementById('abitobots-found'), noneEl = document.getElementById('abitobots-none');
   return { card: { w: R(card.width), h: R(card.height), l: R(card.left), r: R(card.right) },
+    // S2: the rail's overflow — the control, the clipped list, its fade, the pinned «Nuevo» and the search panel
+    overflow: document.getElementById('abitobots-rail') ? document.getElementById('abitobots-rail').getAttribute('data-overflow') : null,
+    more: more ? { ...box(more), hidden: more.hasAttribute('hidden'), expanded: more.getAttribute('aria-expanded'), name: more.getAttribute('aria-label'),
+      discText: more.querySelector('.ab-disc') ? more.querySelector('.ab-disc').textContent : null,
+      labelText: more.querySelector('.ab-name') ? more.querySelector('.ab-name').textContent : null,
+      label: box(more.querySelector('.ab-name')), labelShown: vis(more.querySelector('.ab-name')) } : null,
+    fresh: brandNew ? { ...box(brandNew), name: brandNew.getAttribute('aria-label'),
+      labelText: brandNew.querySelector('.ab-name') ? brandNew.querySelector('.ab-name').textContent : null,
+      label: box(brandNew.querySelector('.ab-name')), labelShown: vis(brandNew.querySelector('.ab-name')) } : null,
+    inList: { fresh: !!document.querySelector('#abitobots-list #abitobots-new'), more: !!document.querySelector('#abitobots-list #abitobots-more') },
+    list: listEl ? { ...box(listEl), scrollH: listEl.scrollHeight, clientH: listEl.clientHeight, top: listEl.scrollTop,
+      overflowY: getComputedStyle(listEl).overflowY, maxH: getComputedStyle(listEl).maxHeight } : null,
+    fade: scroll ? { display: getComputedStyle(scroll, '::after').display, h: getComputedStyle(scroll, '::after').height,
+      image: getComputedStyle(scroll, '::after').backgroundImage } : null,
+    find: findEl ? { ...box(findEl), hidden: findEl.hasAttribute('hidden'),
+      input: inputEl ? { ...box(inputEl), value: inputEl.value, name: inputEl.getAttribute('aria-label'), active: inputEl.getAttribute('aria-activedescendant'),
+        expanded: inputEl.getAttribute('aria-expanded'), role: inputEl.getAttribute('role') } : null,
+      role: foundEl ? foundEl.getAttribute('role') : null, name: foundEl ? foundEl.getAttribute('aria-label') : null,
+      scrollH: foundEl ? foundEl.scrollHeight : 0, clientH: foundEl ? foundEl.clientHeight : 0,
+      none: noneEl ? { ...box(noneEl), hidden: noneEl.hasAttribute('hidden'), text: noneEl.textContent } : null,
+      options: foundEl ? [...foundEl.querySelectorAll('[role="option"]')].map(o => ({ ...box(o), id: o.id, role: o.getAttribute('role'),
+        selected: o.getAttribute('aria-selected'), name: o.getAttribute('aria-label'),
+        labelText: o.querySelector('.ab-opt-name') ? o.querySelector('.ab-opt-name').textContent : null,
+        discText: o.querySelector('.ab-disc') ? o.querySelector('.ab-disc').textContent : null, disc: box(o.querySelector('.ab-disc')),
+        badge: box(o.querySelector('.ab-badge')), badgeHidden: o.querySelector('.ab-badge') ? o.querySelector('.ab-badge').hasAttribute('hidden') : null,
+        badgeText: o.querySelector('.ab-badge') ? o.querySelector('.ab-badge').textContent : null })) : [] } : null,
+    focus: document.activeElement ? (document.activeElement.id || document.activeElement.className || document.activeElement.tagName) : null,
+    pressed: [...document.querySelectorAll('#abitobots-list .ab-item')].filter(el => el.getAttribute('aria-pressed') === 'true').map(el => el.dataset.id),
+    pressedValue: document.querySelector('#finanzas-page') ? document.querySelector('#finanzas-page').getAttribute('data-bot') : null,
     phase: document.getElementById('capsule').dataset.phase, finanzas: document.getElementById('capsule').getAttribute('data-finanzas'),
     rails: document.getElementById('capsule').getAttribute('data-rails'),
     left: document.getElementById('capsule').getAttribute('data-left'), right: document.getElementById('capsule').getAttribute('data-right'),
@@ -378,6 +418,251 @@ const appRows = cells => {
         assert.deepEqual(surface.keys, ['close', 'isOpen', 'model', 'open'], 'the page exposes open/close/isOpen/model and nothing else');
         assert.equal(surface.finanzasAttr, null, 'closed again');
         assert.equal(await page.evaluate(() => document.querySelectorAll('#abitobots-rail .ab-item[data-page]').length), 1, 'exactly one bot advertises a page (Finanzas)');
+      });
+    } finally { await r.close(); }
+  }
+
+  // ── S2 (human 10-dic: «que pasa si tengo mas de 4 abitobot? es importante que me muestre eso»): the rail's overflow ────────
+  {
+    {
+      const r = await H.open({ sessions: [], engine: 'ok', abitobots: { keep: 4 } });
+      try {
+        await test('S2: four Abitobots fit — no «+N más», no fade, nothing clipped', async () => {
+          const m = await probe(r.page);
+          assert.equal(m.items.length, 4, 'four Abitobots in the list');
+          assert.ok(!m.more || !m.more.shown || m.more.hidden, 'no overflow control is drawn');
+          assert.equal(m.overflow, 'false', 'the rail does not claim to overflow');
+          assert.ok(m.list.scrollH <= m.list.clientH + 1, `the whole list fits (${m.list.scrollH} vs ${m.list.clientH})`);
+          assert.equal(m.fade.display, 'none', 'and no fade is painted over an unclipped list');
+          assert.ok(m.fresh && m.fresh.shown, '«Nuevo» is drawn anyway');
+          assert.equal(m.fresh.labelText, 'Nuevo', 'with the product word');
+          assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [504, 460], 'the card is the rest canvas');
+        });
+      } finally { await r.close(); }
+    }
+    {
+      const r = await H.open({ sessions: [], engine: 'ok' });
+      const page = r.page;
+      try {
+        await test('S2: five Abitobots — the list scrolls inside the rail, the clipped edge fades and «+1» counts the hidden bot', async () => {
+          const m = await probe(page);
+          assert.equal(m.items.length, 5, 'the list still holds every Abitobot (the hidden one is reached by scrolling)');
+          assert.equal(m.overflow, 'true', 'the rail says it overflows');
+          assert.ok(m.more && m.more.shown, 'the «+N más» control is drawn');
+          assert.equal(m.more.discText, '+1', 'it counts what does not fit: 5 total − 4 visible');
+          assert.equal(m.more.labelText, '+1 más', 'and its label writes the same count');
+          assert.equal(m.more.expanded, 'false', 'closed at first');
+          assert.equal(m.more.labelShown, false, 'at the 72 track it is icon-only: «+1»');
+          assert.ok(m.list.scrollH > m.list.clientH + 1, `the list scrolls inside the rail (${m.list.scrollH} vs ${m.list.clientH})`);
+          assert.ok(m.items[4].item.t >= m.list.b - 1, `the fifth bot is clipped by the viewport (${m.items[4].item.t} vs ${m.list.b})`);
+          assert.notEqual(m.fade.display, 'none', 'the clipped edge is faded');
+          assert.match(m.fade.image, /linear-gradient/, 'the fade is a real gradient');
+          assert.equal(m.inList.fresh, false, '«Nuevo» lives OUTSIDE the scrolling list');
+          assert.equal(m.inList.more, false, 'and so does the overflow control');
+          assert.ok(m.fresh.shown && m.fresh.b <= m.abRail.b - 4, `«Nuevo» is pinned at the rail's foot (${m.fresh.b} vs ${m.abRail.b})`);
+          assert.ok(m.fresh.t >= m.list.b - 1, 'below the scrolling viewport, never inside it');
+          assert.ok(m.more.b <= m.fresh.t + 1, 'and the «+N más» control sits above it');
+          assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [504, 460], 'the card does NOT grow: 504x460');
+          // «Nuevo» never scrolls away: the list is scrolled to its end and nothing of the foot moves
+          const scrolled = await page.evaluate(() => { const el = document.getElementById('abitobots-list'); el.scrollTop = el.scrollHeight; return el.scrollTop; });
+          assert.ok(scrolled > 0, 'the list really scrolled');
+          await page.waitForTimeout(200);
+          const after = await probe(page);
+          assert.ok(Math.abs(after.fresh.t - m.fresh.t) <= 1 && Math.abs(after.fresh.b - m.fresh.b) <= 1, 'the foot did not move with the scroll');
+          assert.ok(Math.abs(after.more.t - m.more.t) <= 1, 'nor the overflow control');
+          await page.evaluate(() => { document.getElementById('abitobots-list').scrollTop = 0; });
+        });
+
+        await test('S2 (`[`): at the 200 track the same control reads «+1 más», «Nuevo» stays pinned and the card is 632', async () => {
+          await press(page, '[');
+          const m = await probe(page);
+          assert.equal(m.left, 'open', 'the left rail is open');
+          assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [632, 460], `the canvas with the rail open (${m.card.w}x${m.card.h})`);
+          assert.ok(m.more && m.more.shown, 'the control is still there');
+          assert.equal(m.more.discText, '+1', 'with the same count');
+          assert.equal(m.more.labelShown, true, 'and at 200 its label is visible: «+1 más»');
+          assert.equal(m.more.labelText, '+1 más', 'the product copy');
+          assert.ok(m.list.scrollH > m.list.clientH + 1, 'the list still scrolls');
+          assert.notEqual(m.fade.display, 'none', 'with its fade');
+          assert.ok(m.fresh.shown && m.fresh.b <= m.abRail.b - 4, '«Nuevo» is pinned at the foot');
+          assert.ok(m.fresh.t >= m.list.b - 1, 'outside the scrolling list');
+          await press(page, '[');
+        });
+      } finally { await r.close(); }
+    }
+  }
+
+  // ── S2: «+N más» opens a search list of every Abitobot, drawn inside the card ─────────────────────────────────────────────────
+  {
+    const EXTRA = [
+      { id: 'cartera', kind: 'abitobot', name: 'Cartera', avatar: 'C', ring: 'done', status: 'active', unread: 3, role: 'Tu cartera',
+        model: { provider: 'local-abito', id: 'qwen4:8b', local: true }, permissions: ['read'] },
+      { id: 'envios', kind: 'abitobot', name: 'Envíos', avatar: 'E', ring: 'waiting', status: 'active', unread: 1, role: 'Tus envíos',
+        model: { provider: 'local-abito', id: 'qwen4:8b', local: true }, permissions: ['read'] },
+      { id: 'agenda', kind: 'abitobot', name: 'Agenda', avatar: 'A', ring: 'idle', status: 'active', unread: 0, role: 'Tu día',
+        model: { provider: 'local-abito', id: 'qwen4:8b', local: true }, permissions: ['read'] },
+    ];
+    const NAMES = ['Koda', 'Finanzas', 'Noticias', 'Nutrición', 'Casa', 'Cartera', 'Envíos', 'Agenda'];
+    const r = await H.open({ sessions: [], engine: 'ok', abitobots: { extra: EXTRA } });
+    const page = r.page;
+    const clickAt = async sel => {
+      const b = await page.evaluate(s => { const el = document.querySelector(s); if (!el) return null; const x = el.getBoundingClientRect(); return { x: x.left + x.width / 2, y: x.top + x.height / 2 }; }, sel);
+      assert.ok(b, `${sel} exists`);
+      await page.mouse.click(b.x, b.y);
+      await page.waitForTimeout(400);
+    };
+    try {
+      await test('S2: «+4 más» opens a search list of ALL eight Abitobots, inside the 504 card and never over the right rail', async () => {
+        const before = await probe(page);
+        assert.equal(before.items.length, 8, 'eight Abitobots');
+        assert.equal(before.more.discText, '+4', 'eight total − four visible');
+        await clickAt('#abitobots-more');
+        const m = await probe(page);
+        assert.ok(m.find && m.find.shown, 'the search list is drawn');
+        assert.equal(m.more.expanded, 'true', 'the control announces it is open');
+        assert.equal(m.find.role, 'listbox', 'the rows live in a listbox');
+        assert.ok(m.find.name && m.find.name.length > 0, 'the listbox has an accessible name');
+        assert.deepEqual(m.find.options.map(o => o.labelText), NAMES, 'every Abitobot is offered, in the model order');
+        for (const o of m.find.options) {
+          assert.equal(o.role, 'option', 'each row is an option');
+          assert.ok(o.shown && o.disc.shown && o.discText, `«${o.labelText}» has its icon`);
+          assert.ok(o.name && o.name.length > 0, 'and an accessible name');
+        }
+        const fin = m.find.options.find(o => o.labelText === 'Finanzas');
+        assert.equal(fin.badgeText, '2', 'the badge rides the icon (S3)');
+        assert.equal(fin.badgeHidden, false, 'and is drawn while there is something to count');
+        assert.equal(m.find.options.find(o => o.labelText === 'Koda').badgeHidden, true, 'and hidden at 0');
+        assert.ok(m.find.l >= m.abRail.r - 1, `the panel opens beside the rail (${m.find.l} vs ${m.abRail.r})`);
+        assert.ok(m.find.r <= m.qRail.l + 1, `never over the right rail (${m.find.r} vs ${m.qRail.l})`);
+        assert.ok(m.find.t >= 0 && m.find.b <= m.card.h - 1, `inside the card (${m.find.t}..${m.find.b} of ${m.card.h})`);
+        assert.ok(m.find.scrollH > m.find.clientH, `the list scrolls in its short box (${m.find.scrollH} vs ${m.find.clientH})`);
+        assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [504, 460], 'and the card is still the rest canvas');
+        assert.equal(m.find.input.role, 'combobox', 'the field is the combobox');
+        assert.equal(m.find.input.expanded, 'true', 'and it says so');
+        assert.equal(m.find.input.active, m.find.options[0].id, 'the first row is announced as active');
+      });
+
+      await test('S2: the filter ignores case and accents, and a miss says «Sin resultados»', async () => {
+        await page.fill('#abitobots-find', 'nutricion');
+        await page.waitForTimeout(300);
+        let m = await probe(page);
+        assert.deepEqual(m.find.options.map(o => o.labelText), ['Nutrición'], '«nutricion» finds «Nutrición»');
+        await page.fill('#abitobots-find', 'NUTRI');
+        await page.waitForTimeout(300);
+        m = await probe(page);
+        assert.deepEqual(m.find.options.map(o => o.labelText), ['Nutrición'], 'case never matters');
+        await page.fill('#abitobots-find', 'zzz');
+        await page.waitForTimeout(300);
+        m = await probe(page);
+        assert.equal(m.find.options.length, 0, 'no match, no row');
+        assert.ok(m.find.none && m.find.none.shown, 'the empty state is drawn');
+        assert.equal(m.find.none.text, 'Sin resultados', 'with the product copy');
+        assert.equal(m.find.input.active, null, 'and nothing is announced as active');
+      });
+
+      await test('S2: the list is keyboard navigable — arrows move the active row, Escape closes and gives the focus back', async () => {
+        await page.fill('#abitobots-find', '');
+        await page.waitForTimeout(300);
+        let m = await probe(page);
+        assert.equal(m.find.options.length, 8, 'all of them again');
+        assert.equal(m.focus, 'abitobots-find', 'the field has the focus');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('ArrowDown');
+        await page.waitForTimeout(200);
+        m = await probe(page);
+        assert.equal(m.find.options[2].selected, 'true', 'ArrowDown moved the active row');
+        assert.equal(m.find.input.active, m.find.options[2].id, 'and the field follows it');
+        assert.deepEqual(m.find.options.filter(o => o.selected === 'true').map(o => o.labelText), ['Noticias'], 'exactly one row is active');
+        await page.keyboard.press('ArrowUp');
+        await page.waitForTimeout(200);
+        m = await probe(page);
+        assert.equal(m.find.options[1].selected, 'true', 'ArrowUp walks back');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(300);
+        m = await probe(page);
+        assert.ok(!m.find.shown, 'Escape closed the list');
+        assert.equal(m.more.expanded, 'false', 'and the control says so');
+        assert.equal(m.focus, 'abitobots-more', 'the focus went back to the control that opened it');
+        assert.equal(m.finanzas, null, 'nothing was opened on the way');
+        assert.equal(m.phase, 'expanded', 'and the island never folded behind the list');
+        assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [504, 460], 'the rest canvas is untouched');
+      });
+
+      await test('S2: Enter opens the bot through the rail own entry; at the 632 canvas the list stays inside the card', async () => {
+        await clickAt('#abitobots-more');
+        await page.fill('#abitobots-find', 'fin');
+        await page.waitForTimeout(300);
+        let m = await probe(page);
+        assert.deepEqual(m.find.options.map(o => o.labelText), ['Finanzas'], 'one match');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(600);
+        m = await probe(page);
+        assert.equal(m.finanzas, 'open', 'Enter opened the page through the same entry a rail item uses');
+        assert.ok(!m.find.shown, 'and the search list closed');
+        assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [504, 540], 'the page is the 504x540 canvas state');
+        assert.deepEqual(m.pressed, ['finanzas'], 'the rail marks the bot whose page is shown');
+        await clickAt('#finanzas-back');
+        await page.waitForTimeout(300);
+        // and the panel never leaves the wider card either
+        await press(page, '[');
+        const wide = await probe(page);
+        assert.deepEqual([Math.round(wide.card.w), Math.round(wide.card.h)], [632, 460], 'the 632 canvas');
+        await clickAt('#abitobots-more');
+        m = await probe(page);
+        assert.ok(m.find.shown, 'the panel opens at the 200 track too');
+        assert.ok(m.find.l >= wide.abRail.r - 1, 'beside the wider rail');
+        assert.ok(m.find.r <= wide.qRail.l + 1, `never over the right rail (${m.find.r} vs ${wide.qRail.l})`);
+        assert.ok(m.find.b <= wide.card.h - 1, 'and inside the card');
+        await page.keyboard.press('Escape');
+        await page.waitForTimeout(200);
+        await press(page, '[');
+      });
+    } finally { await r.close(); }
+  }
+
+  // ── R2-001 / R3-001 (the native review's advisories on island-rails-mount.js): the mark follows the page shown ────────────────
+  {
+    const r = await H.open({ sessions: [], engine: 'ok' });
+    const page = r.page;
+    const clickAt = async sel => {
+      const b = await page.evaluate(s => { const el = document.querySelector(s); if (!el) return null; const x = el.getBoundingClientRect(); return { x: x.left + x.width / 2, y: x.top + x.height / 2 }; }, sel);
+      assert.ok(b, `${sel} exists`);
+      await page.mouse.click(b.x, b.y);
+      await page.waitForTimeout(450);
+    };
+    try {
+      await test('R2-001: no bot is marked at rest — the mark is the page, not a history of clicks', async () => {
+        const m = await probe(page);
+        assert.deepEqual(m.pressed, [], 'nothing is pressed while nothing is shown');
+        assert.equal(m.finanzas, null, 'and no page is open');
+      });
+
+      await test('R3-001: a click on a bot without a page does nothing visible — no mark, no page, no grow', async () => {
+        await clickAt('#abitobots-list .ab-item[data-id="noticias"]');
+        const m = await probe(page);
+        assert.equal(m.finanzas, null, 'a bot without a page opens nothing');
+        assert.deepEqual(m.pressed, [], 'and no item claims to be the one shown');
+        assert.deepEqual([Math.round(m.card.w), Math.round(m.card.h)], [504, 460], 'the card did not move');
+      });
+
+      await test('R2-001: opening Finanzas marks it and «Volver» clears the mark with the page', async () => {
+        await clickAt('#abitobots-list .ab-item[data-id="finanzas"]');
+        let m = await probe(page);
+        assert.equal(m.finanzas, 'open', 'the page is shown');
+        assert.deepEqual(m.pressed, ['finanzas'], 'exactly the bot whose page is drawn');
+        await clickAt('#finanzas-back');
+        await page.waitForTimeout(300);
+        m = await probe(page);
+        assert.equal(m.finanzas, null, 'the page closed');
+        assert.deepEqual(m.pressed, [], 'and the mark went with it');
+      });
+
+      await test('R3-001: with the page open, a click on a bot without a page keeps it open under ITS OWN mark', async () => {
+        await clickAt('#abitobots-list .ab-item[data-id="finanzas"]');
+        await clickAt('#abitobots-list .ab-item[data-id="nutricion"]');
+        const m = await probe(page);
+        assert.equal(m.finanzas, 'open', 'the page that was shown is still the one shown');
+        assert.deepEqual(m.pressed, ['finanzas'], 'and the rail never marks the clicked bot');
       });
     } finally { await r.close(); }
   }

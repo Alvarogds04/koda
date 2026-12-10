@@ -138,6 +138,21 @@ async function setup({ scenario, server, base, browser, page }) {
       options: scenario.question === 'approvalPi' ? [{ index: 0, label: 'Aprobar', description: '' }, { index: 1, label: 'Rechazar', description: '' }] : scenario.question === 'approval' ? [{ index: 0, label: 'Allow once', description: '' }, { index: 1, label: 'Deny', description: '' }] : [{ index: 0, label: 'vim', description: scenario.described ? 'modal, ya lo usás en el servidor' : '' }, { index: 1, label: 'emacs', description: scenario.described ? 'extensible, más pesado' : '' }, { index: 2, label: 'vscode', description: '' }],
       allow_free_text: scenario.question !== 'approval' && scenario.question !== 'approvalPi', expires_at: Date.now() + 600000, free_text_max: 2000,
     } : null;
+    // K3-15 T5b (S2): the Abitobots list the island's left rail draws is the imported model's FIXTURE (island-abitobots.js,
+    // SAMPLE.bots), so a scenario that needs a shorter or a longer rail says so — `abitobots: { keep, extra }` — and the list is
+    // adjusted the moment index.html defines window.AbitoBots (the model loads before island-rails-mount.js paints the rail). The
+    // model file is never touched and the seam lives in this harness only.
+    if (scenario.abitobots) {
+      let real;
+      const tune = value => {
+        const list = value && value.SAMPLE && Array.isArray(value.SAMPLE.bots) ? value.SAMPLE.bots : null;
+        if (!list) return;
+        const keep = Number.isFinite(scenario.abitobots.keep) ? scenario.abitobots.keep : list.length;
+        list.splice(Math.max(0, Math.min(list.length, keep)));
+        for (const bot of scenario.abitobots.extra || []) list.push({ ...bot });
+      };
+      Object.defineProperty(window, 'AbitoBots', { configurable: true, get: () => real, set: value => { real = value; tune(value); } });
+    }
     // K3-15 T10b: the work area the page reads for its scale/fit decisions is the SCREEN's, not the window's. Chromium headless reports
     // the viewport as the screen; a scenario that needs a wide (or narrow) monitor says so here, and every other scenario keeps it.
     if (scenario.screenW || scenario.screenH) {
