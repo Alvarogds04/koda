@@ -25,7 +25,9 @@
     return from;
   }
 
-  /** The rows of the main column, as nodes. `glyph(name)` returns a node from the page's closed icon registry. */
+  /** The rows of the main column, as nodes. `glyph(name)` returns a node from the page's closed icon registry.
+   *  T5c: a row that opens a submenu carries the board's own chevron IN its label («Modelo ›», «Abitobot ›»), so the visible
+   *  copy of a row is exactly the copy the page hands over, in ONE text node — never a glyph invented here. */
   function build(doc, rows, glyph) {
     const main = doc.createElement('div');
     main.className = 'pm-main';
@@ -52,27 +54,106 @@
       const label = doc.createElement('span');
       label.className = 'pm-l';
       const word = doc.createElement('b');
-      word.textContent = row.label; // text, never markup
+      word.textContent = row.submenu ? `${row.label} ›` : row.label; // text, never markup
       if (row.submenu) word.id = 'pm-label-' + row.id; // the side panel is labelled BY this row
       label.append(word);
       button.append(label);
-      const go = row.submenu && typeof glyph === 'function' ? glyph('arrow-right') : null;
-      if (go) { const chevron = doc.createElement('span'); chevron.className = 'pm-go'; chevron.setAttribute('aria-hidden', 'true'); chevron.append(go); button.append(chevron); }
       main.append(button);
     }
     return main;
   }
 
+  /**
+   * One selectable row of a PICKER panel (T5c: «Abitobot ›» lists the Abitobots of the ONE model). The row is the page's own
+   * node when it hands one over (`item.node`: the model's face and its badge, exactly the shape a rail item draws), then its
+   * label. `aria-selected` marks the ACTIVE row — the one Enter would take — and no row is checked by default.
+   */
+  function pickerRow(doc, row, item, index) {
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'pm-i';
+    button.id = `pm-opt-${row.id}-${index}`;
+    button.setAttribute('role', 'option');
+    button.setAttribute('aria-selected', 'false');
+    if (item.id != null) button.dataset.itemId = String(item.id);
+    if (item.node) button.append(item.node);
+    const label = doc.createElement('span');
+    label.className = 'pm-l';
+    const word = doc.createElement('b');
+    word.textContent = item.label;
+    label.append(word);
+    button.append(label);
+    return button;
+  }
+
+  /** The rows of a picker panel, from the list the page hands over (the initial one, or the filtered one its own search returns).
+   *  The first row is the active one, the empty line appears only when there is none, and the field points at the active row. */
+  function paintItems(doc, row, panel, items) {
+    const list = panel.querySelector('.pm-items');
+    const none = panel.querySelector('.pm-empty');
+    if (!list) return;
+    const rows = Array.isArray(items) ? items.filter(item => item && typeof item.label === 'string') : [];
+    list.replaceChildren(...rows.map((item, index) => pickerRow(doc, row, item, index)));
+    list.hidden = rows.length === 0;
+    if (none) none.hidden = rows.length > 0;
+    const first = list.firstElementChild;
+    if (first) first.setAttribute('aria-selected', 'true');
+    const find = panel.querySelector('.pm-find');
+    if (find) {
+      if (first) find.setAttribute('aria-activedescendant', first.id);
+      else find.removeAttribute('aria-activedescendant');
+    }
+  }
+
   /** The side panel of one submenu row (S6: a row with no data still opens). Its role follows its CONTENT: items →
    *  `menu` of `menuitemradio` rows; none → a plain `group` with the one line that says so (an ARIA menu without
-   *  menuitems is not a menu), labelled by its row and described by the trigger while open (REG-001). */
+   *  menuitems is not a menu), labelled by its row and described by the trigger while open (REG-001).
+   *  T5c: a PICKER row (`picker: true`) draws a `group` with an optional search field and a `listbox` of `option` rows,
+   *  because what it offers is a VALUE to insert into the draft, not a radio to check. */
   function buildPanel(doc, row) {
     const panel = doc.createElement('div');
-    panel.className = 'pm-sub';
+    panel.className = row.picker === true ? 'pm-sub pm-pick' : 'pm-sub';
     panel.id = 'pm-sub-' + row.id;
     const items = Array.isArray(row.items) ? row.items.filter(item => item && typeof item.label === 'string') : [];
-    panel.setAttribute('role', items.length ? 'menu' : 'group');
     panel.setAttribute('aria-labelledby', 'pm-label-' + row.id);
+    if (row.picker === true) {
+      panel.setAttribute('role', 'group');
+      // the field is drawn only when the page hands a filter over: it is the page (the ONE model's own limit) that decides,
+      // and the filtering is the page's own search (`row.filter.apply`) — this module never filters anything itself
+      if (row.filter && typeof row.filter.apply === 'function') {
+        const field = doc.createElement('div');
+        field.className = 'pm-filter';
+        const input = doc.createElement('input');
+        input.type = 'search';
+        input.className = 'pm-find';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('role', 'combobox');
+        input.setAttribute('aria-autocomplete', 'list');
+        input.setAttribute('aria-expanded', 'true');
+        input.setAttribute('aria-controls', 'pm-list-' + row.id);
+        input.setAttribute('aria-label', String(row.filter.label || 'Buscar'));
+        input.placeholder = String(row.filter.placeholder || '');
+        field.append(input);
+        panel.append(field);
+      }
+      const list = doc.createElement('div');
+      list.className = 'pm-items';
+      list.id = 'pm-list-' + row.id;
+      list.setAttribute('role', 'listbox');
+      // the list is named by the row that opened it (an IDREF): no second copy of the product word is ever drawn here
+      list.setAttribute('aria-labelledby', 'pm-label-' + row.id);
+      panel.append(list);
+      const none = doc.createElement('p');
+      none.className = 'pm-empty';
+      none.id = 'pm-note-' + row.id;
+      none.textContent = String(row.filter && row.filter.none ? row.filter.none : '');
+      none.hidden = true;
+      panel.append(none);
+      paintItems(doc, row, panel, items);
+      return panel;
+    }
+    panel.setAttribute('role', items.length ? 'menu' : 'group');
     if (!items.length) {
       const line = doc.createElement('p');
       line.className = 'pm-empty';
@@ -110,6 +191,9 @@
     // the cascade: the row whose side panel is open (design 04 D2), never more than one
     let panelRow = null;
     const panelEl = () => menu.querySelector('.pm-sub');
+    /** T5c: the option rows of the open picker panel (empty on every other panel). */
+    const panelOptions = () => { const p = panelEl(); return p ? Array.prototype.slice.call(p.querySelectorAll('[data-item-id]')) : []; };
+    const panelFind = () => { const p = panelEl(); return p ? p.querySelector('.pm-find') : null; };
     const descriptor = id => (Array.isArray(opts.rows) ? opts.rows : []).find(row => row && row.id === id) || null;
     const closePanel = back => {
       if (!panelRow) return;
@@ -132,9 +216,28 @@
       menu.classList.add('pm-cascade');
       panelRow = row;
       row.setAttribute('aria-expanded', 'true');
+      // T5c: the picker's field is the page's own search; every keystroke asks it for the rows again (the mount never filters).
+      // A picker WITHOUT a field (the list fits) hands the focus to its first option, so the arrows walk the rows.
+      const find = panel.querySelector('.pm-find');
+      if (find && data.filter && typeof data.filter.apply === 'function') {
+        find.addEventListener('input', () => { paintItems(doc, data, panel, data.filter.apply(find.value)); });
+        find.focus();
+        return;
+      }
+      if (data.picker === true) {
+        const first = panel.querySelector('[data-item-id]');
+        if (first) { first.focus(); return; }
+      }
       const line = panel.querySelector('.pm-empty');
       if (line && line.id) row.setAttribute('aria-describedby', line.id); // the trigger keeps the focus: it says why
       row.focus();
+    };
+    /** T5c: taking an option closes the whole menu and hands the choice to the page (its own insertion, no state here). */
+    const pickOption = (option, panel) => {
+      const row = panel ? descriptor(panel.id.replace(/^pm-sub-/, '')) : null;
+      const id = option && option.dataset ? option.dataset.itemId : null;
+      hide(false);
+      if (row && id != null && typeof opts.onPick === 'function') opts.onPick(row.id, id);
     };
     const focusAt = at => {
       const list = rows();
@@ -173,7 +276,11 @@
     });
     menu.addEventListener('click', event => {
       const node = event.target;
-      const row = node && node.closest ? node.closest('[data-menu-id]') : null;
+      if (!node || !node.closest) return;
+      // T5c: an option of the open picker IS the action (click and the keyboard end in the same place)
+      const option = node.closest('[data-item-id]');
+      if (option && menu.contains(option)) { pickOption(option, option.closest('.pm-sub')); return; }
+      const row = node.closest('[data-menu-id]');
       if (!row || !menu.contains(row)) return;
       activate(row);
     });
@@ -200,7 +307,18 @@
         event.stopPropagation();
         // the open panel owns the arrows: they move among ITS rows, never back into the main column
         if (inside) {
-          const items = Array.prototype.slice.call(panelEl().querySelectorAll('[role="menuitemradio"]'));
+          const find = panelFind();
+          const options = panelOptions();
+          if (options.length && find && doc.activeElement === find) {
+            // the field keeps the typing and the focus: the arrows move the ACTIVE row the field points at
+            const here = options.findIndex(option => option.getAttribute('aria-selected') === 'true');
+            const next = nextIndex(here < 0 ? 0 : here, options.length, key);
+            for (const option of options) option.setAttribute('aria-selected', 'false');
+            options[next].setAttribute('aria-selected', 'true');
+            find.setAttribute('aria-activedescendant', options[next].id);
+            return;
+          }
+          const items = options.length ? options : Array.prototype.slice.call(panelEl().querySelectorAll('[role="menuitemradio"]'));
           if (!items.length) return;
           const here = items.indexOf(doc.activeElement);
           const next = nextIndex(here < 0 ? 0 : here, items.length, key);
@@ -220,6 +338,22 @@
         return;
       }
       if (key === 'Enter' || key === ' ') {
+        // T5c: an option of the open picker takes Enter (and Space) — the field's active row, or the focused one
+        const panel = panelRow ? panelEl() : null;
+        const find = panel ? panel.querySelector('.pm-find') : null;
+        if (panel && find && doc.activeElement === find && key === 'Enter') {
+          const active = panelOptions().find(option => option.getAttribute('aria-selected') === 'true');
+          if (!active) return;
+          event.preventDefault();
+          pickOption(active, panel);
+          return;
+        }
+        const focused = doc.activeElement && doc.activeElement.closest ? doc.activeElement.closest('[data-item-id]') : null;
+        if (panel && focused && panel.contains(focused)) {
+          event.preventDefault();
+          pickOption(focused, panel);
+          return;
+        }
         const row = list[at];
         if (!row) return;
         event.preventDefault();

@@ -585,11 +585,15 @@ html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #
    at the foot with margin-top:auto — it can never scroll away because it is not inside the scrolling list. */
 #abitobots-rail { --ab-row: 50px; }
 #capsule[data-left="open"] #abitobots-rail { --ab-row: 40px; }
+/* T5c (the T5b review's first advisory): the clamp is computed from the MODEL's own limit — the mount publishes RAIL_VISIBLE
+   as --ab-visible on the rail — so the number of rows the column keeps is decided in one place, never re-typed here. */
 #abitobots-rail .rail-scroll { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
-  max-height: calc(4 * var(--ab-row) + 3 * 2px); }
+  max-height: calc(var(--ab-visible, 4) * var(--ab-row) + 3 * 2px); }
 #abitobots-rail .rail-scroll::after { content: ""; position: absolute; left: -2px; right: -2px; bottom: 0; height: 42px; display: none;
   pointer-events: none; z-index: 2; background: linear-gradient(to bottom, rgba(0,0,0,0), #000 92%); }
-#abitobots-rail[data-overflow="true"] .rail-scroll::after { display: block; }
+/* T5c (the T5b review's second advisory): a fade only where rows really are hidden. The rail publishes its scroll position as
+   data-scroll-end (island-rails-mount.js), so at the end of the list the last row is drawn whole, never under the gradient. */
+#abitobots-rail[data-overflow="true"]:not([data-scroll-end="true"]) .rail-scroll::after { display: block; }
 #island-rails .ab-more { margin-top: 4px; }
 #island-rails .ab-new { margin-top: auto; }
 #island-rails :is(.ab-more, .ab-new) .ab-disc { background: none; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.28);

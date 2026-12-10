@@ -1084,11 +1084,42 @@
   }
   pickButton.addEventListener('click', () => fileInput.click());
   // K3-15 T4a (S6): the green «+» opens the menu list (composer-menu.js owns the keyboard contract) and «Adjuntar
-  // archivo» runs the picker this page already had — one attach path. Both submenus OPEN their cascade panel and say
-  // in one line that nothing is connected yet: no list of models and no per-turn model in Rust, no bots until K3-12's
-  // rail, so `items: []` is the shape a later unit fills and nothing is invented. The bots row wears the app's own
-  // visible name, «Minikodas»: «Koda» is the only visible product name (koda-visible-name-island-check).
+  // archivo» runs the picker this page already had — one attach path. «Modelo» still says, in one line, that nothing is
+  // connected yet (no list of models and no per-turn model in Rust), so `items: []` is the shape a later unit fills.
+  // K3-15 T5c (S6, human 9-dic: «que si le doy abito bot me ponga una lista los disponibles que tengo instalados o puesto
+  // para que en el chat haga el @finanzas»): the bots row is «Abitobot ›» and it lists the Abitobots of the ONE model
+  // (window.AbitoBots — the same file the rail draws from: no second list, no second face, no second count) and picking one
+  // types `@<slug>` in the draft. UI ONLY: the token is plain text of the message, nothing new travels to the host.
   const ComposerMenu = window.AbitoComposerMenu;
+  const Bots = window.AbitoBots, Rails = window.AbitoIslandRails;
+  // the mention token of a bot: its model id without the `kind:` prefix the wire uses («finanzas» → «@finanzas»). The ids are
+  // the model's data; nothing here builds a word (koda-visible-name-island-check: no token says «Abito»).
+  const slugFor = bot => String(bot && bot.id ? bot.id : '').split(':').pop();
+  /** The ONE row shape of a mention (S6): the model's face on its ring with the S3 badge — hidden at 0 — then the name. It is
+   *  the shape a rail item draws, so the menu, the picker and the rail never disagree about how a bot looks. */
+  function botFace(bot) {
+    const face = document.createElement('span');
+    face.className = 'pm-face';
+    const disc = document.createElement('span');
+    disc.className = 'ab-disc';
+    disc.textContent = Bots.avatarFor(bot);
+    disc.setAttribute('aria-hidden', 'true');
+    const ring = Bots.ringFor(bot);
+    if (ring) disc.dataset.ring = ring;
+    const unread = Bots.unreadFor(bot);
+    const badge = document.createElement('span');
+    badge.className = 'ab-badge';
+    badge.textContent = unread ? String(unread) : ''; // S3: nothing is drawn at 0, not even a «0»
+    badge.setAttribute('aria-hidden', 'true');
+    badge.hidden = !unread;
+    face.append(disc, badge);
+    return face;
+  }
+  const botItems = list => (Array.isArray(list) ? list : []).map(bot => ({ id: slugFor(bot), label: Bots.clean(bot.name, 80), node: botFace(bot) }));
+  // S6: the inline picker's own state — which rows the token offers and which one Enter would take. The ROWS are always the
+  // model's (filtered by island-rails.js searchBots), never a second list kept here.
+  let mentions = { open: false, rows: [], active: 0 };
+  const mentionBox = $('chat-mentions'), mentionRows = $('chat-mention-rows'), mentionNone = $('chat-mention-none');
   const plusButton = $('chat-plus'), menuBox = $('composer-menu');
   const composerMenu = ComposerMenu && plusButton && menuBox ? ComposerMenu.mount({
     doc: document,
@@ -1097,14 +1128,100 @@
     rows: [
       { id: 'attach', label: 'Adjuntar archivo', icon: 'paperclip' },
       { id: 'model', label: 'Modelo', submenu: true, icon: 'chip', items: [], empty: 'Aún no hay modelos conectados' },
-      { id: 'bot', label: 'Minikodas', submenu: true, icon: 'user', items: [], empty: 'Aún no hay Minikodas para mencionar' },
+      // S6: the picker offers a value to insert. The field is the page's own search (island-rails.js searchBots, the ONE
+      // filter the rail's own list uses) and only appears when the model holds more bots than the rail keeps (RAIL_VISIBLE).
+      { id: 'bot', label: 'Abitobot', submenu: true, icon: 'user', picker: true,
+        items: Bots ? botItems(Bots.bots()) : [],
+        filter: Bots && Rails && Bots.bots().length > Rails.RAIL_VISIBLE
+          ? { label: 'Buscar Minikoda', placeholder: 'Buscar', none: 'Sin resultados', apply: query => botItems(Rails.searchBots(Bots.bots(), query)) }
+          : null },
     ],
     // every glyph comes from a closed source: the page's own icon registry, and the paperclip constant above
     glyph: name => (name === 'paperclip' ? paperclipNode() : iconNode(name)),
     onSelect: id => { if (id === 'attach') pickButton.click(); },
+    // a pick becomes the mention in the draft (the composer takes the focus back from the menu)
+    onPick: (row, id) => { if (row === 'bot') insertMention(id); },
   }) : null;
   // the menu never outlives the chat: leaving the view closes it (and hands the focus back to the «+»)
-  if (composerMenu) document.addEventListener('island:view', event => { if (event.detail !== 'chat') composerMenu.close(); });
+  if (composerMenu) document.addEventListener('island:view', event => { if (event.detail !== 'chat') { composerMenu.close(); closeMentions(); } });
+
+  // ---- S6: the mention in the draft, and the inline picker above the composer ------------------------------------------
+  /** Paint the picker's rows — the same shape the «Abitobot ›» panel draws (face + name on one 24px row). */
+  function paintMentions() {
+    if (!mentionRows || !mentionBox) return;
+    mentionRows.replaceChildren(...mentions.rows.map((bot, index) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'pm-i';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', index === mentions.active ? 'true' : 'false');
+      row.dataset.itemId = slugFor(bot);
+      const label = document.createElement('span');
+      label.className = 'pm-l';
+      const word = document.createElement('b');
+      word.textContent = Bots.clean(bot.name, 80);
+      label.append(word);
+      row.append(botFace(bot), label);
+      // the draft keeps the focus (and the caret) while the pointer is over a row: a blurred field would close the list first
+      row.addEventListener('mousedown', event => event.preventDefault());
+      row.addEventListener('click', event => { if (event.isTrusted === true) insertMention(slugFor(bot)); });
+      return row;
+    }));
+    mentionRows.hidden = mentions.rows.length === 0;
+    if (mentionNone) mentionNone.hidden = mentions.rows.length > 0;
+  }
+  /** Close it without touching the draft (Escape, a view change, a pick). */
+  function closeMentions() {
+    mentions = { open: false, rows: [], active: 0 };
+    if (mentionBox) mentionBox.hidden = true;
+    if (mentionRows) mentionRows.replaceChildren();
+    if (mentionNone) mentionNone.hidden = true;
+  }
+  /**
+   * S6: what the draft's own text says right now. The model's popupFor decides whether the caret sits inside a mention token
+   * (`@` at a word boundary) and where that token starts, so «a@b» and an address are never a mention; the rows are the
+   * model's bots filtered by the ONE search (searchBots, accents and case folded). No token → no picker.
+   */
+  function refreshMentions() {
+    if (!mentionBox || !Bots || !Rails) return;
+    const value = input.value;
+    const caret = Number.isInteger(input.selectionStart) ? input.selectionStart : value.length;
+    const popup = typeof Bots.popupFor === 'function' ? Bots.popupFor(value, caret) : null;
+    if (!popup || popup.kind !== 'mention') { closeMentions(); return; }
+    const rows = Rails.searchBots(Bots.bots(), popup.query);
+    const wasOpen = mentions.open;
+    mentions = { open: true, rows, active: wasOpen ? Math.max(0, Math.min(mentions.active, rows.length - 1)) : 0 };
+    if (composerMenu) composerMenu.close(); // one popover at a time, and the field is the one being typed into
+    paintMentions();
+    mentionBox.hidden = false;
+  }
+  /**
+   * S6: the mention a pick writes. The token is `@<slug>` and it REPLACES the half-typed one the caret sits inside, so
+   * «mostrame @fin» plus a pick is «mostrame @finanzas »: one trailing space, the caret after it, the composer focused and
+   * the draft re-measured. When no token started the caret it is simply typed there. UI ONLY: it is text, nothing else.
+   */
+  function insertMention(slug) {
+    if (!slug || !Bots) { closeMentions(); return; }
+    const value = input.value;
+    const caret = Number.isInteger(input.selectionStart) ? input.selectionStart : value.length;
+    const popup = typeof Bots.popupFor === 'function' ? Bots.popupFor(value, caret) : null;
+    const token = '@' + slug;
+    const start = popup && popup.kind === 'mention' ? popup.start : caret;
+    const end = popup && popup.kind === 'mention' ? popup.end : caret;
+    input.value = value.slice(0, start) + token + ' ' + value.slice(end);
+    const after = start + token.length + 1;
+    closeMentions();
+    input.focus();
+    if (typeof input.setSelectionRange === 'function') input.setSelectionRange(after, after);
+    autosize();
+    renderControls();
+  }
+  /** Take the active row (Enter/Tab) — one path for the keyboard and the click. */
+  function acceptMention() {
+    const bot = mentions.rows[mentions.active];
+    if (bot) insertMention(slugFor(bot));
+    else closeMentions();
+  }
   fileInput.addEventListener('change', () => {
     const files = Array.prototype.slice.call(fileInput.files || []);
     fileInput.value = '';
@@ -1128,11 +1245,43 @@
     // that gap rather than papering over it with a time window, which swallows real
     // Enters (TaskView #372, parent decision 2026-10-13).
     if (event.isComposing || event.keyCode === 229) return; // IME owns the key
+    // K3-15 T5c (S6): while the mention picker is out it owns these keys — Enter TAKES the bot instead of sending the draft,
+    // Tab takes it too (a suggestion list that swallows Tab would move the focus out of the composer), Escape closes it and
+    // keeps the text and the focus exactly as they were.
+    if (mentions.open) {
+      const key = event.key;
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End') {
+        const count = mentions.rows.length;
+        if (count) {
+          const from = mentions.active < 0 ? 0 : mentions.active;
+          mentions.active = key === 'Home' ? 0 : key === 'End' ? count - 1 : key === 'ArrowDown' ? Math.min(count - 1, from + 1) : Math.max(0, from - 1);
+          paintMentions();
+        }
+        event.preventDefault();
+        return;
+      }
+      if (key === 'Enter' || key === 'Tab') {
+        event.preventDefault();
+        acceptMention();
+        return;
+      }
+      if (key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation(); // the island's own Escape (leave the field) never runs behind it
+        closeMentions();
+        return;
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       if (!send.disabled) form.requestSubmit();
     }
   });
+  // S6: the picker follows the caret — typing, moving it, clicking back into the draft. Nothing polls and nothing is measured.
+  input.addEventListener('input', refreshMentions);
+  input.addEventListener('keyup', event => { if (/^(Arrow|Home|End)/.test(event.key || '')) refreshMentions(); });
+  input.addEventListener('click', refreshMentions);
+  input.addEventListener('blur', () => { if (mentions.open) closeMentions(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!V.canSend(view, input.value, inFlight, attachments.length) || attaching > 0) {

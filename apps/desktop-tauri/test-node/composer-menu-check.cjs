@@ -44,7 +44,7 @@ async function openChat() {
   await r.page.reload();
   await r.page.waitForTimeout(600);
   await r.page.evaluate(() => window.__islandSetState('overview'));
-  await r.page.evaluate(() => window.__islandSetView('chat', 720, 240));
+  await r.page.evaluate(() => window.__islandSetView('chat', 504, 460));
   await r.page.waitForTimeout(900);
   return r;
 }
@@ -122,7 +122,7 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.ok(s.plus.label && s.plus.label.length > 8, 'the «+» is named');
     });
 
-    await check('D2: «+» opens a LIST menu (role=menu) with Adjuntar archivo · Modelo › · Minikodas › above the card', async () => {
+    await check('D2: «+» opens a LIST menu (role=menu) with Adjuntar archivo · Modelo › · Abitobot › above the card', async () => {
       await page.click('#chat-plus');
       await page.waitForTimeout(150);
       const s = await state(page);
@@ -133,16 +133,21 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(s.menu.z, '20');
       assert.ok(s.menu.bottom <= s.card.top + 1, `the popover sits above the card (menu ${s.menu.bottom}, card ${s.card.top})`);
       assert.equal(s.plus.expanded, 'true');
-      assert.deepEqual(s.rows.map(x => x.text), ['Adjuntar archivo', 'Modelo', 'Minikodas']);
+      // K3-15 T5c (S6, ODD L16): the bots row wears the human's own copy «Abitobot ›». From→to: the T4a label was
+      // «Minikodas», the app's internal word; the human renamed what the menu offers and the chevron now lives IN the label
+      // (one text node, so the visible copy is exactly «Abitobot ›»), so both submenu rows end in the board's «›».
+      assert.deepEqual(s.rows.map(x => x.text), ['Adjuntar archivo', 'Modelo ›', 'Abitobot ›']);
       assert.deepEqual(s.rows.map(x => x.role), ['menuitem', 'menuitem', 'menuitem']);
       assert.equal(s.rows[0].disabled, null, 'attaching is available');
       // K3-15 T4a correction (native review R3-001): both rows are ENABLED — they open a panel that shows the missing
       // data. This REPLACES the previous «both rows are aria-disabled» pin on purpose; the cascade check below owns it.
       assert.equal(s.rows[1].disabled, null, 'Modelo opens its panel');
-      assert.equal(s.rows[2].disabled, null, 'Minikodas opens its panel');
+      assert.equal(s.rows[2].disabled, null, 'Abitobot opens its list');
       // REG-001: with no menuitems the popup is a group, so the trigger is a disclosure (expanded + controls), not a menu.
-      assert.equal(s.rows[1].popup, null, 'a group popup is not aria-haspopup=menu');
-      assert.equal(s.rows[2].popup, null);
+      assert.equal(s.rows[1].popup, null, 'the model panel has no items yet: a group popup is not aria-haspopup=menu');
+      // K3-15 T5c: from→to — the bots row now HOLDS the model's list, so its popup really is a menu-like listbox and its
+      // trigger announces it. The T4a pin «null» belonged to the data-less row that this unit filled.
+      assert.equal(s.rows[2].popup, 'menu', 'the bots row announces the list it opens');
       assert.equal(s.rows[1].controls, 'pm-sub-model');
       assert.equal(s.rows[2].controls, 'pm-sub-bot');
       assert.equal(s.rows[0].focused, true, 'the first row takes the focus');
@@ -188,7 +193,7 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal((await state(page)).menu.hidden, true, 'a click outside closes the menu');
     });
 
-    await check('D2: «Modelo»/«Minikodas» open their CASCADE panel and say, in one line, that nothing is connected yet', async () => {
+    await check('D2: «Modelo» opens its CASCADE panel and says, in one line, that nothing is connected yet', async () => {
       const row = () => page.evaluate(() => (document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.menuId : null));
       const arrows = () => page.evaluate(() => [...document.querySelectorAll('#composer-menu [data-menu-id][data-menu-submenu]')].map(x => x.getAttribute('aria-expanded')));
       await ensureMenu(page);
@@ -225,11 +230,16 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(s.rows[1].describedby, null, 'and the trigger stops describing a closed panel');
       await page.keyboard.press('ArrowDown');
       assert.equal(await row(), 'bot', 'Down moves again once no panel is open');
+      // K3-15 T5c: the bots row no longer shows an empty line — it opens the model's list (the item shape is owned by the T5c
+      // checks below). From→to: the T4a pin was the «Aún no hay Minikodas para mencionar» group.
       await page.keyboard.press('ArrowRight');
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(200);
       s = await state(page);
-      assert.equal(s.panel && s.panel.text, 'Aún no hay Minikodas para mencionar');
+      assert.equal(s.panel && s.panel.role, 'group');
       assert.equal(s.panel && s.panel.labelledby, 'pm-label-bot');
+      assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#pm-sub-bot [role="option"]')].map(o => o.dataset.itemId)),
+        await page.evaluate(() => window.AbitoBots.bots().map(b => String(b.id).split(':').pop())), 'the panel lists the model\'s bots');
+      assert.equal(await page.evaluate(() => !!(document.querySelector('#pm-sub-bot .pm-find'))), true, 'and offers its filter');
       await page.keyboard.press('Escape');
       await page.waitForTimeout(100);
       s = await state(page);
@@ -247,14 +257,22 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
         const M = window.AbitoComposerMenu;
         const none = M.buildPanel(document, { id: 'model', label: 'Modelo', items: [], empty: 'x' });
         const some = M.buildPanel(document, { id: 'model', label: 'Modelo', items: [{ label: 'Uno', checked: true }, { label: 'Dos' }] });
+        const picker = M.buildPanel(document, { id: 'bot', label: 'Abitobot', picker: true, items: [{ id: 'casa', label: 'Casa' }] });
         const roles = el => [...el.children].map(x => x.getAttribute('role'));
-        return { noneRole: none.getAttribute('role'), noneRoles: roles(none), someRole: some.getAttribute('role'), someRoles: roles(some), checked: [...some.children].map(x => x.getAttribute('aria-checked')) };
+        return { noneRole: none.getAttribute('role'), noneRoles: roles(none), someRole: some.getAttribute('role'), someRoles: roles(some), checked: [...some.children].map(x => x.getAttribute('aria-checked')),
+          pickerRole: picker.getAttribute('role'), pickerRoles: roles(picker), pickerOptions: [...picker.querySelectorAll('[role="option"]')].map(o => o.dataset.itemId), pickerFind: !!picker.querySelector('.pm-find') };
       });
       assert.equal(built.noneRole, 'group', 'an ARIA menu with no menuitems is not a menu');
       assert.deepEqual(built.noneRoles, [null]);
       assert.equal(built.someRole, 'menu', 'data turns the panel into a menu');
       assert.deepEqual(built.someRoles, ['menuitemradio', 'menuitemradio']);
       assert.deepEqual(built.checked, ['true', 'false'], 'the chosen one is checked');
+      // K3-15 T5c: a picker row is a group with a listbox of options (a value to insert, not a radio to check), and it has no
+      // field unless the page hands a filter over.
+      assert.equal(built.pickerRole, 'group');
+      assert.deepEqual(built.pickerRoles, ['listbox', null], 'the listbox and the line a miss shows: no field without a filter');
+      assert.deepEqual(built.pickerOptions, ['casa']);
+      assert.equal(built.pickerFind, false, 'no filter, no field');
     });
 
     await check('D2/R3-001: Right only steps INTO a submenu — on «Adjuntar archivo» it never fires the picker', async () => {
@@ -548,6 +566,257 @@ const chips = page => page.evaluate(() => [...document.querySelectorAll('#chat-a
       assert.equal(s.model.h, 24, 'the chip is 24px high');
       assert.equal(s.model.radius, '12px');
       assert.equal(s.model.bg, 'rgba(255, 255, 255, 0.09)');
+    });
+
+    // ══ K3-15 T5c ═ S6: «Abitobot ›» (human 9-dic verbatim: «que si le doy abito bot me ponga una lista los disponibles que tengo
+    // instalados o puesto para que en el chat haga el @finanzas») and the mention itself. UI ONLY: the draft keeps the literal
+    // «@finanzas», nothing new travels to the host. ═════════════════════════════════════════════════════════════════════════
+    const pick = () => page.evaluate(() => {
+      const card = document.getElementById('island').getBoundingClientRect();
+      const rel = el => { if (!el) return null; const b = el.getBoundingClientRect(); return { l: b.left - card.left, t: b.top - card.top, r: b.right - card.left, b: b.bottom - card.top, w: b.width, h: b.height }; };
+      const parts = el => ({
+        id: el.dataset.itemId || null,
+        label: (el.querySelector('.pm-l b') || {}).textContent || '',
+        disc: (el.querySelector('.ab-disc') || {}).textContent || '',
+        ring: el.querySelector('.ab-disc') ? el.querySelector('.ab-disc').getAttribute('data-ring') : null,
+        badge: el.querySelector('.ab-badge') ? el.querySelector('.ab-badge').textContent : null,
+        badgeHidden: el.querySelector('.ab-badge') ? el.querySelector('.ab-badge').hasAttribute('hidden') : null,
+        shape: [...el.children].map(c => c.className).join('>'),
+        selected: el.getAttribute('aria-selected'),
+        role: el.getAttribute('role'),
+        box: rel(el),
+      });
+      const menu = document.getElementById('composer-menu');
+      const panel = menu && menu.querySelector('.pm-sub');
+      const list = panel && panel.querySelector('.pm-items');
+      const find = panel && panel.querySelector('.pm-find');
+      const none = panel && panel.querySelector('.pm-empty');
+      const box = document.getElementById('chat-mentions');
+      return {
+        card: { w: Math.round(card.width), h: Math.round(card.height), l: card.left, r: card.right, t: card.top, b: card.bottom },
+        rails: document.getElementById('capsule').getAttribute('data-rails'),
+        queueRail: rel(document.getElementById('queue-rail')),
+        menu: menu ? { hidden: menu.hidden, box: rel(menu) } : null,
+        panel: panel ? { box: rel(panel), role: panel.getAttribute('role'), labelledby: panel.getAttribute('aria-labelledby'), cls: panel.className,
+          listRole: list ? list.getAttribute('role') : null, listBox: rel(list), rows: list ? [...list.querySelectorAll('[role="option"]')].map(parts) : [],
+          find: find ? { box: rel(find), name: find.getAttribute('aria-label'), placeholder: find.getAttribute('placeholder'), value: find.value,
+            active: find.getAttribute('aria-activedescendant'), expanded: find.getAttribute('aria-expanded'), role: find.getAttribute('role'), focused: find === document.activeElement } : null,
+          none: none ? { hidden: none.hasAttribute('hidden'), text: none.textContent, box: rel(none) } : null } : null,
+        picker: box ? { hidden: box.hidden, box: rel(box), role: (box.querySelector('#chat-mention-rows') || box).getAttribute('role'),
+          name: (box.querySelector('#chat-mention-rows') || box).getAttribute('aria-label'),
+          rows: [...box.querySelectorAll('[role="option"]')].map(parts), none: (() => { const n = box.querySelector('.pm-empty'); return n ? { hidden: n.hasAttribute('hidden'), text: n.textContent } : null; })() } : null,
+        input: { value: document.getElementById('chat-input').value, caret: document.getElementById('chat-input').selectionStart, focused: document.activeElement === document.getElementById('chat-input') },
+        active: document.activeElement ? (document.activeElement.id || document.activeElement.className || document.activeElement.tagName) : null,
+        model: window.AbitoBots ? window.AbitoBots.bots().map(b => ({ id: b.id, name: window.AbitoBots.clean(b.name, 80), face: window.AbitoBots.avatarFor(b),
+          ring: window.AbitoBots.ringFor(b), unread: window.AbitoBots.unreadFor(b) })) : [],
+        slugs: window.AbitoBots ? window.AbitoBots.bots().map(b => String(b.id).split(':').pop()) : [],
+        railLimit: window.AbitoIslandRails ? window.AbitoIslandRails.RAIL_VISIBLE : 0,
+      };
+    });
+    const openBotPanel = async () => {
+      await ensureMenu(page);
+      await page.click('[data-menu-id="bot"]');
+      await page.waitForTimeout(200);
+    };
+    const clearDraft = async () => { await page.evaluate(() => { const i = document.getElementById('chat-input'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); i.blur(); }); await page.waitForTimeout(120); };
+
+    await check('S6: «Abitobot ›» lists EVERY bot of the ONE model — face, name and the badge that hides at 0 — in the 504x520 card', async () => {
+      await page.evaluate(() => window.__emit('chat:state', { conversation_id: 'c-1', availability: { state: 'ready', message: '' }, active_turn: null, turns: [] }));
+      await page.waitForTimeout(250);
+      await openBotPanel();
+      const s = await pick();
+      assert.ok(s.panel, 'the row opens its panel');
+      assert.equal(s.panel.role, 'group', 'a panel with a filter is a group, not a menu');
+      assert.equal(s.panel.labelledby, 'pm-label-bot');
+      assert.equal(s.panel.listRole, 'listbox', 'the bots are a list of options');
+      assert.deepEqual(s.panel.rows.map(r => r.id), s.slugs, `every bot of the model, in its order: ${JSON.stringify(s.panel.rows.map(r => r.id))}`);
+      assert.deepEqual(s.panel.rows.map(r => r.label), s.model.map(b => b.name), 'each row carries the model\'s cleaned name');
+      assert.deepEqual(s.panel.rows.map(r => r.disc), s.model.map(b => b.face), 'and the model\'s own face');
+      assert.deepEqual(s.panel.rows.map(r => r.ring), s.model.map(b => b.ring || null), 'with its ring, as the rail draws it');
+      for (const [i, row] of s.panel.rows.entries()) {
+        const unread = s.model[i].unread;
+        assert.equal(row.role, 'option', 'a listbox row is an option');
+        assert.equal(row.badgeHidden, unread === 0, `«${row.label}»: the badge is hidden exactly at 0 (${unread})`);
+        assert.equal(row.badge, unread ? String(unread) : '', 'and it holds no «0»');
+        assert.ok(row.disc && row.disc.length > 0, `«${row.label}» has its face`);
+        assert.equal(row.shape, 'pm-face>pm-l', 'the SAME shape as a rail item: the face column first, then the label');
+      }
+      // more bots than the rail's own limit → the filter is offered; the label is the model's number, never a second one
+      assert.ok(s.panel.rows.length > s.railLimit, `the fixture holds more bots than the rail keeps (${s.panel.rows.length} > ${s.railLimit})`);
+      assert.ok(s.panel.find, 'so the panel offers a filter');
+      assert.equal(s.panel.find.role, 'combobox');
+      assert.equal(s.panel.find.name, 'Buscar Minikoda');
+      assert.equal(s.panel.find.placeholder, 'Buscar');
+      assert.equal(s.panel.find.focused, true, 'and it takes the focus when the panel opens');
+      assert.match(s.panel.find.active || '', /^pm-opt-bot-0$/, 'the first row is the active option');
+      assert.equal(s.panel.rows[0].selected, 'true', 'and says so');
+      // the card is the canvas' own «+» state, and the whole panel lives inside it
+      assert.deepEqual([s.card.w, s.card.h], [504, 520], `the «+» menu card (${s.card.w}x${s.card.h})`);
+      assert.ok(s.panel.box.t >= 0 && s.panel.box.b <= s.card.h + 0.5 && s.panel.box.l >= 0 && s.panel.box.r <= s.card.w + 0.5,
+        `the panel stays inside the card (${JSON.stringify(s.panel.box)})`);
+      if (s.rails === 'on') assert.ok(s.panel.box.r <= s.queueRail.l + 0.5, 'and never over the queue rail');
+      assert.ok(s.panel.box.b <= s.card.h, 'nor under the card');
+    });
+
+    await check('S6: the filter narrows with the ONE search (case and accents folded) and a miss says «Sin resultados»', async () => {
+      await page.keyboard.type('nutri');
+      await page.waitForTimeout(250);
+      let s = await pick();
+      assert.deepEqual(s.panel.rows.map(r => r.label), ['Nutrición'], `«nutri» folds the accent: ${JSON.stringify(s.panel.rows.map(r => r.label))}`);
+      assert.equal(s.panel.none.hidden, true, 'no empty line while there are rows');
+      await page.evaluate(() => { const f = document.querySelector('#composer-menu .pm-find'); f.value = 'zzz'; f.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForTimeout(250);
+      s = await pick();
+      assert.deepEqual(s.panel.rows, [], 'nothing matches');
+      assert.equal(s.panel.none.hidden, false, 'the panel says so');
+      assert.equal(s.panel.none.text, 'Sin resultados', 'with the page\'s own words');
+      await page.evaluate(() => { const f = document.querySelector('#composer-menu .pm-find'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForTimeout(250);
+      assert.equal((await pick()).panel.rows.length, 5, 'clearing the field brings every bot back');
+    });
+
+    await check('S6: Enter inside the panel inserts @slug at the caret and closes the menu with the focus back in the composer', async () => {
+      await clearDraft();
+      await page.click('#chat-input');
+      await page.keyboard.type('mostrame @fin');
+      await page.waitForTimeout(250);
+      await page.keyboard.press('Escape'); // the inline picker steps aside; the text is left exactly as typed
+      await page.waitForTimeout(150);
+      await openBotPanel();
+      await page.keyboard.type('fin');
+      await page.waitForTimeout(250);
+      let s = await pick();
+      assert.deepEqual(s.panel.rows.map(r => r.id), ['finanzas'], 'the filter has one row');
+      await page.keyboard.press('ArrowDown');
+      await page.waitForTimeout(120);
+      assert.match((await pick()).panel.find.active || '', /pm-opt-bot-0$/, 'Down keeps the only row active');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(300);
+      s = await pick();
+      assert.equal(s.menu.hidden, true, 'picking a bot closes the menu');
+      assert.equal(s.input.value, 'mostrame @finanzas ', `the half-typed mention became the token (got «${s.input.value}»)`) ;
+      assert.equal(s.input.caret, 'mostrame @finanzas '.length, 'the caret sits after the space it added');
+      assert.equal(s.input.focused, true, 'and the focus is back in the composer');
+      assert.equal(s.picker.hidden, true, 'no picker is left open behind it');
+    });
+
+    await check('S6: a list of four needs no filter — the arrows walk its rows and Enter still picks (a panel that is a menu)', async () => {
+      const r = await page.evaluate(() => {
+        const doc = document, M = window.AbitoComposerMenu;
+        const host = doc.createElement('div'); const button = doc.createElement('button'); const menu = doc.createElement('div');
+        host.append(button, menu); doc.body.append(host);
+        const rows = [{ id: 'bot', label: 'Abitobot', submenu: true, picker: true,
+          items: [{ id: 'finanzas', label: 'Finanzas' }, { id: 'casa', label: 'Casa' }] }];
+        const picks = [];
+        const api = M.mount({ doc, button, menu, rows, glyph: null, onPick: (row, id) => picks.push(`${row}:${id}`) });
+        api.open();
+        const trigger = menu.querySelector('[data-menu-id="bot"]');
+        trigger.focus(); trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+        const panel = menu.querySelector('.pm-sub');
+        const list = panel && panel.querySelector('.pm-items');
+        const out = { find: !!panel.querySelector('.pm-find'), listRole: list && list.getAttribute('role'), panelRole: panel && panel.getAttribute('role'),
+          rows: list ? [...list.querySelectorAll('[role="option"]')].map(o => o.dataset.itemId) : [], focused: doc.activeElement && doc.activeElement.dataset.itemId };
+        // the arrows move the FOCUS among the option rows when there is no field to type in
+        const key = (node, k) => node.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+        key(doc.activeElement, 'ArrowDown');
+        out.afterDown = doc.activeElement && doc.activeElement.dataset.itemId;
+        key(doc.activeElement, 'Enter');
+        out.picks = picks.slice(); out.open = menu.hidden === false;
+        api.close(); host.remove();
+        return out;
+      });
+      assert.equal(r.find, false, 'two bots fit: no filter field');
+      assert.equal(r.listRole, 'listbox');
+      assert.equal(r.panelRole, 'group');
+      assert.deepEqual(r.rows, ['finanzas', 'casa']);
+      assert.equal(r.focused, 'finanzas', 'Right steps into the panel and lands on its first row');
+      assert.equal(r.afterDown, 'casa', 'Down walks the rows');
+      assert.deepEqual(r.picks, ['bot:casa'], 'Enter picks the focused row');
+      assert.equal(r.open, false, 'and the menu closes');
+    });
+
+    await check('S6: typing @ opens the mention picker above the composer; it filters as you type and Tab accepts', async () => {
+      await clearDraft();
+      await page.click('#chat-input');
+      await page.keyboard.type('dale @');
+      await page.waitForTimeout(300);
+      let s = await pick();
+      assert.equal(s.picker.hidden, false, 'the picker opens on the trigger alone');
+      assert.equal(s.picker.role, 'listbox');
+      assert.deepEqual(s.picker.rows.map(r => r.id), s.slugs, 'the SAME list: every bot of the model');
+      assert.deepEqual(s.picker.rows.map(r => r.shape), s.picker.rows.map(() => 'pm-face>pm-l'), 'and the same item shape as the panel');
+      assert.equal(s.picker.rows[0].selected, 'true', 'the first row is active');
+      assert.ok(s.picker.box.b <= (await page.evaluate(() => document.getElementById('chat-composer').getBoundingClientRect().top - document.getElementById('island').getBoundingClientRect().top)) + 1, 'anchored above the composer');
+      await page.keyboard.type('no');
+      await page.waitForTimeout(250);
+      s = await pick();
+      assert.deepEqual(s.picker.rows.map(r => r.id), ['noticias'], `the token filters the list (the ONE search: name or id): ${JSON.stringify(s.picker.rows.map(r => r.id))}`);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(250);
+      s = await pick();
+      assert.equal(s.picker.hidden, true, 'Escape closes the picker');
+      assert.equal(s.input.value, 'dale @no', 'and leaves the text exactly as it was');
+      assert.equal(s.input.focused, true, 'the composer keeps the focus (no keyboard jump)');
+      await page.keyboard.type('ticias');
+      await page.waitForTimeout(250);
+      await page.keyboard.press('Tab');
+      await page.waitForTimeout(300);
+      s = await pick();
+      assert.equal(s.input.value, 'dale @noticias ', `Tab accepts the mention (got «${s.input.value}»)`);
+      assert.equal(s.input.caret, 'dale @noticias '.length, 'with the caret after the space');
+      assert.equal(s.picker.hidden, true, 'and the picker closes');
+    });
+
+    await check('S6/UI only: the sent draft keeps the literal @noticias — the mention adds no field to the host call', async () => {
+      await page.evaluate(() => { window.__allCalls = []; });
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
+      const calls = await page.evaluate(() => (window.__allCalls || []).filter(c => c.cmd === 'chat_action' && c.payload && c.payload.action === 'submit').map(c => c.payload));
+      assert.equal(calls.length, 1, 'the draft was sent');
+      assert.equal(calls[0].text, 'dale @noticias ', `the mention travels as literal text (got «${calls[0].text}»)`);
+      assert.deepEqual(Object.keys(calls[0]).sort(), ['action', 'client_request_id', 'text'], 'UI ONLY: no mention field, no new verb');
+      assert.doesNotMatch(calls[0].text, /abito/i, 'and the token is the model\'s slug, never the old word');
+      for (const slug of (await pick()).slugs) assert.doesNotMatch('@' + slug, /abito/i, `the token «@${slug}» carries no «Abito»`);
+    });
+
+    await check('S6: a real click on a picker row inserts the mention too (the draft never loses the caret to the list)', async () => {
+      await clearDraft();
+      await page.click('#chat-input');
+      await page.keyboard.type('pasale a @');
+      await page.waitForTimeout(300);
+      const box = await page.evaluate(() => {
+        const row = document.querySelector('#chat-mention-rows [data-item-id="casa"]');
+        if (!row) return null;
+        const b = row.getBoundingClientRect();
+        return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+      });
+      assert.ok(box, 'the row is on screen');
+      await page.mouse.click(box.x, box.y);
+      await page.waitForTimeout(300);
+      const s = await pick();
+      assert.equal(s.input.value, 'pasale a @casa ', `a click writes the same token (got «${s.input.value}»)`);
+      assert.equal(s.picker.hidden, true, 'and closes the picker');
+      assert.equal(s.input.focused, true, 'with the composer focused again');
+      await clearDraft();
+    });
+
+    await check('S6/S15: the panel and the picker stay inside the card — never under its edge, never over the queue', async () => {
+      await openBotPanel();
+      const s = await pick();
+      assert.equal(s.card.w, 504);
+      for (const [what, box] of [['the panel', s.panel.box], ['the menu', s.menu.box]]) {
+        assert.ok(box.l >= -0.5 && box.r <= s.card.w + 0.5, `${what} stays inside the 504 card (${box.l}..${box.r})`);
+        assert.ok(box.t >= -0.5 && box.b <= s.card.h + 0.5, `${what} stays inside the ${s.card.h} card (${box.t}..${box.b})`);
+        if (s.rails === 'on') assert.ok(box.r <= s.queueRail.l + 0.5, `${what} never reaches the queue rail`);
+      }
+      assert.ok(s.panel.listBox.h <= 240, `the list never grows the panel without bound (${s.panel.listBox.h})`);
+      // the popover never spills past the card's own gutter, and it never reaches the queue's column (the canvas keeps 72 px
+      // of the card for the queue; in the chat the rail is not drawn, so that second bound only speaks when it is)
+      assert.ok(s.menu.box.r <= s.card.w - 16 + 0.5, `the menu stays inside the card's gutter (${s.menu.box.r} vs ${s.card.w - 16})`);
+      if (s.rails === 'on') assert.ok(s.panel.box.r <= s.queueRail.l + 0.5, 'the panel never reaches the queue rail when it is drawn');
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+      await clearDraft();
     });
   } finally { await r.close(); }
 

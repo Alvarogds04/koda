@@ -40,6 +40,10 @@
   let counts = { active: 0, waiting: 0 };
   // S2: the search list's own state (open, the text in the field, the active row) — the ROWS come from the model every time
   let finder = { open: false, query: '', cursor: 0, ids: [] };
+  // S2/T5c (the T5b review's first advisory): the four-row limit is the MODEL's ONE number, so the mount publishes it to the
+  // layout as --ab-visible and the stylesheet's clamp is computed from it. Changing RAIL_VISIBLE changes the drawn clamp and
+  // the «+N» count together; nothing in the CSS repeats the 4.
+  if (railEl) { try { railEl.style.setProperty('--ab-visible', String(R.RAIL_VISIBLE)); } catch { /* old engines: the CSS fallback holds */ } }
   const host = () => (window.desktop && typeof window.desktop === 'object' ? window.desktop : null);
   const phase = () => capsule.dataset.phase || 'compact';
   const model = () => (window.AbitoBots && typeof window.AbitoBots.bots === 'function' ? window.AbitoBots : null);
@@ -91,7 +95,19 @@
     const list = B.bots();
     botsList.replaceChildren(...list.map(bot => railItem(B, bot)));
     paintMore(list.length);
+    paintScrollEnd();
     paintPressed();
+  }
+  /**
+   * T5c (the T5b review's advisory): the clipped-edge fade belongs to the edge that really hides rows. The rail publishes
+   * WHERE its list is scrolled — `data-scroll-end` — and the stylesheet keys the gradient on it, so at the end of the list
+   * nothing dims the last row. Recomputed when the list is painted and on every scroll of the list: no polling, no timer.
+   */
+  function paintScrollEnd() {
+    if (!railEl || !botsList) return;
+    const at = botsList.scrollTop + botsList.clientHeight >= botsList.scrollHeight - 1;
+    const value = at ? 'true' : 'false';
+    if (railEl.dataset.scrollEnd !== value) railEl.dataset.scrollEnd = value;
   }
   /**
    * S2: the overflow control and the rail's own «it does not fit» flag, both straight from the model — the rail never
@@ -225,6 +241,9 @@
     capsule.style.setProperty('--rail-left', `${w.left}px`);
     capsule.style.setProperty('--rail-right', `${w.right}px`);
     paintCounts();
+    // T5c: the rail's own clamp depends on the row height of ITS track (50 minimized, 40 open) and on the card it is drawn in,
+    // so where the list ends is re-read every time the rail is painted; a folded island has no drawn list and no fade either
+    paintScrollEnd();
   }
 
   // ---- the two rails: one function per action, shared by the keys and the buttons --------------------------------------
@@ -255,6 +274,8 @@
   }
   if (foldBtn) foldBtn.addEventListener('click', e => { if (e.isTrusted !== true) return; setFold(); });
   // ---- S2: the overflow control toggles the search list, and every key of that list is handled where it is typed -------
+  // T5c: the clipped-edge fade follows the list's scroll position (paintScrollEnd), never a timer
+  if (botsList) botsList.addEventListener('scroll', paintScrollEnd, { passive: true });
   if (moreBtn) moreBtn.addEventListener('click', e => { if (e.isTrusted !== true) return; if (finder.open) closeFind(true); else openFind(); });
   if (findInput) {
     // the filter: the model folds case and accents and returns the rows, the mount only paints them

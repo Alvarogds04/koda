@@ -201,7 +201,7 @@
            accessible names only (S11): the icons come from the header's closed registry and the toggles' counters are the island's
            own (AbitoIslandLayout.statusCounts), drawn only when N > 0. -->
       <div id="island-rails" role="group" aria-label="Barras de la isla">
-        <div id="abitobots-rail" class="island-rail" aria-label="Minikodas" data-overflow="false">
+        <div id="abitobots-rail" class="island-rail" aria-label="Minikodas" data-overflow="false" data-scroll-end="false">
           <div class="rail-top">
             <button id="rail-left" class="rail-btn" type="button" aria-controls="abitobots-rail" aria-expanded="true" aria-label="Minimizar Minikodas"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-left-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
           </div>
@@ -494,9 +494,18 @@
               <button id="chat-send" class="round" type="submit" disabled aria-label="Enviar"><span class="ico" data-icon="arrow-up"></span></button>
             </div>
             <!-- K3-15 T4a (S6, design 04 D2): the «+» menu, a LIST above the card. composer-menu.js builds it from the
-                 closed descriptor chat.js hands over; role=menu + menuitem, nothing from the data. The bots row reads
-                 «Minikodas», the app's own visible name for them (koda-visible-name-island-check: no visible «Abito»). -->
-            <div id="composer-menu" role="menu" aria-label="Adjuntar archivo, modelo y Minikodas" hidden></div>
+                 closed descriptor chat.js hands over; role=menu + menuitem, nothing from the data. T5c: the bots row reads
+                 «Abitobot ›» — the human's own copy (ODD L16, koda-visible-name-island-check allows that ONE exact string) —
+                 and opens the list of the Abitobots the ONE model has installed; picking one types `@<slug>` in the draft. -->
+            <div id="composer-menu" role="menu" aria-label="Opciones del mensaje" hidden></div>
+            <!-- K3-15 T5c (S6, human 9-dic: «que si le doy abito bot me ponga una lista los disponibles que tengo
+                 instalados o puesto para que en el chat haga el @finanzas»): the SAME list, inline: it opens above the
+                 composer while the caret sits inside a mention token and filters as you type. chat.js draws the rows from
+                 the one model; Enter/Tab take the active one and Escape closes it without touching the draft. -->
+            <div id="chat-mentions" class="mention-picker" hidden>
+              <div id="chat-mention-rows" role="listbox" aria-label="Mencionar una Minikoda"></div>
+              <p id="chat-mention-none" class="pm-empty" hidden>Sin resultados</p>
+            </div>
           </form>
           <p id="chat-problem" class="sr-only" aria-live="polite"></p>
         </div>

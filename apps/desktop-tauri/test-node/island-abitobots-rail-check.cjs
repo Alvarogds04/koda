@@ -65,6 +65,10 @@ const probe = page => page.evaluate(() => {
       overflowY: getComputedStyle(listEl).overflowY, maxH: getComputedStyle(listEl).maxHeight } : null,
     fade: scroll ? { display: getComputedStyle(scroll, '::after').display, h: getComputedStyle(scroll, '::after').height,
       image: getComputedStyle(scroll, '::after').backgroundImage } : null,
+    // T5c (advisory a): the CLAMP lives on .rail-scroll and its one number is the model's --ab-visible
+    scroll: scroll ? { ...box(scroll), maxH: getComputedStyle(scroll).maxHeight, clientH: scroll.clientHeight, scrollH: scroll.scrollHeight } : null,
+    visibleVar: document.getElementById('abitobots-rail') ? getComputedStyle(document.getElementById('abitobots-rail')).getPropertyValue('--ab-visible').trim() : null,
+    scrollEnd: document.getElementById('abitobots-rail') ? document.getElementById('abitobots-rail').getAttribute('data-scroll-end') : null,
     find: findEl ? { ...box(findEl), hidden: findEl.hasAttribute('hidden'),
       input: inputEl ? { ...box(inputEl), value: inputEl.value, name: inputEl.getAttribute('aria-label'), active: inputEl.getAttribute('aria-activedescendant'),
         expanded: inputEl.getAttribute('aria-expanded'), role: inputEl.getAttribute('role') } : null,
@@ -490,6 +494,59 @@ const appRows = cells => {
         });
       } finally { await r.close(); }
     }
+  }
+
+  // ── S2 (T5c, the two advisories the T5b native review left): ONE number for the clamp, and a fade only where rows hide ─────
+  {
+    const r = await H.open({ sessions: [], engine: 'ok' });
+    const page = r.page;
+    const scrollTo = async where => {
+      await page.evaluate(w => { const l = document.getElementById('abitobots-list'); l.scrollTop = w === 'end' ? l.scrollHeight : 0; }, where);
+      await page.waitForTimeout(250);
+    };
+    try {
+      await test('S2 (advisory a): the four-row clamp is the MODEL\'s — --ab-visible feeds the CSS, so 3 clamps 3 rows', async () => {
+        const visible = await page.evaluate(() => window.AbitoIslandRails.RAIL_VISIBLE);
+        const m = await probe(page);
+        assert.equal(m.visibleVar, String(visible), `the rail publishes the model's own limit as --ab-visible (got «${m.visibleVar}», model ${visible})`);
+        assert.equal(m.scroll.maxH, '206px', `four 50px rows plus their three 2px gaps clamp the viewport (${m.scroll.maxH})`);
+        // the ONE number changes the clamp: three rows. Nothing in the stylesheet repeats the 4.
+        await page.evaluate(() => document.getElementById('abitobots-rail').style.setProperty('--ab-visible', '3'));
+        await page.waitForTimeout(200);
+        const three = await probe(page);
+        assert.equal(three.scroll.maxH, '156px', `the same property clamps three rows (${three.scroll.maxH})`);
+        assert.ok(three.items[2].item.b <= three.scroll.b + 1, `the third row is the last one inside the clamp (${three.items[2].item.b} vs ${three.scroll.b})`);
+        assert.ok(three.items[3].item.t >= three.scroll.b - 1, `the fourth row is past it (${three.items[3].item.t} vs ${three.scroll.b})`);
+        await page.evaluate(() => document.getElementById('abitobots-rail').style.removeProperty('--ab-visible'));
+        await page.waitForTimeout(200);
+        assert.equal((await probe(page)).scroll.maxH, '206px', 'and removing it gives the model its four rows back');
+      });
+
+      await test('S2 (advisory b): the fade is drawn only where rows are hidden — at the end the last row is not covered', async () => {
+        const top = await probe(page);
+        assert.equal(top.scrollEnd, 'false', 'the list is at its top: the rows that do not fit are BELOW');
+        assert.notEqual(top.fade.display, 'none', 'so the clipped bottom edge is faded');
+        await scrollTo('end');
+        const end = await probe(page);
+        assert.equal(end.scrollEnd, 'true', 'the rail says the list reached its end');
+        assert.equal(end.fade.display, 'none', 'nothing is hidden below it, so no fade is painted over the last row');
+        assert.ok(end.items[4].item.b <= end.scroll.b + 1, `the last row is fully readable (${end.items[4].item.b} vs ${end.scroll.b})`);
+        await scrollTo('top');
+        const again = await probe(page);
+        assert.equal(again.scrollEnd, 'false', 'back at the top the state follows the scroll position');
+        assert.notEqual(again.fade.display, 'none', 'and the fade is back with the rows below it');
+      });
+    } finally { await r.close(); }
+    // a list that does not overflow never fades at all (the state is computed from the list, not from the scroll alone)
+    const fits = await H.open({ sessions: [], engine: 'ok', abitobots: { keep: 4 } });
+    try {
+      await test('S2 (advisory b): a list that fits is at its end from the first paint — no fade, nothing clipped', async () => {
+        const m = await probe(fits.page);
+        assert.equal(m.scrollEnd, 'true', 'the four rows are the whole list, so it starts at its end');
+        assert.equal(m.fade.display, 'none', 'and nothing is faded');
+        assert.ok(m.scroll.scrollH <= m.scroll.clientH + 1, `the viewport holds the whole list (${m.scroll.scrollH} vs ${m.scroll.clientH})`);
+      });
+    } finally { await fits.close(); }
   }
 
   // ── S2: «+N más» opens a search list of every Abitobot, drawn inside the card ─────────────────────────────────────────────────
