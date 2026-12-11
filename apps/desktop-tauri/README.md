@@ -2649,6 +2649,32 @@ the UI sends these asks.
   3000 ms after «Recibida»: an expiry, a cancel or an agent-closed question never does (the inactivity fold covers those). Never an
   island the human had open, nor one touched other than on the card's own answer controls (pointerdown/click/typing/any key/submit;
   a wheel or a press on the card's background is not), nor with «Nunca» (`auto_close_seconds = 0`).
+- **The pointer over the island holds NOTHING here.** Hover is the *inactivity* controller's fact, and this fold never reads it: an
+  island the ask notice opened folds its 3000 ms after «Recibida» with the pointer parked on it or moving over it, and the fold
+  leaves the inactivity countdown exactly as it was (15 s arming, 30 s idle, the hover-open grace and the 1 s hover re-read are
+  untouched; `capsule.dataset.autoClose` keeps saying `puntero-dentro` while the ask fold happens). Moving the mouse —
+  `pointermove`/`pointerenter`/`pointerleave` — is never engagement either: it neither cancels the fold nor makes it early.
+- **What counts as the answer gesture (mouse).** The gesture is one of those five events on a card answer control **or on anything
+  drawn inside it**, because a real mouse click lands on the `<span>` a row or approval button draws inside itself
+  (`frontend/notify.js` `rowNode` / `renderApproval`) and never on the `<button>`. Before this correction the rule demanded the
+  target itself be the control, so every real mouse answer was read as engagement, `openedByAsk` was dropped by the first one and
+  the settled fact 3 s later had nothing to arm: that is the live failure this unit reproduces. A control outside `#question` and a
+  press on the card's background or text remain engagement, as written.
+- **The confirmed answer is an event of its own (H6).** The host publishes «head cleared» and `notice = sent` inside ONE locked
+  section (`src/transport.rs:137` `commit_delivery` + `:142`), and only publishes `notice = answered` AFTER the producer's
+  `question_resolved` round trip (`src/transport.rs:1138-1140`). The merged pending boolean therefore stops moving on «Enviada», and
+  the confirmation — the only fact that asks for a fold — used to be spent on that render and never republished: the only fact the
+  island got for that answer was a CANCELLATION (`foldAfterMs = null`), so it armed no timer and never folded. `frontend/notify.js`
+  (`publishPending`) now publishes the fold request on the OUTCOME edge, and — because an «answered» notice names NO answer
+  (`src/transport_view.rs:12-16`: `notice` is a bare word) — it keys it on the one thing the snapshot does say: **nothing waits and
+  nothing is in flight**. `deliveries` (`src/transport_view.rs:50`) is pushed by `human_with` (`src/transport.rs:139-144`) and
+  removed one at a time by `Inbound::Resolved` (`:1135-1145`), so while an answer is still unconfirmed an EARLIER answer's
+  «answered» is never authoritative: only the LAST confirmation publishes, exactly once (`confirmedPublished`), and re-renders of
+  that outcome never republish it or restart the island's 3000 ms timer (`island.js` clears and re-arms on every fact, but there is
+  now only one to re-arm). It asks for nothing on `sent`, expired, declined,
+  cancelled or problem outcomes, a boot replay of an old notice is history (`sawLive`), and a publication
+  with another question still pending is unchanged (`pending = true`, no fold), so the island's own gates and the host's
+  `ask_pending` stay exactly where they were.
 - **One merged fact:** `frontend/notify.js` publishes `abito:asks-pending` from BOTH lanes it draws (QP/1 question and
   `island-agent/1` asks); `frontend/island.js` owns the «the ask opened it» marker and the timer and folds through the same
   atomically guarded `autoClose` verb as every other fold — a refusal keeps the marker and re-arms from the CURRENT host facts (at
@@ -2660,7 +2686,20 @@ the UI sends these asks.
 - **Host mutual exclusion (R3-001):** ONE small lock, `FOLD_GATE`, makes the ask FACT update (`ASK_PENDING`) and the generation bump
   indivisible against the fold's check + collapse; the `chat:state` EMIT happens after the gate is released, so the fold can be
   refused a moment before the card is drawn (fail closed). It is the OUTERMOST lock (before transport → approval → core → phase,
-  and in `chathost` only with none of those held — verified, no cycle).
+  and in `chathost` only with none of those held — verified, no cycle). **It is not reentrant, and nothing is published under it:**
+  the collapse applies its plan with `apply_plan_state` (state only), and the `chat:state` emit and the island snapshot run after the
+  gate is released (`dispatch_auto_close`). Publication re-enters the gate through `note_ask_change`, so a publication under the gate
+  froze the island (K3-11 T7, ODD L7/L9).
 - **Honest limits:** Linux only, over a fake DOM (`test-node/question-queue-check.cjs`,
-  `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`); the fold was never
-  observed in a real window, and Windows/macOS are `cargo check` only, **UNVERIFIED**.
+  `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`) plus one real-order
+  replay, `test-node/k311-real-flow-check.cjs`: the shipped `island.js` + `notify.js`, a host model of the Rust chronology quoted
+  above (two queued questions, real press→release on the row's label span, 40 ms and 0 ms producer latencies, pointer parked inside),
+  plus the two-answers-in-flight race in both resolve orders (an earlier «answered» never owns the fold),
+  asserting the fold itself — RED, 0 ask folds before this correction, GREEN, exactly one `autoClose` 3000 ms after the LAST
+  «Recibida», with nothing left waiting. That is a **replay, not a real window**: **the fold was never observed in a real window
+  before this correction** — what the real session showed is the opposite (46 s expanded, `why=puntero-dentro`, both acks
+  `answered`), and the other RED is the two-question mouse sequence in `island-interaction-wiring-check.cjs` (MOUSE-001…006), not a
+  native gesture. The real Wayland proof is still PENDING, and the H6 fix has not been retested on a desktop yet. The T7 publication fix (no publication under `FOLD_GATE`) is confirmed only in the Xvfb freeze harness (the freeze is gone and the fold collapses; ODD L9), not on a Wayland desktop. Windows and macOS
+  are `cargo check` only, **UNVERIFIED**. A key pressed with the focus on the page body answers the card (that is the notification
+  layer's rule) but is not *on* a control, so this fold treats it as engagement and the island stays open: fail-safe, and the focus
+  rules put «Rechazar» or the row itself under the keyboard anyway.

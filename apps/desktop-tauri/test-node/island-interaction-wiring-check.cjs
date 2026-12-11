@@ -296,18 +296,40 @@ function engagementFixture(openOnHover, options) {
     compactView(detail) { fire(documentListeners, 'abito:compact-view', { type: 'abito:compact-view', detail }); },
     release() { fire(windowListeners, 'pointerup', pointer({ type: 'pointerup' })); },
     click() { fire(documentListeners, 'click', pointer({ type: 'click' })); },
-    // K3-11/R1-001: the REAL sequences on the card's OWN controls (the target itself, never an ancestor)
+    // K3-11/R1-001: the REAL sequences on the card's OWN controls (the target itself, never an ancestor). The stubs are faithful to
+    // the DOM: #question is an ANCESTOR of the control, so `closest('#question')` on the control returns the card.
     answer(kind = 'click') { // 'text' is keydown(letter) → input → keydown(Enter), 'wheel' the button gesture with a wheel inside
-      const control = { matches: sel => String(sel).includes('textarea') || String(sel).includes('button'), closest: () => ({}) };
+      const card = { closest: () => null };
+      const control = { matches: sel => String(sel).includes('textarea') || String(sel).includes('button'), closest: sel => (sel === '#question' ? card : (String(sel).includes('button') || String(sel).includes('textarea') ? control : null)) };
       const steps = kind === 'text' ? [['keydown', 'a'], ['input'], ['keydown', 'Enter']] : kind === 'wheel' ? [['pointerdown'], ['wheel'], ['click']] : [['pointerdown'], ['click']];
       for (const [type, key] of steps) fire(documentListeners, type, pointer({ type, target: control, key }));
+    },
+    // K3-11/MOUSE-001: the REAL DOM shape of a mouse answer. notify.js draws every row and approval button with its label, its
+    // number / box and its key as <span> CHILDREN inside the <button> (rowNode / renderApproval), so a human's real click lands on a
+    // <span> INSIDE the button — never on the button itself. `part` says which node the pointer hit: 'label'/'kbd'/'box' (a nested
+    // span, the live case) or 'button' (the target itself, what the older tests simulate).
+    answerInCard(part = 'label', kind = 'click', outside = false) {
+      const matches = (sel, name) => String(sel).split(',').map(x => x.trim()).includes(name);
+      const card = { closest: () => null, matches: () => false }; // #question: an ancestor, never a control
+      const inCard = sel => (sel === '#question' && !outside ? card : null);
+      // the <button>: its `closest` walks up to the card, exactly like the DOM (the span's `closest` returns THIS, never itself)
+      const control = { closest: inCard, matches: () => false };
+      const nested = { closest: sel => (sel === '#question' ? inCard(sel) : (matches(sel, 'button') ? control : null)), matches: () => false };
+      const button = { closest: sel => (sel === '#question' ? inCard(sel) : (matches(sel, 'button') ? button : null)), matches: sel => matches(sel, 'button') };
+      const target = part === 'button' ? button : nested;
+      const sequences = { click: [['pointerdown'], ['click']], text: [['keydown', 'a'], ['input'], ['keydown', 'Enter']], wheel: [['wheel']] };
+      for (const [type, key] of sequences[kind] || sequences.click) fire(documentListeners, type, pointer({ type, target, key }));
     },
     // K3-11/TV-REG-001: a press on the form's background — inside #question, on NO control (the form is only an ancestor)
     pressBackground() { fire(documentListeners, 'pointerdown', { type: 'pointerdown', isTrusted: true, target: { closest: sel => (sel === '#question' || String(sel).includes('form') ? {} : null), matches: () => false } }); },
     // K3-11/R1-002: a trusted gesture inside the card that is NOT one of its answer controls (a wheel, a click on the text)
-    gestureInCard(type, onControl = false) { fire(documentListeners, type, { type, isTrusted: true, target: {
-      closest: sel => (sel === '#question' || (onControl && String(sel).includes('button')) ? {} : null),
-      matches: sel => onControl && String(sel).startsWith('button') } }); },
+    gestureInCard(type, onControl = false) {
+      const card = { closest: () => null };
+      const control = { closest: sel => (sel === '#question' ? card : (String(sel).includes('button') ? control : null)) };
+      fire(documentListeners, type, { type, isTrusted: true, target: {
+        closest: sel => (sel === '#question' ? card : (onControl && String(sel).includes('button') ? control : null)),
+        matches: sel => onControl && String(sel).startsWith('button') } });
+    },
     defer(kind) { defer(kind); },
     settle(kind, ok = true, at = 0) { const d = deferredLog[kind][at]; assert.ok(d, `a deferred ${kind} #${at} was really requested`); d[ok ? 'ok' : 'fail'](); },
     // K3-11: the merged pending fact notify.js publishes for both lanes, and a typed character in the chat field
@@ -790,6 +812,101 @@ test('K3-11 (R3-003/R4-002): an engagement during the reveal keeps the island th
   f.asks({ pending: false, foldAfterMs: 3000 });
   f.advance(3000);
   assert.equal(f.desktopCalls.includes('autoClose'), false, '«the ask opened it» is never resurrected');
+});
+// ---- K3-11/MOUSE-001: the human's mouse answers, and the pointer never leaves the island ---------------------------------------
+// The live failure (real GNOME/Wayland session, binary 34bc9d1): two synthetic QP/1 questions opened the compact island by
+// notice; the human answered the first and then the LAST with the real mouse, with the pointer parked over the island, and the
+// island stayed expanded for 46 s with `why=puntero-dentro`. These tests reproduce that exact sequence: the pointer enters and stays
+// inside, the answers are REAL mouse clicks (a `<span>` drawn inside the row's `<button>`, never the button itself), and the merged
+// pending fact arrives as notify.js publishes it.
+const askFolds = f => f.foldGens.length; // only the ASK fold carries a generation (the 15 s inactivity fold carries none)
+// one answer of the batch: the human's own pointerdown → click on a row of the card
+const answerWithMouse = (f, part = 'label') => {
+  const engaged = f.foldCalls();
+  f.answerInCard(part);
+  return f.foldCalls() - engaged; // 1 = the shipped handler treated the answer gesture as ENGAGEMENT (the fold was lost)
+};
+test('K3-11 (MOUSE-001): a real mouse click lands on the row\'s label span — the answer gesture must keep the ask fold', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  const bumps = answerWithMouse(f, 'label');
+  assert.equal(bumps, 0, 'the click on the <span class="q-label"> inside the row\'s <button> is the answer, never engagement');
+  const g = engagementFixture(false); g.mutate(); g.seed('compact');
+  revealOnFolded(g); g.seed('expanded');
+  assert.equal(answerWithMouse(g, 'button'), 0, 'the target itself (the older simulation) stays an answer too');
+});
+test('K3-11 (MOUSE-002): the full two-question batch folds 3000 ms after the last «Recibida» with the pointer parked inside', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  assert.equal(revealOnFolded(f), 1, 'the ask notice revealed a folded island');
+  f.seed('expanded');
+  f.enter(); f.hover(true); // a real mouse sits over the island and never leaves it
+  f.asks({ pending: true, foldAfterMs: null }); // the first question waits
+  assert.equal(answerWithMouse(f), 0, 'the first answer is the gesture, not engagement');
+  f.advance(1000);
+  f.mutate();
+  assert.equal(answerWithMouse(f), 0, 'the LAST answer is the gesture too');
+  f.asks({ pending: false, foldAfterMs: 3000 }); // «Recibida»: notify.js' confirmed-answer fact
+  f.advance(2999);
+  assert.equal(askFolds(f), 0, 'never instantly: «Recibida» stays on screen its 3000 ms');
+  f.advance(1);
+  assert.equal(askFolds(f), 1, 'the ask fold happens although the pointer is still inside');
+  assert.equal(f.desktopCalls.includes('close'), false, 'never a manual close');
+});
+test('K3-11 (MOUSE-003): the stationary pointer neither holds the ask fold nor changes the inactivity fact', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.enter(); f.hover(true); f.mutate();
+  assert.equal(f.capsule().dataset.autoClose, 'puntero-dentro', 'the INACTIVITY controller still says «puntero-dentro»: untouched');
+  answerWithMouse(f);
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000);
+  assert.equal(askFolds(f), 1, 'the ask fold does not depend on the inactivity controller\'s inside/hover state');
+  assert.equal(f.capsule().dataset.autoClose, 'puntero-dentro', 'and never changes it: the 15 s countdown keeps its own rules');
+});
+test('K3-11 (MOUSE-004): another question (either lane) still waiting means no fold, hover or not', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.enter(); f.hover(true);
+  answerWithMouse(f);
+  f.asks({ pending: true, foldAfterMs: null }); // a second request is still waiting
+  f.advance(3000);
+  assert.equal(askFolds(f), 0, 'an earlier answer of a batch that still waits never folds');
+  answerWithMouse(f);
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  f.advance(3000);
+  assert.equal(askFolds(f), 1, 'the LAST answer of the batch does, pointer inside the whole time');
+});
+test('K3-11 (MOUSE-005): pointer movement alone neither cancels the fold nor folds early', () => {
+  const f = engagementFixture(false); f.mutate(); f.seed('compact');
+  revealOnFolded(f); f.seed('expanded');
+  f.enter(); f.hover(true);
+  answerWithMouse(f);
+  f.asks({ pending: false, foldAfterMs: 3000 });
+  // a stationary pointer still emits pointermove blips on WebKitGTK; none of them is engagement
+  const before = f.foldCalls();
+  f.moveTo(10, 10, 0); f.moveTo(30, 12, 0); f.moveTo(30, 40, 0);
+  f.tickIntervals(); f.mutate(); // the 1 s hover re-read and any DOM churn
+  assert.equal(f.foldCalls(), before, 'hover movement is never engagement');
+  f.advance(1500);
+  f.leave(); f.enter(); f.mutate(); // the pointer leaves and comes back to the same island
+  f.advance(1499);
+  assert.equal(askFolds(f), 0, 'never early, with or without a leave/enter');
+  f.advance(1);
+  assert.equal(askFolds(f), 1, 'the fold keeps its own 3000 ms clock');
+});
+test('K3-11 (MOUSE-006): a wheel on the row, a press on the card background and a span outside the card still cancel it', () => {
+  const gesture = run => {
+    const f = engagementFixture(false); f.mutate(); f.seed('compact');
+    revealOnFolded(f); f.seed('expanded');
+    run(f);
+    f.asks({ pending: false, foldAfterMs: 3000 }); f.advance(3000);
+    return f.desktopCalls.includes('autoClose');
+  };
+  // PRESERVE (differential): the fix widens the gesture to what is DRAWN INSIDE an answer control — never past it
+  assert.equal(gesture(f => f.answerInCard('label', 'wheel')), false, 'a wheel over the row\'s label is reading, not answering');
+  assert.equal(gesture(f => f.pressBackground()), false, 'a press on the card background is the human\'s');
+  assert.equal(gesture(f => f.answerInCard('label', 'click', true)), false, 'a span in a button OUTSIDE #question is engagement');
+  assert.equal(gesture(f => f.answerInCard('label')), true, 'control: the same nested span inside the card is the answer');
 });
 // ---- live diagnosis: the controller's «why» is published on the capsule so the preview can be READ (human: «no se cumple») -------
 test('C1 syncInteraction publishes capsule.dataset.autoClose = the controller\'s why, and the hover re-read, on every sync', () => {

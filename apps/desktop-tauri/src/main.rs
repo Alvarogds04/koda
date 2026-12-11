@@ -620,6 +620,15 @@ fn placement_area(win: &WebviewWindow, base: Rect, chosen: Option<&str>) -> Rect
 /// facade verb, probe, restore — so the published phase can never diverge
 /// from the core's `expanded` flag.
 fn apply_plan(app: &AppHandle, state: &AppState, plan: TogglePlan) {
+    apply_plan_state(app, state, plan);
+    // U1: a collapse always leaves the chat view (core resets it); tell the
+    // chat surface which view is current.
+    chathost::publish_chat(app);
+}
+
+/// [`apply_plan`] WITHOUT the chat publication. The ask fold applies its plan through this under `FOLD_GATE` and publishes after the
+/// gate is released: `chathost::publish_chat` re-enters the gate (`note_ask_change`), and a std `Mutex` is not reentrant (K3-11/T7).
+fn apply_plan_state(app: &AppHandle, state: &AppState, plan: TogglePlan) {
     let next = if plan.is_expand() {
         IslandState::Expanded
     } else {
@@ -640,9 +649,6 @@ fn apply_plan(app: &AppHandle, state: &AppState, plan: TogglePlan) {
     state.generation.fetch_add(1, Ordering::SeqCst);
     ensure_island_window(app);
     push_phase(app, if expand { "overview" } else { "compact" }, edge);
-    // U1: a collapse always leaves the chat view (core resets it); tell the
-    // chat surface which view is current.
-    chathost::publish_chat(app);
 }
 
 // --- M1b snapshots/events ---------------------------------------------------
@@ -1613,7 +1619,9 @@ static FOLD_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// K3-11/R1-001/R3-001: the ONE lock that makes [ask fact + generation → collapse] indivisible against [set the ask fact]. Verified
 /// order: FOLD_GATE is OUTERMOST (before transport → approval → core → phase in the fold; in `chathost` only with none of those
-/// held) and no path takes them before it, so there is no cycle. Never held across an emit: the ask is protected by its atomic.
+/// held) and no path takes them before it, so there is no cycle. Never held across an emit: the ask is protected by its atomic. NOT reentrant (std `Mutex`): nothing that takes it may run under it,
+/// and no publication may run under it, because `chathost::publish_chat` → `note_ask_change` takes it again (K3-11/T7: a publication
+/// under the gate froze the island). Publication happens after the gate is released.
 pub(crate) static FOLD_GATE: Mutex<()> = Mutex::new(());
 
 /// K3-11/R1-002: the saved auto-close preference, loaded through the same public path the settings host uses. A saved 0 («Nunca»)
@@ -1669,7 +1677,8 @@ fn auto_close_verdict(
 /// `decide`/`hooks.ctx` edge, core → phase is `dispatch_click`'s), all native
 /// getters are captured BEFORE the guards (dispatch_click precedent) and
 /// every guard is released before the reentrant publication (L15 iii).
-/// Unlike the legacy `Close` arm this path never publishes under the guard.
+/// Unlike the legacy `Close` arm this path never publishes under the guard: the gated section applies the plan with
+/// `apply_plan_state`, and the chat view and the island snapshot are published after `FOLD_GATE` is released (K3-11/T7).
 fn dispatch_auto_close(app: &AppHandle, state: &AppState, expect_gen: Option<u64>) -> Result<Value, BridgeError> {
     let win = main_window(app).ok_or_else(|| BridgeError::denied("main window unavailable"))?;
     let io = TauriIo(&win);
@@ -1726,16 +1735,19 @@ fn dispatch_auto_close(app: &AppHandle, state: &AppState, expect_gen: Option<u64
             }
         }; // core + phase guards release here, still under transport → approval
         // `bump_epoch` runs on the approval guard we already hold (the established `overlayEpoch++` of every phase transition);
-        // `apply_plan` takes only phase/requested/window locks, never approval or transport. No publication happens under a guard.
+        // `apply_plan_state` takes only phase/requested/window locks, never approval or transport, and publishes nothing.
         let collapsed_now = plan.is_some();
         if let Some(plan) = plan {
             appr.bump_epoch();
-            apply_plan(app, state, plan);
+            apply_plan_state(app, state, plan);
         }
         Ok(collapsed_now)
     })?;
-    drop(gate); // never held across the publication (it republishes the island)
+    // Released before ANY publication: `publish_chat` and `publish` reach `note_ask_change`, which takes this same gate.
+    drop(gate);
     if collapsed {
+        // The chat view follows the collapse (what `apply_plan` publishes for its other callers), then the island snapshot.
+        chathost::publish_chat(app);
         publish(app, state);
     }
     Ok(build_snapshot(app, state))
@@ -2617,6 +2629,34 @@ mod auto_close_tests {
             let body = &body[..body.find("\n}\n").expect("its body")];
             assert!(body.contains("FOLD_GATE"), "{file}::{fname} must take the fold gate");
         }
+    }
+
+    /// K3-11/T7: no publication runs while FOLD_GATE is held. Publishing re-enters the gate (`chathost::note_ask_change`) and std
+    /// `Mutex` is not reentrant: `dispatch_auto_close` held the gate across `apply_plan` → `publish_chat` and froze the island (ODD
+    /// L7). No AppHandle exists in tests, so the gated section is checked on its own source; nothing here takes the gate twice, so
+    /// the check cannot deadlock.
+    #[test]
+    fn no_publication_runs_while_the_fold_gate_is_held() {
+        let src = include_str!("main.rs");
+        let body = &src[src.find("fn dispatch_auto_close").expect("the fold")..];
+        let body = &body[..body.find("\n}\n").expect("its body")];
+        let gate_at = body.find("FOLD_GATE.lock()").expect("the fold takes the gate");
+        let release_at = body.find("drop(gate)").expect("the fold releases the gate");
+        // Calls only: a comment that names a publisher is not a publication.
+        let gated: String = body[gate_at..release_at].lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+        for publisher in ["apply_plan(", "publish_chat(", "publish(app", "publish_projection(", "note_ask_change("] {
+            assert!(!gated.contains(publisher), "`{publisher}` runs inside the gated section: FOLD_GATE is re-entered and the island freezes");
+        }
+        assert!(body[release_at..].contains("chathost::publish_chat(app)"), "the chat view is published after the gate is released");
+    }
+
+    /// K3-11/T7 PRESERVE: `apply_plan` keeps publishing the chat view for its other callers; only the gated path avoids it.
+    #[test]
+    fn apply_plan_still_publishes_the_chat_view_for_its_other_callers() {
+        let src = include_str!("main.rs");
+        let body = &src[src.find("fn apply_plan(").expect("apply_plan")..];
+        let body = &body[..body.find("\n}\n").expect("its body")];
+        assert!(body.contains("chathost::publish_chat(app)"), "apply_plan publishes the chat view");
     }
 
     /// K3-11/R1-001: a fold that names its generation runs only while it is current; only the host can cancel a request in flight.

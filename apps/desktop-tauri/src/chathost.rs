@@ -58,7 +58,8 @@ fn asks_pending(view: &Value) -> bool {
 fn note_ask_change(view: &Value) -> bool {
     // K3-11/R1-001/R3-001: the same gate the fold holds around [ask fact → generation → collapse], so a fold can never check
     // before this set and collapse after it. Taken with NO transport/approval/core guard held (the caller passes a finished view)
-    // and never across the emit: the atomic protects the ask, and it is set before the state that shows it.
+    // and never across the emit: the atomic protects the ask, and it is set before the state that shows it. The gate is NOT
+    // reentrant, so this function must never be reached while the fold holds it: the fold publishes only after releasing it (T7).
     let _gate = crate::FOLD_GATE.lock().expect("fold gate");
     let pending = asks_pending(view);
     ASK_PENDING.swap(pending, Ordering::SeqCst) != pending
