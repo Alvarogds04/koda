@@ -2683,7 +2683,10 @@ the UI sends these asks.
 - **Host mutual exclusion (R3-001):** ONE small lock, `FOLD_GATE`, makes the ask FACT update (`ASK_PENDING`) and the generation bump
   indivisible against the fold's check + collapse; the `chat:state` EMIT happens after the gate is released, so the fold can be
   refused a moment before the card is drawn (fail closed). It is the OUTERMOST lock (before transport → approval → core → phase,
-  and in `chathost` only with none of those held — verified, no cycle).
+  and in `chathost` only with none of those held — verified, no cycle). **It is not reentrant, and nothing is published under it:**
+  the collapse applies its plan with `apply_plan_state` (state only), and the `chat:state` emit and the island snapshot run after the
+  gate is released (`dispatch_auto_close`). Publication re-enters the gate through `note_ask_change`, so a publication under the gate
+  froze the island (K3-11 T7, ODD L7/L9).
 - **Honest limits:** Linux only, over a fake DOM (`test-node/question-queue-check.cjs`,
   `test-node/island-interaction-wiring-check.cjs`, `cargo test --bin koda -- auto_close ask_pending waiting`) plus one real-order
   replay, `test-node/k311-real-flow-check.cjs`: the shipped `island.js` + `notify.js`, a host model of the Rust chronology quoted
@@ -2693,7 +2696,7 @@ the UI sends these asks.
   «Recibida», with nothing left waiting. That is a **replay, not a real window**: **the fold was never observed in a real window
   before this correction** — what the real session showed is the opposite (46 s expanded, `why=puntero-dentro`, both acks
   `answered`), and the other RED is the two-question mouse sequence in `island-interaction-wiring-check.cjs` (MOUSE-001…006), not a
-  native gesture. The real Wayland proof is still PENDING, and the H6 fix has not been retested on a desktop yet. Windows and macOS
+  native gesture. The real Wayland proof is still PENDING, and the H6 fix has not been retested on a desktop yet. The T7 publication fix (no publication under `FOLD_GATE`) is confirmed only in the Xvfb freeze harness (the freeze is gone and the fold collapses; ODD L9), not on a Wayland desktop. Windows and macOS
   are `cargo check` only, **UNVERIFIED**. A key pressed with the focus on the page body answers the card (that is the notification
   layer's rule) but is not *on* a control, so this fold treats it as engagement and the island stays open: fail-safe, and the focus
   rules put «Rechazar» or the row itself under the keyboard anyway.
