@@ -154,9 +154,14 @@ try {
     Stop-Island
 
     # K3-09 M6c-2: REMOVED — the HU-047 installed-hook stage (claude/codex/copilot/status-line/Pi installs out of
-    # `desktop-harness/bin/koda-hook.cjs`, ACL refusals included). That CLI is no longer shipped; the installers' behaviour
-    # stays covered at unit level by apps/desktop-harness/test/*.cjs (ci.yml node-suites), which is not an installed-copy
-    # proof and is named as such in the merge record.
+    # `desktop-harness/bin/koda-hook.cjs`, ACL refusals included), together with the behaviour suite that tested it.
+    # That CLI is no longer shipped, so there is nothing installed left to run. The surviving unit checks
+    # (apps/desktop-tauri/test-node/packaging-check.cjs) are NARROWER: the closed packaging-stage set, the retired-file
+    # list and the installed-layout gate around packaging/lib.cjs. They prove no installer behaviour, and none of the ACL
+    # refusals the hook installers used to be tested for: those behaviour proofs are NO LONGER COVERED anywhere, not even
+    # at unit level. That loss is named debt (together with the K2-02 «no Node, no Pi» gap, DEUDA-0.3), and neither this
+    # smoke nor the unit checks are an installed-copy proof. The harness tree's own hook suites
+    # (apps/desktop-harness/test/*.cjs) retire with that tree in M6e.
     Start-Island 'explicit-root'
     Assert-Island-Stays 'explicit-root' 5
     Write-Host 'PASS installed receiver with an explicit Windows project root (the island stayed up)'
