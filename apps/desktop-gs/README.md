@@ -46,11 +46,12 @@ the daemon does not send the prefix: it logs a redacted line and retries on the 
 
 **Residual risk:** an explicit `KODA_GS_WEB_URL` is resolved once, never re-checked, so a process
 that takes that port would still receive the prefix on an SSE reconnect (a known read-side limit).
-For answers that port reuse is refused instead: in explicit-URL mode the only instance proof is that
-the session SSE connection which carried the dialog is **still connected** (see T3 below); the residual
-limit is the small check-to-POST window — if that stream drops after the check and before the POST,
-the answer can reach the new holder of the port. There is also a small check-to-request window in
-state mode. The answer side awaits the same refresher before every POST, retry POST and recovery GET: when Gentle Shell is not running nothing is sent and the pending answer is retried until the dialog deadline (never dropped on a transient probe failure).
+For answers, explicit-URL mode keeps the stream-liveness proof (see T3 below) and the accepted limit
+**R1-001**: explicit-URL mode cannot prove the POST recipient is the same server instance (the small
+check-to-POST window and port reuse), acceptable for a single-user loopback tool. There is also a
+small check-to-request window in state mode. The answer side awaits the same refresher before every
+POST, retry POST and recovery GET: when Gentle Shell is not running nothing is sent and the pending
+answer is retried until the dialog deadline (never dropped on a transient probe failure).
 
 ## What it reads and sends
 
@@ -96,12 +97,18 @@ never a forged `Tailscale-User-Login`, prefix never logged):
   the shared mutable web config afterwards), so a record from an old draining stream keeps the old identity;
   on a mismatch (restart, same or new port) it is dropped, redacted log line and status `refused` (never
   retargeted).
-- Second condition, in both modes: each session stream connection has an epoch (incremented on every
-  (re)connect) recorded with the dialog, and the answer is delivered only while that same connection is
-  still live at send time. If the stream dropped or reconnected since the dialog was seen, the answer is
-  refused (status `refused`, redacted log line, no request) because port reuse implies the stream broke.
+- Second condition, **explicit-URL mode only**: each session stream connection has an epoch (incremented
+  on every (re)connect) recorded with the dialog, and the answer is delivered only while that same
+  connection is still live at send time. If the stream dropped or reconnected since the dialog was seen,
+  the answer is refused (status `refused`, redacted log line, no request): in explicit-URL mode the
+  identity is address-only and the live stream is the only instance proof (accepted limit **R1-001**:
+  it cannot cover the check-to-POST window or port reuse, acceptable for a single-user loopback tool).
   A snapshot resync after a reconnect to the SAME server instance re-binds a pending dialog to the new
-  epoch, so it can still be answered; a different instance never inherits it.
+  epoch, so it can still be answered; a different instance never inherits it. In **state-dir mode** a
+  dropped or reconnected stream alone never refuses: `refresh()` is awaited first and the answer is
+  refused only when the refreshed `state:<port>:<ino>:<ctime>` identity differs from the one recorded
+  for the dialog (the identity check, never the epoch); when it matches, delivery continues through the
+  pause/retry/recovery path (a recovery GET before any new POST when the outcome is unknown).
 - HTTP 502 or a POST timeout is outcome **unknown**: the producer re-reads `GET /<prefix>/api/session` and
   its first `snapshot` before any retry, also after a failed probe (unknown state kept: no blind POST; that
   recovery counts as an attempt). If the dialog is gone it is treated as answered; otherwise it retries at

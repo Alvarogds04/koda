@@ -77,9 +77,14 @@ class GsAnswerer {
     try { const next = await this.refresh(); return next ? (next.identity ?? this.web.identity) : null; } catch { return null; }
   }
 
-  // The session SSE connection that carried the dialog must still be the same live connection when the
-  // answer is sent: a dropped or reconnected stream means the port may belong to a replacement process.
-  lostStream(payload, meta) {
+  // State-dir mode: refresh() re-reads the instance identity (`state:<port>:<ino>:<ctime>`) before every
+  // request, so a dropped or reconnected stream alone never refuses; the identity check in deliver()
+  // (never the epoch) decides and a match continues through the pause/retry/recovery path. Explicit-URL
+  // mode: the recorded identity is address-only (`env:<protocol>//<hostHeader>`), so the live session
+  // stream is the only proof the POST reaches the same instance. Accepted limit R1-001 (README): that
+  // proof cannot cover the check-to-POST window or port reuse, acceptable for a single-user loopback tool.
+  lostStream(payload, meta, recorded) {
+    if (typeof this.refresh === 'function' && typeof recorded === 'string' && recorded.startsWith('state:')) return false;
     if (meta?.stream === undefined || meta.stream.live()) return false;
     this.report(`answer for ${payload.id} refused: the Gentle Shell session stream that carried the dialog dropped or reconnected; not sent`);
     return true;
@@ -104,10 +109,10 @@ class GsAnswerer {
         this.report(`answer for ${payload.id} arrived after the dialog expired; not sent`);
         return { status: 'expired' };
       }
-      if (this.lostStream(payload, meta)) return { status: 'refused' };
+      if (this.lostStream(payload, meta, recorded)) return { status: 'refused' };
       const current = await this.live();
       if (this.expired(payload, meta)) return { status: 'expired' };
-      if (this.lostStream(payload, meta)) return { status: 'refused' };
+      if (this.lostStream(payload, meta, recorded)) return { status: 'refused' };
       if (current === null) {
         await this.pause(payload, probes);
         probes += 1;

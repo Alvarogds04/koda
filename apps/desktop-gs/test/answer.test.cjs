@@ -350,6 +350,74 @@ test('state dir: a record on an old draining session stream keeps that stream id
   assert.equal(logs.join('\n').includes('old-secret'), false);
 });
 
+async function stateWire(t, gs) {
+  const receiver = await fakeReceiver(t), fake = fakeClock(), logs = [], cwd = cwdFixture(t), key = `${MACHINE_ID}/${SESSION}`;
+  const state = await stateDirFor(t, gs.port), env = { XDG_STATE_HOME: state.root };
+  const web = resolveWebConfig(env), refresh = () => refreshWeb(web, env);
+  const producer = new GsProducer({ web, refresh, clock: fake.clock, log: line => logs.push(line),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) } });
+  const answerer = new GsAnswerer({ web, refresh, clock: fake.clock, log: line => logs.push(line) });
+  producer.onAnswer((p, meta) => answerer.handle(p, meta));
+  t.after(() => producer.stop());
+  producer.start();
+  await waitFor(() => gs.hasEvents());
+  const attention = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attention;
+  await waitFor(() => gs.hasSession(key));
+  return { state, receiver, fake, logs };
+}
+
+test('state dir: a transiently dropped session stream does not refuse an answer while the same server identity is live', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), { receiver, fake, logs } = await stateWire(t, gs);
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  // The session SSE drops transiently while Gentle Shell stays up on the same state-dir identity.
+  gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => fake.pendingMs().includes(1000));
+  receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => gs.posts.length === 1);
+  assert.deepEqual(gs.posts[0].body, { machine: MACHINE_ID, session: SESSION, id: Q1, value: 'Beta' });
+  assert.equal(logs.some(line => /refused/.test(line)), false);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('state dir: a dropped session stream never delivers to a restarted Gentle Shell (new identity)', async t => {
+  const gs1 = await fakeGs(t, { prefix: PREFIX }), { state, receiver, fake, logs } = await stateWire(t, gs1);
+  const questionPromise = receiver.next('question');
+  gs1.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  gs1.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => fake.pendingMs().includes(1000));
+  // Gentle Shell restarts and publishes a new state-dir identity (new port).
+  await gs1.stop();
+  const gs2 = await fakeGs(t, { prefix: PREFIX });
+  state.write(gs2.port);
+  receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => logs.some(line => /new server instance/.test(line)));
+  await tick(60);
+  assert.equal(gs1.posts.length, 0);
+  assert.equal(gs2.posts.length, 0, 'the restarted server receives no POST, GET or retry');
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('explicit URL: a dropped session stream refuses the answer (stream liveness is the only instance proof)', async t => {
+  const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
+  await waitFor(() => w.gs.hasSession(key));
+  const questionPromise = w.receiver.next('question');
+  w.gs.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  w.gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => w.fake.pendingMs().includes(1000));
+  w.receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => w.logs.some(line => /refused/.test(line)));
+  await tick(60);
+  assert.equal(w.gs.posts.length, 0, 'the answer is not sent once the stream that carried the dialog is gone');
+  assert.match(w.logs.join('\n'), /session stream that carried the dialog dropped or reconnected/);
+  assert.equal(w.logs.join('\n').includes(PREFIX), false);
+});
+
 test('explicit URL: GS exits with an open input dialog and an imposter takes the port -> answer refused, imposter receives nothing', async t => {
   const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
   await waitFor(() => w.gs.hasSession(key));
