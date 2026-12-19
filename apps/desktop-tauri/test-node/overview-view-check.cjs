@@ -916,6 +916,12 @@ test('the window is BORN at ISLAND_WINDOW, independent of the visible compact ba
   const fixed = /pub const ISLAND_WINDOW: \(i32, i32\) = \((\d+), (\d+)\);/.exec(geo).slice(1).map(Number);
   assert.deepEqual([conf.width, conf.height], fixed);
   assert.deepEqual([conf.width, conf.height], [792, 580], 'K3-15 T10a: canvas max 760x540 + 16 px of air each side and 40 px below');
+  // AVISOS-03 T6 (S4, L10): the native island window is user-resizable and never smaller than 760x460
+  assert.equal(conf.resizable, true, 'the native island window is user-resizable');
+  assert.deepEqual([conf.minWidth, conf.minHeight], [760, 460], 'native minimum 760x460');
+  const min = /pub const MIN_WINDOW: \(i32, i32\) = \((\d+), (\d+)\);/.exec(geo).slice(1).map(Number);
+  assert.deepEqual([conf.minWidth, conf.minHeight], min, 'tauri.conf.json minWidth/minHeight match geometry::MIN_WINDOW');
+  assert.ok(fixed[0] >= min[0] && fixed[1] >= min[1], 'the default window is at least the floor');
   const readme = fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8');
   assert.doesNotMatch(readme, /All sizes land exactly 304x44/, 'README must not document the old compact size as the contract');
 });

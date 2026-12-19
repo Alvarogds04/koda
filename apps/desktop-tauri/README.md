@@ -2713,3 +2713,19 @@ the UI sends these asks.
   are `cargo check` only, **UNVERIFIED**. A key pressed with the focus on the page body answers the card (that is the notification
   layer's rule) but is not *on* a control, so this fold treats it as engagement and the island stays open: fail-safe, and the focus
   rules put «Rechazar» or the row itself under the keyboard anyway.
+
+## AVISOS-03 T6 — the native island window is resizable with a 760×460 floor (S4, L10)
+
+- **Contract.** `tauri.conf.json` declares `resizable: true`, `minWidth: 760`, `minHeight: 460`; `geometry::MIN_WINDOW`
+  is the same `(760, 460)` logical floor (pinned by test-node and by geometry unit tests). The default window is still
+  `geometry::ISLAND_WINDOW` (792×580); the compact disc (40×32), the 504×460 rest card and every drawn canvas card
+  size are unchanged.
+- **Native enforcement.** Linux calls `gtk.set_size_request` with the 760×460 floor (instead of pinning the requested
+  size) and `nativewindow::set_min_size` installs it at setup; other targets call Tauri's `set_min_size` with the
+  equivalent physical floor (`cargo check` only, UNVERIFIED at runtime on Windows/macOS).
+- **The funnel keeps the human's size.** The `Resized` handler records the human's logical window size (clamped to
+  the floor) through `geometry::user_window_size`, ignoring the host's own `set_size` echo; while such a size is
+  set, `ensure_island_window` never re-forces the default size or placement. The page and the GDK input region stay
+  centred/anchored in the actual (larger) window.
+- **UNVERIFIED.** Real Wayland/X11 window drag-resize behaviour, Windows and macOS runtime: no live window was
+  touched in this unit; only the pure geometry, source/conf pins and the existing node checks ran.

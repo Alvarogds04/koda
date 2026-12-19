@@ -130,6 +130,9 @@ pub const CANVAS_MAX: (i32, i32) = (CANVAS_BOTH_OPEN.0, CANVAS_PAGE_H);
 /// conf and the native checks read (test-node/overview-view-check.cjs); geometry's own test proves the air (>= 16 / >= 40). The
 /// window never follows the view; it only grows for a long question (clamp_window_height, the 70 % cap).
 pub const ISLAND_WINDOW: (i32, i32) = (792, 580);
+/// AVISOS-03 T6 (S4, L10): the native island window is user-resizable and never smaller than 760x460 logical px.
+/// The default ISLAND_WINDOW (792x580) stays above the floor; the drawn card sizes and the folded disc do not change.
+pub const MIN_WINDOW: (i32, i32) = (760, 460);
 /// The chat card is a canvas card too (T10a): the canvas' own height where the work area fits it (clamp_card_height), its
 /// rail-dependent width from the page's `island_shape` report. The old prompt-rule growth (240 + 40 per message) is gone.
 pub const CHAT_COLUMN_W: i32 = CANVAS_REST.0;
@@ -314,6 +317,16 @@ pub fn island_window_rect_where(monitor: Option<Rect>, area: Rect, reported_scal
         Some(placed) => island_window_rect_placed(placed, area, scale, height),
         None => island_window_rect_on(monitor?, area, scale, height),
     })
+}
+/// AVISOS-03 T6 (S4): a requested native window size clamped to the floor, so nothing can keep the island below 760x460.
+pub fn clamp_window_size(w: i32, h: i32) -> (i32, i32) {
+    (w.max(MIN_WINDOW.0), h.max(MIN_WINDOW.1))
+}
+/// AVISOS-03 T6 (S4): the human's window size from a native Resized report (logical px, same units as `asked`), or
+/// None when the report is only the host's own set_size echoed back (exactly the size it asked for). A real resize
+/// is kept (clamped to MIN_WINDOW) so the placement funnel never re-forces the default while the human resized.
+pub fn user_window_size(reported: (i32, i32), asked: (i32, i32)) -> Option<(i32, i32)> {
+    (reported != asked).then(|| clamp_window_size(reported.0, reported.1))
 }
 /// A long question may grow the native window up to this share of the work-area height (human: «abito se ajusta al tamaño»).
 pub const WINDOW_GROWTH_PERCENT: i32 = 70;
@@ -1234,5 +1247,40 @@ mod tests {
         assert_eq!(visible_card_height(None, 1048, 1.0), CANVAS_REST.1);
         assert_eq!(visible_card_height(None, 100, 1.0), CHAT_MIN_H, "a tiny work area keeps the floor");
         assert_eq!(visible_card_height(Some(CANVAS_PAGE_H), 1048, 1.0), CANVAS_PAGE_H, "a taller canvas the page really draws wins");
+    }
+
+    // --- AVISOS-03 T6 (S4, L10): the native island window is user-resizable with a 760x460 floor ----------------
+
+    #[test]
+    fn the_native_window_minimum_is_760_by_460_and_the_default_stays_above_it() {
+        assert_eq!(MIN_WINDOW, (760, 460), "S4/L10: the native island window never goes below 760x460 logical px");
+        assert!(ISLAND_WINDOW.0 >= MIN_WINDOW.0 && ISLAND_WINDOW.1 >= MIN_WINDOW.1, "the default 792x580 window is at least the floor");
+        assert_eq!(clamp_window_size(100, 100), MIN_WINDOW, "a request under the floor is clamped up");
+        assert_eq!(clamp_window_size(760, 460), MIN_WINDOW, "the floor itself is kept");
+        assert_eq!(clamp_window_size(1000, 700), (1000, 700), "a larger size is kept exactly");
+        assert_eq!(clamp_window_size(i32::MIN, i32::MIN), MIN_WINDOW);
+        // the drawn sizes do not change with the resizable window (L10)
+        assert_eq!(COMPACT_DOT, (40, 32));
+        assert_eq!(CANVAS_REST, (504, 460));
+        assert_eq!(CANVAS_BOTH_OPEN, (760, 460));
+        assert_eq!(CANVAS_MAX, (760, 540));
+        // the drawn card stays centred and top-anchored inside a larger user-resized window
+        let big = (1000, 700);
+        assert_eq!(clamp_island_shape(CANVAS_REST.0, CANVAS_REST.1, big), CANVAS_REST);
+        assert_eq!(island_shape_rect(CANVAS_REST, big), ((1000 - CANVAS_REST.0) / 2, 0, CANVAS_REST.0, CANVAS_REST.1));
+        assert_eq!(island_shape_rect(COMPACT_DOT, big), ((1000 - COMPACT_DOT.0) / 2, 0, COMPACT_DOT.0, COMPACT_DOT.1));
+    }
+
+    #[test]
+    fn a_user_resize_is_kept_and_the_hosts_own_echo_is_not() {
+        // the funnel's own set_size echoes back exactly the size it asked for: not a user resize
+        assert_eq!(user_window_size(ISLAND_WINDOW, ISLAND_WINDOW), None);
+        assert_eq!(user_window_size((792, 733), (792, 733)), None, "a grown question window's own echo too");
+        // the human resized larger: kept exactly, so the funnel must not re-force the default
+        assert_eq!(user_window_size((1000, 700), ISLAND_WINDOW), Some((1000, 700)));
+        assert_eq!(user_window_size((792, 733), ISLAND_WINDOW), Some((792, 733)));
+        // a report under the floor (WM rounding or a stale request) is clamped, never kept under 760x460
+        assert_eq!(user_window_size((500, 300), ISLAND_WINDOW), Some(MIN_WINDOW));
+        assert_eq!(user_window_size((760, 460), ISLAND_WINDOW), Some(MIN_WINDOW));
     }
 }

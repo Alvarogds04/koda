@@ -99,6 +99,7 @@ pub(crate) fn sample(
             "tauri_scale": scale, "gtk_scale": gtk.scale_factor(),
             "xft_dpi_1024": gtk::Settings::default().map(|s| s.property::<i32>("gtk-xft-dpi")),
             "expected": scale.map(|s| expected(view, s, wa.rect.h)), "desired": desired,
+            "min_size": [koda_island::geometry::MIN_WINDOW.0, koda_island::geometry::MIN_WINDOW.1],
             "requested_position": requested.0, "requested_size": requested.1,
             "tauri_inner": win.inner_size().ok().map(|s| [s.width, s.height]),
             "tauri_outer": win.outer_size().ok().map(|s| [s.width, s.height]),

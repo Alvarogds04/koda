@@ -100,12 +100,14 @@ fn ensure_island_window(app: &AppHandle) -> Rect {
         let (x, y) = io.outer_position();
         return Rect { x, y, w, h };
     };
-    if io.size() != (wanted.w, wanted.h) {
+    // AVISOS-03 T6 (S4): once the human resized the window, the funnel never re-forces the default size or placement.
+    let user_resized = user_window_size_kept();
+    if !user_resized && io.size() != (wanted.w, wanted.h) {
         io.set_size(wanted.w, wanted.h);
     }
     // A pill drag owns the position until its release settles it here.
     let dragging = state.island_drag.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-    if !dragging && io.outer_position() != (wanted.x, wanted.y) {
+    if !user_resized && !dragging && io.outer_position() != (wanted.x, wanted.y) {
         io.set_outer_position(wanted.x, wanted.y);
     }
     // compact-anywhere T2: the folded window stays inside the work area and the disc shifts inside it, by the placement's own rule.
@@ -136,6 +138,12 @@ fn ensure_island_window(app: &AppHandle) -> Rect {
         }
     }
     islandshape::apply(app, None);
+    if user_resized {
+        // The human's window keeps its own size and place; report what the native window really is.
+        let (w, h) = io.size();
+        let (x, y) = io.outer_position();
+        return Rect { x, y, w, h };
+    }
     wanted
 }
 
@@ -702,6 +710,18 @@ fn sync_host_visible(win: &WebviewWindow) {
 /// read THIS, never the blocking `scale_factor()` getter, which posts to the
 /// event loop and waits with no timeout (same hazard as R2).
 static SCALE_BITS: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000);
+
+/// AVISOS-03 T6 (S4): the logical window size the human resized the island to (>= geometry::MIN_WINDOW), or None
+/// while the default 792x580 is in force. Main-window only; while set, the placement funnel never re-forces size/place.
+static USER_WINDOW_SIZE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+fn user_window_size_kept() -> bool {
+    USER_WINDOW_SIZE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+fn record_user_window_size(size: (i32, i32)) {
+    *USER_WINDOW_SIZE.lock().unwrap_or_else(|e| e.into_inner()) = Some(size);
+}
 
 /// Store a scale reading; a non-finite or non-positive value never replaces
 /// a good one.
@@ -2305,6 +2325,16 @@ fn main() {
                 if let tauri::WindowEvent::Resized(size) = event {
                     #[cfg(any(debug_assertions, feature = "probe"))]
                     probe::mark(format!("tao Resized {}x{}", size.width, size.height));
+                    // AVISOS-03 T6 (S4): the human may resize the island; record their size (logical, floor 760x460) so the
+                    // placement funnel never re-forces the default 792x580. Our own set_size echoes exactly what it asked.
+                    let state = window.state::<AppState>();
+                    let scale = window.scale_factor().unwrap_or(1.0);
+                    if let Ok(logical) = nativewindow::logical_size(size.width as i32, size.height as i32, scale) {
+                        let asked = (geometry::ISLAND_WINDOW.0, state.window_h.load(Ordering::SeqCst));
+                        if let Some(user) = geometry::user_window_size(logical, asked) {
+                            record_user_window_size(user);
+                        }
+                    }
                     islandshape::apply(window.app_handle(), None);
                     platform::audit::sample(
                         window.app_handle(),
@@ -2358,6 +2388,11 @@ fn main() {
             integrationshost::start(&handle);
             let scale = win.scale_factor().unwrap_or(1.0);
             store_scale(scale); // #431: seed the off-main scale cache
+            // AVISOS-03 T6 (S4): the island window is user-resizable with a 760x460 native floor (geometry::MIN_WINDOW);
+            // the conf declares the same floor and this pins it natively (GTK size request on Linux).
+            if let Err(e) = nativewindow::set_min_size(&win, geometry::MIN_WINDOW) {
+                eprintln!("set_min_size({}, {}) failed: {e}", geometry::MIN_WINDOW.0, geometry::MIN_WINDOW.1);
+            }
             let rect = ensure_island_window(&handle);
             let (w, h) = (rect.w, rect.h);
             // Contract attribute, set explicitly as well as via the window
