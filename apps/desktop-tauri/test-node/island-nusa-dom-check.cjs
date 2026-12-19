@@ -86,7 +86,9 @@ test('T3/T4: bodies build DOM with textContent only (no markup sink) and never i
   // no new Tauri command, no new bridge and no capability is added by the notch. Nothing else may join this list.
   // welcome-home: the Inicio has no ask field any more, so chat_action (submit/view) and dictation_action (status/hands_free) left the notch;
   // «Hoy» is the only host reader/decider left here. The icon buttons click existing elements and add no verb.
-  assert.deepEqual([...new Set(verbs)], ['agent_action']);
+  // AVISOS-03 T7: `focus_host` joins the list for the row of a Gentle Shell notice whose folder the island knows (the
+  // same existing closed verb notify.js/island.js already call); no new command, bridge or capability is added.
+  assert.deepEqual([...new Set(verbs)], ['agent_action', 'focus_host']);
 });
 test('T3: Inicio (welcome-home) — Koda alone, five icon buttons that click the real destinations, no ask field, no host verb', () => {
   const body = strip(bodies);

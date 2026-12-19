@@ -172,6 +172,15 @@
         open.addEventListener('click', e => { if (e.isTrusted === true) { try { window.desktop.click({ id: n.id, kind: n.kind }).catch(() => {}); } catch { /* native refusal never falls back */ } } });
         row.append(open);
       }
+      // AVISOS-03 T7: a Gentle Shell notice whose folder the island holds opens that PROJECT FOLDER in Gentle Shell
+      // Desktop (closed host verb, resolved by id; no path ever leaves the page). Unknown folder: nothing changes.
+      if (n && n.kind === 'attention' && n.agent === 'gentle-shell' && n.folderOpen === true) {
+        const folder = el('button', 'nusa-link', 'Abrir carpeta del proyecto'); folder.type = 'button';
+        folder.setAttribute('aria-label', 'Abrir la carpeta del proyecto en Gentle Shell');
+        folder.title = 'Abrir la carpeta del proyecto en Gentle Shell';
+        folder.addEventListener('click', e => { if (e.isTrusted !== true) return; try { call('focus_host', { payload: { target: 'gentle-shell', origin: 'notice', id: n.id } }).catch(() => {}); } catch { /* native refusal never falls back */ } });
+        row.append(folder);
+      }
       const x = el('button', 'nusa-link', 'Descartar'); x.type = 'button';
       x.addEventListener('click', e => { if (e.isTrusted === true) dismiss([l.id]); });
       row.append(x);

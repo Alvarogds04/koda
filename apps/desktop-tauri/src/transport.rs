@@ -73,7 +73,7 @@ impl Questions {
                 }).collect(), allow_free_text: q.allow_free_text(), expires_at: q.expires_at(),
                 agent: q.agent().into(), agent_label: q.agent_label(),
                 project_name: q.project_name().map(str::to_owned),
-                multi_select: q.multi_select(), free_text_max: q.free_text_max(),
+                multi_select: q.multi_select(), free_text_max: q.free_text_max(), folder_open: q.cwd().is_some(),
                 form: q.form().map(|items| items.iter().map(|i| FormItemView {
                     header: i.header().into(), text: i.text().into(), multi_select: i.multi_select(), allow_free_text: i.allow_free_text(),
                     options: i.options().iter().enumerate().map(|(index, o)| QuestionOptionView {
@@ -529,6 +529,26 @@ impl Transport {
                 let now = now_ms();
                 if q.slot.queue().filter(|a| a.question().id() == request.id && a.question().expires_at() > now).count() != 1 { return None; }
                 q.terminal_origins.get(&request.id).cloned()
+            }
+        }
+    }
+    /// AVISOS-03 T7: the local folder (host-only) a Gentle Shell question/notice names by id; the page never supplies a
+    /// path. Unknown, ambiguous, expired and already-removed ids answer nothing.
+    pub fn cwd_for(&self, request: &crate::focushost::OriginRequest) -> Option<String> {
+        if !self.inner.running.load(Ordering::SeqCst) { return None; }
+        match request.kind {
+            crate::focushost::OriginKind::Notice => {
+                let mut store = self.inner.store.lock().expect("transport notice store");
+                let mut found = store.snapshot(now_ms()).into_iter().filter(|n| n.id == request.id);
+                let one = found.next()?;
+                found.next().is_none().then_some(one.cwd).flatten()
+            }
+            crate::focushost::OriginKind::Pending => {
+                let q = self.inner.questions.lock().expect("questions lock");
+                let now = now_ms();
+                let mut found = q.slot.queue().filter(|a| a.question().id() == request.id && a.question().expires_at() > now);
+                let one = found.next()?.question().cwd().map(str::to_owned);
+                found.next().is_none().then_some(one).flatten()
             }
         }
     }

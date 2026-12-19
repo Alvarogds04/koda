@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { isDialog, normalizeQuestion, normalizeSession, projectNameOf } = require('../src/normalize.cjs');
+const { isDialog, normalizeQuestion, normalizeSession, projectNameOf, wireCwd } = require('../src/normalize.cjs');
 
 const SESSION = { machine: 'this', machineName: 'alvaro-ai', session: '6ccc4a5fe9c9a3d4', title: 'workspace', cwd: '/work/workspace', projectName: 'workspace' };
 const dialog = (method, extra = {}) => ({ type: 'extension_ui_request', id: 'q-1', method, title: 'T', ...extra });
@@ -27,6 +27,14 @@ test('normalizeQuestion maps kind, options, timeout from RESULT §6 and never in
   assert.equal(editor.kind, 'editor');
   assert.equal(normalizeQuestion(SESSION, dialog('select', { id: 'q-6', title: 'Odd', options: [1, 'Yes', 'No', 'Deny', 'Allow'] })).options.length, 4);
   assert.equal('bot' in select, false);
+});
+
+test('wireCwd carries only the local machine absolute folder, bounded and without control characters', () => {
+  assert.equal(wireCwd('this', '/work/workspace'), '/work/workspace');
+  for (const [machine, cwd] of [['other', '/work/workspace'], ['this', 'work/workspace'], ['this', ''], ['this', null],
+    ['this', '/w/a\nb'], ['this', '/w/a\u001bb'], ['this', '/w/a\u007fb'], ['this', `/${'a'.repeat(2048)}`]]) {
+    assert.equal(wireCwd(machine, cwd), null, `${machine} ${JSON.stringify(cwd)}`);
+  }
 });
 
 test('normalizeSession keeps raw identifiers and derives a bounded projectName', () => {

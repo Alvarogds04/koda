@@ -38,6 +38,17 @@ fn body(line: &[u8]) -> Value {
 }
 
 #[test]
+fn question_cwd_is_optional_validated_and_never_an_answer_surface() {
+    assert_eq!(question(question_value()).cwd(), None, "an old question without cwd stays valid");
+    let mut with = question_value(); with["cwd"] = json!("/work/workspace");
+    assert_eq!(question(with).cwd(), Some("/work/workspace"));
+    for bad in [json!("workspace"), json!(""), json!("/w/a\nb"), json!(7), json!(null), json!(format!("/{}", "a".repeat(2048)))] {
+        let mut v = question_value(); v["cwd"] = bad.clone();
+        assert!(parse(&v).is_err(), "cwd {bad} refuses the frame");
+    }
+}
+
+#[test]
 fn question_handshake_exact_bytes_and_legacy_unchanged() {
     assert!(matches!(parse(&base("questions_hello")).unwrap(), Inbound::Hello));
     assert_eq!(QUESTIONS_READY_LINE, b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1}\n");

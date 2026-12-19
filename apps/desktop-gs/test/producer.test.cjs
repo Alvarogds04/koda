@@ -56,7 +56,8 @@ test('waiting session: exact attention frame, session SSE question, answer hook,
   const attentionPromise = receiver.next('attention');
   gs.machines(machinesPayload(cwd));
   const attention = await attentionPromise;
-  assert.deepEqual(sortedKeys(attention), ['agent', 'at', 'detail', 'id', 'project', 'projectName', 'sessionId', 'title', 'type', 'v']);
+  assert.deepEqual(sortedKeys(attention), ['agent', 'at', 'cwd', 'detail', 'id', 'project', 'projectName', 'sessionId', 'title', 'type', 'v']);
+  assert.equal(attention.cwd, cwd, 'the session folder travels with the notice');
   assert.equal(attention.v, 1); assert.equal(attention.type, 'attention');
   assert.equal(attention.project, project); assert.equal(attention.sessionId, sessionId);
   assert.equal(attention.title, 'Gentle Shell te necesita');
@@ -77,8 +78,9 @@ test('waiting session: exact attention frame, session SSE question, answer hook,
   gs.session(MACHINE_ID, SESSION, 'snapshot', { messages: [{ private: 'never forwarded' }], state: { isStreaming: false },
     questions: [dialog(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] })] });
   const question = await questionPromise;
-  assert.deepEqual(sortedKeys(question), ['agent', 'allowFreeText', 'at', 'expiresAt', 'id', 'kind', 'options', 'project',
+  assert.deepEqual(sortedKeys(question), ['agent', 'allowFreeText', 'at', 'cwd', 'expiresAt', 'id', 'kind', 'options', 'project',
     'projectName', 'questionVersion', 'sessionId', 'text', 'type', 'v']);
+  assert.equal(question.cwd, cwd, 'the session folder travels with the question');
   assert.equal(question.v, 1); assert.equal(question.type, 'question'); assert.equal(question.questionVersion, 1);
   assert.equal(question.project, project); assert.equal(question.sessionId, sessionId);
   assert.equal(question.kind, 'question'); assert.equal(question.text, 'Choose a color');
@@ -112,6 +114,26 @@ test('waiting session: exact attention frame, session SSE question, answer hook,
   await waitFor(() => !gs.hasSession(KEY));
   assert.deepEqual(gs.requests.map(request => request.method), ['GET', 'GET']);
   assert.equal(gs.requests.every(request => request.host === `127.0.0.1:${gs.port}`), true);
+});
+
+test('cwd is never carried for a remote machine, a relative path or a folder too long for the 512-byte notice frame', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), receiver = await fakeReceiver(t);
+  const producer = new GsProducer({ web: resolveWebConfig({ KODA_GS_WEB_URL: gs.baseUrl }),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) },
+    clock: fakeClock().clock, log: () => {} });
+  t.after(() => producer.stop()); producer.start();
+  await waitFor(() => gs.eventsConnections() === 1);
+  const one = async (id, cwd, state) => {
+    const machines = [{ id: id === 's-remote' ? 'other' : MACHINE_ID, name: MACHINE_NAME, sessions: [{ id, title: 'workspace', cwd, state, since: 1 }] }];
+    if (state === 'idle') { gs.machines(machines); return null; }
+    const frame = receiver.next('attention'); gs.machines(machines); return frame;
+  };
+  assert.equal('cwd' in await one('s-remote', '/remote/workspace', 'waiting'), false, "another machine's folder is never openable here");
+  await one('s-remote', '/remote/workspace', 'idle');
+  assert.equal('cwd' in await one('s-rel', 'relative/workspace', 'waiting'), false, 'only an absolute folder is carried');
+  const big = await one('s-big', `/${'a'.repeat(1200)}`, 'waiting');
+  assert.equal('cwd' in big, false, 'an oversized folder is dropped, never a broken frame');
+  assert.ok(Buffer.byteLength(JSON.stringify(big)) <= 512, 'the notice frame still fits 512 bytes');
 });
 
 test('records: notify ignored; input/confirm/permission-select mapped; resolved cancels in-flight; ended clears and stays closed', async t => {

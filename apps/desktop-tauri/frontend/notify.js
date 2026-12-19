@@ -189,6 +189,10 @@
     const req = n ? N.terminalRequest(n) : null;
     terminalEl.hidden = !req;
     terminalEl.disabled = !req || !enabled;
+    // AVISOS-03 T7: for Gentle Shell the same closed host verb opens the PROJECT FOLDER, and the text says so.
+    const folder = !!req && req.target === (N.GENTLE_SHELL || 'gentle-shell');
+    terminalEl.textContent = folder ? (N.FOLDER_LABEL || 'Abrir carpeta del proyecto') : 'Ver en la terminal';
+    terminalEl.setAttribute('aria-label', folder ? (N.FOLDER_ARIA || 'Abrir la carpeta del proyecto en Gentle Shell') : terminalEl.textContent);
   }
   if (terminalEl) terminalEl.addEventListener('click', event => {
     if (event.isTrusted !== true || !invoke) return;

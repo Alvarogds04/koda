@@ -40,7 +40,8 @@ function writeLater(socket, line, clock) {
 }
 
 // One HELLO -> READY -> notice frame (attention | attention_clear), then close (same shape as IslandClient notices).
-function sendNotice({ kind, project, sessionId, title, detail, display = {}, clock = REAL_CLOCK, ...opts }) {
+// `cwd` (T7) is the session's local folder when the producer validated it: the island opens it in Gentle Shell Desktop.
+function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd, clock = REAL_CLOCK, ...opts }) {
   let notice;
   if (kind === 'attention') {
     try { notice = normalizeAttention({ title, detail }); } catch { return Promise.resolve({ status: 'invalid_request' }); }
@@ -63,13 +64,17 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, clo
       const base = { v: 1, type: kind, project, sessionId, at };
       if (kind === 'attention_clear') return JSON.stringify(base) + '\n';
       const fields = displayOf(display);
-      const build = text => JSON.stringify({ ...base, id: randomUUID(), title: notice.title, detail: text, ...fields }) + '\n';
-      const full = build(notice.detail);
-      if (Buffer.byteLength(full) - 1 <= NOTICE_FRAME_BYTES) return full;
+      const fits = line => Buffer.byteLength(line) - 1 <= NOTICE_FRAME_BYTES;
+      const build = (text, extra) => JSON.stringify({ ...base, id: randomUUID(), title: notice.title, detail: text, ...fields, ...extra }) + '\n';
+      // A cwd that does not fit the 512-byte frame is dropped (the folder becomes unknown, never a broken frame).
+      const full = build(notice.detail, typeof cwd === 'string' && cwd.length > 0 ? { cwd } : {});
+      if (fits(full)) return full;
+      const plain = build(notice.detail, {});
+      if (fits(plain)) return plain;
       const chars = [...notice.detail];
       for (let end = chars.length - 1; end >= 1; end--) {
-        const line = build(chars.slice(0, end).join('').trimEnd());
-        if (Buffer.byteLength(line) - 1 <= NOTICE_FRAME_BYTES) return line;
+        const line = build(chars.slice(0, end).join('').trimEnd(), {});
+        if (fits(line)) return line;
       }
       return null;
     };
@@ -103,7 +108,8 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, clo
 
 // One QP/1 question: hello -> questions_hello(1) -> question; answer | question_closed | cancel().
 // Returns { promise, cancel(reason) }. The question id is ours (UUID v4); GS's id never goes on the wire.
-function askQuestion({ project, sessionId, request, display = {}, clock = REAL_CLOCK, ...opts }) {
+// `cwd` (T7) is the session's local folder, when the producer validated it; omitted when it does not fit the frame.
+function askQuestion({ project, sessionId, request, display = {}, cwd, clock = REAL_CLOCK, ...opts }) {
   let normalized;
   try { normalized = normalizeRequest(request); } catch { return { promise: Promise.resolve({ status: 'invalid_request' }), cancel() {} }; }
   const id = randomUUID();
@@ -206,8 +212,11 @@ function askQuestion({ project, sessionId, request, display = {}, clock = REAL_C
           stopTimer();
           sentAt = clock.now();
           expiresAt = sentAt + normalized.timeoutMs;
-          const frame = write({ v: 1, type: 'question', questionVersion: 1, project, sessionId, at: sentAt, id, kind: 'question',
-            text: normalized.text, options: normalized.options, allowFreeText: normalized.allowFreeText, expiresAt, ...displayOf(display) });
+          const frame = (
+            (typeof cwd === 'string' && cwd.length > 0 && write({ v: 1, type: 'question', questionVersion: 1, project, sessionId, at: sentAt, id, kind: 'question',
+              text: normalized.text, options: normalized.options, allowFreeText: normalized.allowFreeText, expiresAt, ...displayOf(display), cwd })) ||
+            write({ v: 1, type: 'question', questionVersion: 1, project, sessionId, at: sentAt, id, kind: 'question',
+              text: normalized.text, options: normalized.options, allowFreeText: normalized.allowFreeText, expiresAt, ...displayOf(display) }));
           if (!send(frame)) { finish({ status: 'unavailable', id }); return; }
           stage = 'wait';
           arm(normalized.timeoutMs, () => { if (!settled) finish({ status: 'expired', id }, cancelFrame('expired')); });

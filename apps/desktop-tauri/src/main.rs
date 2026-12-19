@@ -1267,6 +1267,13 @@ async fn focus_host(
         &mut rate,
         now_ms(),
         |target, session, origin_request| {
+            // AVISOS-03 T7: Gentle Shell Desktop cannot open a session by id; the island opens the session's PROJECT
+            // FOLDER, looked up by the live question/notice id (never a page-supplied path), detached and non-blocking.
+            if target == koda_island::focushost::Target::GentleShell {
+                let request = origin_request.ok_or_else(|| koda_island::focushost::GS_FOLDER_UNKNOWN.to_string())?;
+                let cwd = { let transport = state.transport.lock().expect("transport lock"); transport.as_ref().and_then(|t| t.cwd_for(&request)) };
+                return koda_island::focushost::open_gentle_shell_folder(cwd.as_deref()); // lock already dropped
+            }
             let Some(request) = origin_request else {
                 return koda_island::focushost::focus_running(target, session);
             };

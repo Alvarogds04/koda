@@ -823,6 +823,29 @@ fn macos_origin_is_never_invented_even_for_an_accepted_notice() {
     let _ = std::fs::remove_dir_all(&runtime);
 }
 
+/// AVISOS-03 T7: the optional `cwd` a Gentle Shell producer sends is resolved by id only (host-only); the pending view publishes only that a folder exists, never the path.
+#[test]
+fn gentle_shell_cwd_is_host_only_and_the_folder_action_resolves_by_id() {
+    use koda_island::focushost::{OriginKind, OriginRequest};
+    let (runtime, project) = (runtime_root("gs-cwd"), protocol::project_id("gs-cwd"));
+    let transport = transport::create_transport(TransportOptions::new(&runtime, &project).legacy_questions(true)).expect("receiver binds");
+    let mut stream = connect(transport.endpoint());
+    send(&mut stream, &hello(&project)).unwrap(); assert!(expect_ready(&stream));
+    let folder = std::env::temp_dir().join(format!("abito-gs-cwd-{}", std::process::id())); std::fs::create_dir_all(&folder).unwrap();
+    let (cwd, id) = (folder.to_str().unwrap().to_string(), "3f2b8a40-1c2d-4e5f-8a6b-7c8d9e0f1a2b");
+    let wait_for = |request: &OriginRequest| { for _ in 0..200 { if transport.cwd_for(request).is_some() { break; } std::thread::sleep(Duration::from_millis(10)); } transport.cwd_for(request) }; // bounded wait
+    send(&mut stream, &json!({"v":1,"type":"attention","project":project,"sessionId":"session-1","at":now_ms(),"id":id,"title":"Gentle Shell te necesita","detail":"alvaro-ai · workspace","projectName":"workspace","agent":"gentle-shell","cwd":cwd})).unwrap();
+    assert_eq!(wait_for(&OriginRequest { kind: OriginKind::Notice, id: id.into() }).as_deref(), Some(cwd.as_str()), "the notice's folder is resolved by its id");
+    send(&mut stream, &json!({"v":1,"type":"questions_hello","questionVersion":1,"project":project,"sessionId":"session-1","at":now_ms()})).unwrap();
+    assert_eq!(read_some(&stream, Duration::from_secs(2)).unwrap(), koda_island::question::QUESTIONS_READY_LINE);
+    send(&mut stream, &json!({"v":1,"type":"question","questionVersion":1,"project":project,"sessionId":"session-1","at":now_ms(),"id":id,"kind":"question","text":"Choose","options":[{"value":"a","label":"A","description":""},{"value":"b","label":"B","description":""}],"allowFreeText":false,"expiresAt":now_ms()+30000,"cwd":cwd})).unwrap();
+    assert_eq!(wait_for(&OriginRequest { kind: OriginKind::Pending, id: id.into() }).as_deref(), Some(cwd.as_str()), "the question's folder is resolved by its id");
+    let view = serde_json::to_value(transport.question_snapshot().pending).unwrap();
+    assert_eq!(view["folder_open"], json!(true)); assert!(view.get("cwd").is_none(), "the path never reaches the page: {view}");
+    assert!(transport.cwd_for(&OriginRequest { kind: OriginKind::Pending, id: "unknown".into() }).is_none());
+    transport.close().unwrap(); let _ = std::fs::remove_dir_all(&runtime); let _ = std::fs::remove_dir_all(&folder);
+}
+
 // --- AC-08 / K-C: the host's QP/1 question lane is ON by default since AVISOS-03 T5 ------------------------
 // AVISOS-03 T5 (S3, S1) flipped the HOST default: producers (`desktop-gs`, `desktop-pi`, harness hooks) get
 // `questions_ready` and can ask/answer through the island. The opt-out is the exact value

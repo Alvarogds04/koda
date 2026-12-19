@@ -87,6 +87,11 @@ impl Transport {
         match self.never {}
     }
 
+    /// No receiver, so no session folder is ever known (AVISOS-03 T7 host-only lookup).
+    pub fn cwd_for(&self, _request: &crate::focushost::OriginRequest) -> Option<String> {
+        match self.never {}
+    }
+
     /// No receiver, so there are no notice origins to forget.
     pub fn forget_notice_origins(&self, _ids: &[String]) {
         match self.never {}

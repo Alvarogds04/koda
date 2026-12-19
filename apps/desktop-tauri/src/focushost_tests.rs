@@ -22,12 +22,12 @@ fn win(instance: &str, class: &str, title: &str) -> WindowInfo {
 }
 
 #[test]
-fn closed_target_enum_parses_only_the_three_exact_strings() {
-    for raw in ["terminal", "session", "editor"] {
+fn closed_target_enum_parses_only_the_four_exact_strings() {
+    for raw in ["terminal", "session", "editor", "gentle-shell"] {
         assert!(Target::parse(raw).is_some(), "{raw}");
     }
     for raw in [
-        "Terminal", "SESSION", "Editor", "terminal ", " terminal", "", "rm -rf /",
+        "Terminal", "SESSION", "Editor", "GentleShell", "gentle shell", "gentle-shell ", "gentle-shell\n", "terminal ", " terminal", "", "rm -rf /",
         "terminal\x00", "edit", "sess", "term", "pi", "null", "--flag",
     ] {
         assert!(Target::parse(raw).is_none(), "{raw:?}");
@@ -247,6 +247,43 @@ fn a_failed_launch_is_a_short_user_facing_reason() {
     let msg = r.unwrap_err();
     assert_eq!(msg, "No se pudo abrir una terminal.");
     assert!(!msg.contains("clase"));
+}
+
+#[test]
+fn gentle_shell_opens_only_an_absolute_existing_directory_else_a_public_reason() {
+    let dir = tmp_dir("gsfolder"); let good = dir.to_str().unwrap().to_string();
+    assert_eq!(folder_to_open(Some(&good)), Ok(dir.clone()));
+    for unknown in [None, Some(""), Some("relative/dir")] { assert_eq!(folder_to_open(unknown), Err(GS_FOLDER_UNKNOWN.to_string()), "{unknown:?}"); }
+    for bad in [format!("{good}\nx"), format!("{good}\u{7}")] { assert_eq!(folder_to_open(Some(&bad)), Err(GS_FOLDER_UNKNOWN.to_string()), "{bad:?}"); }
+    assert_eq!(folder_to_open(Some(&dir.join("gone").to_string_lossy())), Err(GS_FOLDER_GONE.to_string()));
+    let file = dir.join("file.txt"); std::fs::write(&file, "x").unwrap();
+    assert_eq!(folder_to_open(Some(file.to_str().unwrap())), Err(GS_FOLDER_GONE.to_string()), "a file is not a folder");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gentle_shell_argv_is_one_folder_the_override_wins_and_the_launch_spawns_the_fake_program() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp_dir("gslaunch"); let folder = dir.join("project"); std::fs::create_dir_all(&folder).unwrap();
+    assert_eq!(gs_open_args(&folder), vec![folder.as_os_str().to_owned()], "exactly one folder argument, no shell, no flags");
+    let bin = tmp_dir("gsbin"); fake_bin(&bin, GS_DESKTOP_BIN); fake_bin(&bin, "fake-gs");
+    let (fake, path) = (bin.join("fake-gs"), bin.to_str().unwrap());
+    assert_eq!(gs_desktop_bin(None, path), Some(bin.join(GS_DESKTOP_BIN)), "the closed name on PATH");
+    assert_eq!(gs_desktop_bin(Some(fake.as_os_str()), path), Some(fake.clone()), "the override wins");
+    assert_eq!(gs_desktop_bin(None, ""), None);
+    let (record, launcher) = (dir.join("argv.txt"), dir.join("fake-gentle-shell"));
+    std::fs::write(&launcher, format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", record.display())).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(open_gentle_shell_folder_with(Some(folder.to_str().unwrap()), Some(launcher.as_os_str()), ""), Ok(()));
+    let mut seen = None;
+    for _ in 0..200 {
+        if let Ok(text) = std::fs::read_to_string(&record) { if !text.is_empty() { seen = Some(text); break; } }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(seen.as_deref(), folder.to_str(), "the spawned program receives exactly the folder");
+    assert_eq!(open_gentle_shell_folder_with(Some("/no/such/gentle-shell-folder"), Some(launcher.as_os_str()), ""), Err(GS_FOLDER_GONE.to_string()));
+    assert_eq!(open_gentle_shell_folder_with(Some(folder.to_str().unwrap()), None, ""), Err(GS_APP_MISSING.to_string()));
+    let _ = std::fs::remove_dir_all(&bin); let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

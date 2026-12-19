@@ -34,6 +34,9 @@ pub struct PendingQuestionView {
     pub form: Option<Vec<FormItemView>>,
     /// Longest free-text answer accepted, in characters (2000 plain, 4000 structured).
     pub free_text_max: usize,
+    /// AVISOS-03 T7: the island holds a local folder for this question (absent when false; the path never reaches the page).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_open: bool,
 }
 #[derive(Clone, Serialize)]
 pub struct FormItemView {

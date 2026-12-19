@@ -89,6 +89,9 @@ pub enum Target {
     Terminal,
     Session,
     Editor,
+    /// AVISOS-03 T7: Gentle Shell Desktop cannot open a session by id, so the closed target opens the session's
+    /// PROJECT FOLDER in that app (the folder comes from the host's own record of the question/notice id).
+    GentleShell,
 }
 
 impl Target {
@@ -97,6 +100,7 @@ impl Target {
             "terminal" => Some(Target::Terminal),
             "session" => Some(Target::Session),
             "editor" => Some(Target::Editor),
+            "gentle-shell" => Some(Target::GentleShell),
             _ => None,
         }
     }
@@ -116,6 +120,7 @@ pub fn no_window_reason(target: Target) -> String {
         Target::Terminal => "No encontré una ventana de terminal abierta.".to_string(),
         Target::Session => "No encontré una ventana de sesión de agente abierta.".to_string(),
         Target::Editor => "No encontré una ventana de editor abierta.".to_string(),
+        Target::GentleShell => GS_FOLDER_UNKNOWN.to_string(),
     }
 }
 
@@ -163,6 +168,7 @@ pub fn pick_window_index(target: Target, windows: &[WindowInfo]) -> Option<usize
         Target::Terminal => matches!(c, Target::Terminal | Target::Session),
         Target::Session => c == Target::Session,
         Target::Editor => c == Target::Editor,
+        Target::GentleShell => false,
     }))
 }
 
@@ -323,8 +329,8 @@ pub fn focus_or_launch_running(target: Target) -> Result<(), String> {
 
 fn validated_target(payload: &Value) -> Result<Target, BridgeError> {
     let (target, session, notice) = validated_request(payload)?;
-    // The original entry point never knew a session: it keeps refusing one.
-    if session.is_some() || notice.is_some() { return Err(BridgeError::denied(ERR_INVALID_TARGET)); }
+    // The original entry point never knew a session: it keeps refusing one, and the folder target needs its id selector.
+    if session.is_some() || notice.is_some() || target == Target::GentleShell { return Err(BridgeError::denied(ERR_INVALID_TARGET)); }
     Ok(target)
 }
 /// A closed selector for a host-owned origin; never a peer-supplied process identity.
@@ -363,7 +369,7 @@ fn validated_request(payload: &Value) -> Result<(Target, Option<String>, Option<
             if target != Target::Terminal { return Err(invalid()); }
             Ok((target, Some(key.to_owned()), None))
         }
-        3 if target == Target::Terminal => {
+        3 if matches!(target, Target::Terminal | Target::GentleShell) => {
             let kind = match map.get("origin").and_then(Value::as_str) {
                 Some("notice") => OriginKind::Notice, Some("pending") => OriginKind::Pending,
                 _ => return Err(invalid()),
@@ -435,6 +441,51 @@ pub fn launch_args(exe_name: &str, dir: Option<&std::path::Path>) -> Vec<String>
             vec![format!("--dir={}", d.display())],
         _ => Vec::new(),
     }
+}
+
+// --- AVISOS-03 T7: open the session's PROJECT FOLDER in Gentle Shell Desktop --------------------------------
+// RESULT.md §5: no session id exists, so the supported path is the CLI FOLDER argument (`gentle-shell-gpui <folder>`).
+// The folder is never page-supplied: the page names a live question/notice id and Rust looks it up (transport::cwd_for).
+pub const GS_DESKTOP_BIN: &str = "gentle-shell-gpui"; // on PATH, or overridden by GS_DESKTOP_ENV (tests/installations)
+pub const GS_DESKTOP_ENV: &str = "KODA_GENTLE_SHELL_DESKTOP";
+pub const GS_FOLDER_UNKNOWN: &str = "No sé en qué carpeta del proyecto está esta sesión de Gentle Shell.";
+pub const GS_FOLDER_GONE: &str = "La carpeta del proyecto de Gentle Shell ya no existe.";
+pub const GS_APP_MISSING: &str = "No encontré la app de Gentle Shell para abrir la carpeta.";
+pub const GS_LAUNCH_FAILED: &str = "No se pudo abrir la carpeta del proyecto en Gentle Shell.";
+
+/// Pure: the folder to open, else the public reason. Absolute, existing directory, no control chars (never an option).
+pub fn folder_to_open(cwd: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let path = cwd.filter(|v| !v.is_empty() && !v.chars().any(char::is_control)).map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute()).ok_or_else(|| GS_FOLDER_UNKNOWN.to_string())?;
+    if !path.is_dir() { return Err(GS_FOLDER_GONE.to_string()); }
+    Ok(path)
+}
+/// Pure: argv of the launch — exactly one folder argument after a fixed program, never a shell string.
+pub fn gs_open_args(folder: &std::path::Path) -> Vec<std::ffi::OsString> { vec![folder.as_os_str().to_owned()] }
+/// Pure: the override when it is a file, else the closed name on PATH; nothing else is ever guessed.
+pub fn gs_desktop_bin(override_bin: Option<&std::ffi::OsStr>, path_var: &str) -> Option<std::path::PathBuf> {
+    if let Some(bin) = override_bin { let path = std::path::PathBuf::from(bin); return path.is_file().then_some(path); }
+    std::env::split_paths(path_var).map(|dir| dir.join(GS_DESKTOP_BIN)).find(|path| path.is_file())
+}
+/// Best-effort, non-blocking (detached, reaped on a thread), never a shell; one redacted log line (never the folder).
+pub fn open_gentle_shell_folder_with(cwd: Option<&str>, override_bin: Option<&std::ffi::OsStr>, path_var: &str) -> Result<(), String> {
+    let outcome = (|| {
+        let folder = folder_to_open(cwd)?;
+        let exe = gs_desktop_bin(override_bin, path_var).ok_or_else(|| GS_APP_MISSING.to_string())?;
+        let mut child = std::process::Command::new(exe).args(gs_open_args(&folder))
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
+            .spawn().map_err(|_| GS_LAUNCH_FAILED.to_string())?;
+        std::thread::spawn(move || { let _ = child.wait(); });
+        Ok(())
+    })();
+    let word = match &outcome { Ok(()) => "spawned", Err(r) if r == GS_FOLDER_UNKNOWN => "unknown_folder", Err(r) if r == GS_FOLDER_GONE => "folder_gone", Err(r) if r == GS_APP_MISSING => "no_app", Err(_) => "failed" };
+    eprintln!("island: gentle-shell folder open: {word}");
+    outcome
+}
+/// The host entry: reads the override and PATH itself.
+pub fn open_gentle_shell_folder(cwd: Option<&str>) -> Result<(), String> {
+    let path_var = std::env::var("PATH").unwrap_or_default();
+    open_gentle_shell_folder_with(cwd, std::env::var_os(GS_DESKTOP_ENV).as_deref(), &path_var)
 }
 
 // ---------------------------------------------------------------------------

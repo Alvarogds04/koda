@@ -793,6 +793,7 @@ mod tests {
             // S4/T2: the wire text of an `attention` notice; none on a `settled` frame.
             title: None,
             detail: None,
+            cwd: None,
         };
         let other = crate::protocol::Message {
             id: Some("event-2".into()),
