@@ -31,8 +31,22 @@ prefix never appears in a log line or an error. An HTTP 403 means the server was
 | Variable | Meaning and default |
 | --- | --- |
 | `KODA_GS_WEB_URL` | Full URL **including** the secret prefix: `http://127.0.0.1:<port>/<prefix>`. A tailscale-serve `https://<machine>.<tailnet>.ts.net/<prefix>` URL is also accepted (its own Host name). When absent, the state dir is read instead. |
-| `XDG_STATE_HOME` / `HOME` | Fallback resolution: `<state>/web.json` (`enabled: true`, `port`) and `<state>/web-prefix` (owner-only 0600) under `gentle-shell-server/`. |
+| `XDG_STATE_HOME` / `HOME` | Fallback resolution: `<state>/web.json` (`enabled: true`, `port`) and `<state>/web-prefix` (owner-only 0600) under `gentle-shell-server/`; re-read before every request that carries the prefix (see below). |
 | `KODA_SOCKET_DIR` / `KODA_DESKTOP_SOCKET` | Same island endpoint settings as `apps/desktop-pi` and `apps/desktop-harness` (`<runtime>/p-XXXXXX/s` or its `endpoint.json` handoff). Resolved on every island connection. |
+
+## State re-read before every request that carries the prefix (state-dir source)
+
+Before every SSE connect/reconnect and island answer POST the daemon re-reads the state dir
+(`web.json` + `web-prefix`) and uses the CURRENT port and prefix (a rebound server on a new port is
+followed). `web.json` carries only `{enabled, port}` (no pid or owner field), so liveness is the
+server's own local endpoint in that state dir: `server.sock` on Unix (removed on clean exit, refuses a
+connect when stale) or `server.port` + loopback TCP on Windows; the probe sends no bytes and never
+the prefix. If the state says Gentle Shell is not running (missing/invalid state or no live endpoint)
+the daemon does not send the prefix: it logs a redacted line and retries on the 1..30 s backoff.
+
+**Residual risk:** an explicit `KODA_GS_WEB_URL` keeps the old behaviour (resolved once, never
+re-checked, so another process taking that port would receive the prefix on reconnect); there is a
+small check-to-request window, and `GsAnswerer`'s internal 502 retries reuse the last refreshed port.
 
 ## What it reads and sends
 

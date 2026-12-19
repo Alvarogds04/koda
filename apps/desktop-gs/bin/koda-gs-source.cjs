@@ -3,7 +3,7 @@
 // Long-lived Gentle Shell source for the Koda island (AVISOS-03 T2 read side + T3 answer side).
 // Loopback only: it never forges Tailscale-User-Login; it reads with GET and posts an answer only when the
 // island answers a question this producer asked.
-const { resolveWebConfig } = require('../src/config.cjs');
+const { resolveWebConfig, refreshWeb } = require('../src/config.cjs');
 const { resolveConfig } = require('../../desktop-harness/src/config.cjs');
 const { GsProducer } = require('../src/producer.cjs');
 const { GsAnswerer } = require('../src/answer.cjs');
@@ -34,9 +34,15 @@ function main() {
       } catch { return undefined; }
     },
   };
-  const producer = new GsProducer({ web, island, log });
+  // Before every request that carries the prefix, re-read the Gentle Shell state (source=state):
+  // current port/prefix, or false when Gentle Shell is not running (nothing is sent).
+  const refresh = () => refreshWeb(web);
+  const producer = new GsProducer({ web, island, log, refresh });
   const answerer = new GsAnswerer({ web, log });
-  producer.onAnswer((payload, meta) => answerer.handle(payload, meta));
+  producer.onAnswer(async (payload, meta) => {
+    if (!(await refresh())) { log(`answer for ${payload?.id} not sent: Gentle Shell is not running`); return { status: 'refused' }; }
+    return answerer.handle(payload, meta);
+  });
   producer.start();
   log(`watching Gentle Shell web at ${web.hostname}:${web.port} (prefix redacted, source=${web.source})`);
   const shutdown = () => { producer.stop(); process.exit(0); };

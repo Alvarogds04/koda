@@ -2,11 +2,13 @@
 // Gentle Shell web config: loopback base URL + secret web prefix (RESULT.md §2-3).
 // Resolution never logs or echoes the prefix; every error is a fixed string.
 const fs = require('node:fs');
+const net = require('node:net');
 const path = require('node:path');
 
 const PREFIX_RE = /^[0-9a-f]{64}$/;
 const STATE_SUBDIR = 'gentle-shell-server';
 const MAX_FILE = 4096;
+const ENDPOINT_PROBE_MS = 1000;
 
 // KODA_GS_WEB_URL is the full URL INCLUDING the secret prefix: http://127.0.0.1:PORT/<prefix>
 // (or a tailscale serve https URL, where tailscale adds the identity the server asks for).
@@ -73,4 +75,42 @@ function resolveWebConfig(env = process.env, deps = {}) {
   return { protocol: 'http:', hostname: '127.0.0.1', port, prefix, hostHeader: `127.0.0.1:${port}`, source: 'state' };
 }
 
-module.exports = { resolveWebConfig, parseWebUrl, parsePrefix, stateDir };
+// web.json carries only {enabled, port} (no pid or owner field in the Gentle Shell server source), so
+// the best liveness signal is the server's own local endpoint in the same state dir: server.sock on
+// Unix (removed on clean exit; a stale file refuses a connect) or server.port + loopback TCP on
+// Windows. The probe sends no bytes and never carries the prefix.
+function endpointAlive(dir, platform = process.platform) {
+  return new Promise(resolve => {
+    let target;
+    try {
+      if (platform === 'win32') {
+        const record = JSON.parse(fs.readFileSync(path.join(dir, 'server.port'), 'utf8'));
+        if (!Number.isSafeInteger(record?.port) || record.port < 1 || record.port > 65535) return resolve(false);
+        target = { host: '127.0.0.1', port: record.port };
+      } else {
+        const file = path.join(dir, 'server.sock');
+        if (!fs.lstatSync(file).isSocket()) return resolve(false);
+        target = { path: file };
+      }
+    } catch { resolve(false); return; }
+    let settled = false;
+    const socket = net.connect(target);
+    const done = ok => { if (!settled) { settled = true; socket.destroy(); resolve(ok); } };
+    socket.setTimeout(ENDPOINT_PROBE_MS, () => done(false));
+    socket.once('connect', () => done(true)).once('error', () => done(false));
+  });
+}
+
+// Called by GsProducer/GsSource before every request that carries the prefix: updates `web` in place
+// with the CURRENT port/prefix and returns it, or null when the state says Gentle Shell is not running
+// (missing/invalid state or no live local endpoint) so no request is sent. An explicit KODA_GS_WEB_URL
+// is returned unchanged without touching the state dir (see README).
+async function refreshWeb(web, env = process.env, deps = {}) {
+  let next;
+  try { next = resolveWebConfig(env, deps); } catch { return null; }
+  if (next.source === 'state' && !(await endpointAlive(stateDir(env), deps.platform))) return null;
+  Object.assign(web, next);
+  return next;
+}
+
+module.exports = { resolveWebConfig, refreshWeb, parseWebUrl, parsePrefix, stateDir };

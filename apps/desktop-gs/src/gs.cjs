@@ -66,8 +66,8 @@ function failureMessage(label, status, detail) {
 }
 
 class GsSource {
-  constructor({ web, handlers = {}, clock = REAL_CLOCK, log = () => {}, readTimeoutMs = READ_TIMEOUT_MS, backoffMs = BACKOFF_MS }) {
-    Object.assign(this, { web, handlers, clock, log, readTimeoutMs, backoffMs });
+  constructor({ web, handlers = {}, clock = REAL_CLOCK, log = () => {}, readTimeoutMs = READ_TIMEOUT_MS, backoffMs = BACKOFF_MS, refresh = undefined }) {
+    Object.assign(this, { web, handlers, clock, log, readTimeoutMs, backoffMs, refresh });
     this.sessions = new Map();
     this.events = undefined;
     this.stopped = true;
@@ -104,13 +104,34 @@ class GsSource {
     return delay;
   }
 
+  // Before a connection attempt that carries the prefix, the caller's refresher re-reads the state
+  // dir (source='state'), updates this.web in place and resolves false when Gentle Shell is not
+  // running: then no request is sent and the caller backs off. Without a refresher (an explicit
+  // KODA_GS_WEB_URL) behaviour is unchanged.
+  attempt(label, retry, again, connect) {
+    if (typeof this.refresh !== 'function') { connect(); return; }
+    Promise.resolve(this.refresh()).then(live => {
+      if (this.stopped) return;
+      if (live) { connect(); return; }
+      this.report(`${label}: Gentle Shell is not running in the state dir; not connecting, retrying later`);
+      this.schedule(retry, again);
+    }, () => {
+      if (this.stopped) return;
+      this.report(`${label}: Gentle Shell state is unreadable; not connecting, retrying later`);
+      this.schedule(retry, again);
+    });
+  }
+
   openEvents() {
     const events = this.events;
     if (this.stopped || !events) return;
-    events.stream = this.requestSse(`/${this.web.prefix}/api/events`, 'events', {
-      onOpen: () => { events.attempts = 0; },
-      onEvent: (name, data) => { if (name === 'machines') this.handleMachines(data); },
-      onClose: () => { if (this.stopped || this.events !== events) return; this.schedule(events, () => this.openEvents()); },
+    this.attempt('events', events, () => this.openEvents(), () => {
+      if (this.stopped || this.events !== events) return;
+      events.stream = this.requestSse(`/${this.web.prefix}/api/events`, 'events', {
+        onOpen: () => { events.attempts = 0; },
+        onEvent: (name, data) => { if (name === 'machines') this.handleMachines(data); },
+        onClose: () => { if (this.stopped || this.events !== events) return; this.schedule(events, () => this.openEvents()); },
+      });
     });
   }
 
@@ -211,13 +232,17 @@ class GsSource {
     if (entry.sub) return;
     const sub = { attempts: 0, timer: undefined, stream: undefined, ended: false };
     entry.sub = sub;
+    const active = () => !this.stopped && !sub.ended && entry.sub === sub && this.sessions.get(entry.key) === entry;
     const open = () => {
-      if (this.stopped || sub.ended || entry.sub !== sub || this.sessions.get(entry.key) !== entry) return;
-      const query = `machine=${encodeURIComponent(entry.machine)}&session=${encodeURIComponent(entry.session)}`;
-      sub.stream = this.requestSse(`/${this.web.prefix}/api/session?${query}`, 'session', {
-        onOpen: () => { sub.attempts = 0; },
-        onEvent: (name, data) => this.handleSessionEvent(entry, sub, name, data),
-        onClose: () => { if (this.stopped || sub.ended || entry.sub !== sub) return; this.schedule(sub, open); },
+      if (!active()) return;
+      this.attempt('session', sub, open, () => {
+        if (!active()) return;
+        const query = `machine=${encodeURIComponent(entry.machine)}&session=${encodeURIComponent(entry.session)}`;
+        sub.stream = this.requestSse(`/${this.web.prefix}/api/session?${query}`, 'session', {
+          onOpen: () => { sub.attempts = 0; },
+          onEvent: (name, data) => this.handleSessionEvent(entry, sub, name, data),
+          onClose: () => { if (this.stopped || sub.ended || entry.sub !== sub) return; this.schedule(sub, open); },
+        });
       });
     };
     open();

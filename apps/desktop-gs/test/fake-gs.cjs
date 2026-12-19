@@ -72,14 +72,18 @@ async function fakeGs(t, { prefix = 'a'.repeat(64), forbid = false } = {}) {
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const port = server.address().port;
-  t.after(() => new Promise(resolve => {
+  let stopped = false;
+  const stop = () => new Promise(resolve => {
+    if (stopped) { resolve(); return; }
+    stopped = true;
     for (const res of eventsStreams) res.destroy();
     for (const set of sessionStreams.values()) for (const res of set) res.destroy();
     for (const item of held) item.res.destroy();
-    server.close(resolve);
-  }));
+    server.close(() => resolve());
+  });
+  t.after(stop);
   return {
-    prefix, port, requests, posts,
+    prefix, port, requests, posts, stop,
     baseUrl: `http://127.0.0.1:${port}/${prefix}`,
     eventsConnections: () => requests.filter(r => r.pathname === `/${prefix}/api/events`).length,
     sessionRequests: () => requests.filter(r => r.pathname === `/${prefix}/api/session`),

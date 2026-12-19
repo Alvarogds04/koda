@@ -55,15 +55,15 @@ function islandRequest(question) {
 }
 
 class GsProducer {
-  constructor({ web, island, clock = { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout }, log = () => {}, readTimeoutMs } = {}) {
-    Object.assign(this, { web, island, clock, log });
+  constructor({ web, island, clock = { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout }, log = () => {}, readTimeoutMs, refresh } = {}) {
+    Object.assign(this, { web, island, clock, log, refresh });
     this.answerHandlers = [];
     this.sessions = new Map();
     this.pendingClears = new Map();
     this.queue = [];
     this.inflight = null;
     this.stopped = false;
-    this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), handlers: {
+    this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), ...(refresh ? { refresh } : {}), handlers: {
       sessionWaiting: entry => this.onSessionWaiting(entry),
       sessionGone: entry => this.onSessionGone(entry),
       question: (entry, question) => this.onQuestion(entry, question),
