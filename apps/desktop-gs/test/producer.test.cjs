@@ -412,3 +412,40 @@ test('island without the QP/1 question lane: attention still lands, question dro
   assert.equal(gs.requests.every(request => request.method === 'GET'), true);
   assert.equal(logs.some(line => line.includes(PREFIX)), false);
 });
+
+test('select options whose labels differ only past the 60-char cutoff stay distinguishable (tail kept, never identical)', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  const long = suffix => `${'x'.repeat(70)} ${suffix}`;
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog(Q1, 'select', { title: 'Run command?', options: [long('read'), long('write')] }));
+  const question = await questionPromise;
+  const labels = question.options.map(option => option.label);
+  assert.equal(question.options.length, 2);
+  assert.deepEqual(question.options.map(option => option.value), ['opt-0', 'opt-1']);
+  assert.notEqual(labels[0], labels[1], 'truncated labels never collide');
+  assert.equal(labels.every(label => [...label].length <= 60), true);
+  assert.match(labels[0], /read$/); assert.match(labels[1], /write$/);
+});
+
+test('select options that collapse to the same label are not offered on the island: redacted log, no question frame', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, logs } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  const ambiguous = [dialog(Q1, 'select', { title: 'Run command?', options: ['Allow\u0007 once', 'Allow  once'] })];
+  gs.session(MACHINE_ID, SESSION, 'record', ambiguous[0]);
+  await waitFor(() => logs.some(line => /not offered/.test(line)));
+  assert.equal(receiver.count('question'), 0, 'the island is not offered an unanswerable choice');
+  assert.equal(logs.join('\n').includes('Allow'), false, 'the log line carries no option text');
+  gs.session(MACHINE_ID, SESSION, 'snapshot', { questions: ambiguous });
+  await tick(60);
+  assert.equal(receiver.count('question'), 0);
+  assert.equal(logs.filter(line => /not offered/.test(line)).length, 1, 'a resync never offers or logs it again');
+});

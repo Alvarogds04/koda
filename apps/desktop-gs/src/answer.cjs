@@ -42,8 +42,8 @@ const wait = (clock, ms) => new Promise(resolve => { clock.setTimer(resolve, ms)
 
 class GsAnswerer {
   constructor({ web, clock = REAL_CLOCK, log = () => {}, postTimeoutMs = POST_TIMEOUT_MS,
-    snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS, retryBackoffMs = RETRY_BACKOFF_MS }) {
-    Object.assign(this, { web, clock, log, postTimeoutMs, snapshotTimeoutMs, retryBackoffMs });
+    snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS, retryBackoffMs = RETRY_BACKOFF_MS, refresh = undefined }) {
+    Object.assign(this, { web, clock, log, postTimeoutMs, snapshotTimeoutMs, retryBackoffMs, refresh });
     this.queues = new Map();
     this.seen = new Set();
   }
@@ -69,11 +69,30 @@ class GsAnswerer {
     return run;
   }
 
+  // Before every request carrying the prefix: refresh() re-reads GS state (updating `web` in place) or null/false.
+  async live() {
+    if (typeof this.refresh !== 'function') return true;
+    try { return Boolean(await this.refresh()); } catch { return false; }
+  }
+
+  // The answer stays pending: one redacted diagnostic line, then wait one backoff step (capped).
+  async pause(payload, probes) {
+    if (probes === 0) this.report(`answer for ${payload.id}: Gentle Shell is not running; not sent yet`);
+    await wait(this.clock, this.retryBackoffMs[Math.min(probes, this.retryBackoffMs.length - 1)]);
+  }
+
   async deliver(payload, request, meta) {
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0, probes = 0; ;) {
       if (Number.isSafeInteger(meta?.deadline) && this.clock.now() >= meta.deadline) {
         this.report(`answer for ${payload.id} arrived after the dialog expired; not sent`);
         return { status: 'expired' };
+      }
+      // Before EVERY request (initial POST, recovery GET, retry POST): when the probe says Gentle Shell
+      // is not running, nothing is sent and the pending answer is retried on the backoff.
+      if (!(await this.live())) {
+        await this.pause(payload, probes);
+        probes += 1;
+        continue;
       }
       const outcome = await this.post(request);
       if (outcome.status === 'applied') return { status: 'applied' };
@@ -83,16 +102,23 @@ class GsAnswerer {
         return { status: 'refused' };
       }
       // HTTP 502 or timeout: outcome unknown. Re-read /api/session before any retry (RESULT.md §4).
-      const pending = await this.stillPending(payload);
+      const live = await this.live();
+      const pending = live ? await this.stillPending(payload) : null;
       if (pending === false) {
         this.report(`answer for ${payload.id}: Gentle Shell answered ${outcome.reason} but the dialog is gone; treated as answered`);
         return { status: 'answered' };
       }
-      if (pending === null || attempt >= this.retryBackoffMs.length) {
+      if (!live) {
+        await this.pause(payload, probes);
+        probes += 1;
+        continue;
+      }
+      if (attempt >= this.retryBackoffMs.length || pending === null) {
         this.report(`answer for ${payload.id}: outcome unknown (${outcome.reason}); not retrying`);
         return { status: 'unknown' };
       }
       await wait(this.clock, this.retryBackoffMs[attempt]);
+      attempt += 1;
     }
   }
 

@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { GsAnswerer, buildRequest, POST_TIMEOUT_MS } = require('../src/answer.cjs');
@@ -188,6 +189,62 @@ test('deadline: an answer handed over after the dialog timeout is not posted at 
   assert.deepEqual(outcome, { status: 'expired' });
   assert.equal(gs.posts.length, 0);
   assert.match(logs[0], /after the dialog expired/);
+});
+
+async function imposterOn(t, port) {
+  const seen = [];
+  const server = http.createServer((req, res) => { seen.push(req.url); res.writeHead(404); res.end(); });
+  await new Promise(r => server.listen(port, '127.0.0.1', r));
+  t.after(() => new Promise(r => server.close(r)));
+  return seen;
+}
+
+test('refresh before every request: an imposter on the GS port never gets the prefix, GET or retry POST', async t => {
+  const gs1 = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), logs = [];
+  const web = webOf(gs1); let calls = 0, back = false, target = gs1;
+  const refresh = () => { calls += 1; if (calls > 1 && !back) return null; Object.assign(web, webOf(target)); return web; };
+  gs1.setQuestions(MACHINE_ID, SESSION, [selectDialog()]);
+  gs1.script(ANSWER, [{ status: 502, body: { error: 'the machine did not answer' }, apply: false }]);
+  const done = new GsAnswerer({ web, clock: fake.clock, log: line => logs.push(line), refresh }).handle(payload());
+  await waitFor(() => gs1.posts.length === 1);
+  await gs1.stop(); const seen = await imposterOn(t, gs1.port);
+  await waitFor(() => fake.pendingMs().includes(1000));
+  fake.fire(1000); await waitFor(() => fake.pendingMs().includes(2000));
+  assert.equal(gs1.sessionRequests().length, 0, 'no recovery GET while the probe fails');
+  const gs2 = await fakeGs(t, { prefix: PREFIX }); target = gs2; back = true;
+  fake.fire(2000);
+  assert.deepEqual(await done, { status: 'applied' });
+  assert.equal(gs1.posts.length, 1, 'the retry POST never went to the old port');
+  assert.deepEqual(gs2.posts[0].body, { machine: MACHINE_ID, session: SESSION, id: Q1, value: 'Beta' });
+  assert.deepEqual(seen, [], 'the imposter never received the prefix or the answer body');
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('transient probe failure: nothing is sent while the probe fails, the answer is delivered, not dropped', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), logs = [];
+  const web = webOf(gs); let probes = 0;
+  const refresh = () => (++probes < 3 ? null : web);
+  const done = new GsAnswerer({ web, clock: fake.clock, log: line => logs.push(line), refresh }).handle(payload());
+  await waitFor(() => fake.pendingMs().includes(1000));
+  assert.equal(gs.posts.length, 0, 'no POST while the probe fails');
+  fake.fire(1000); await waitFor(() => fake.pendingMs().includes(2000));
+  assert.equal(gs.posts.length, 0);
+  fake.fire(2000);
+  assert.deepEqual(await done, { status: 'applied' });
+  assert.equal(gs.posts.length, 1);
+  assert.match(logs[0], /not running; not sent yet/);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('probe failures stop at the dialog deadline: expired, nothing sent', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), logs = [], timers = []; let now = 0;
+  const clock = { now: () => now, setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => {} };
+  const done = new GsAnswerer({ web: webOf(gs), clock, log: line => logs.push(line), refresh: () => null }).handle(payload(), { deadline: 2500 });
+  await waitFor(() => timers.length === 1); now = 1000; timers.shift().fn();
+  await waitFor(() => timers.length === 1); now = 2500; timers.shift().fn();
+  assert.deepEqual(await done, { status: 'expired' });
+  assert.equal(gs.posts.length, 0);
+  assert.match(logs.at(-1), /expired/);
 });
 
 function cwdFixture(t) {

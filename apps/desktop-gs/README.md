@@ -36,7 +36,7 @@ prefix never appears in a log line or an error. An HTTP 403 means the server was
 
 ## State re-read before every request that carries the prefix (state-dir source)
 
-Before every SSE connect/reconnect and island answer POST the daemon re-reads the state dir
+Before every SSE connect/reconnect and every island answer POST, retry POST and recovery GET /api/session the daemon re-reads the state dir
 (`web.json` + `web-prefix`) and uses the CURRENT port and prefix (a rebound server on a new port is
 followed). `web.json` carries only `{enabled, port}` (no pid or owner field), so liveness is the
 server's own local endpoint in that state dir: `server.sock` on Unix (removed on clean exit, refuses a
@@ -46,7 +46,7 @@ the daemon does not send the prefix: it logs a redacted line and retries on the 
 
 **Residual risk:** an explicit `KODA_GS_WEB_URL` keeps the old behaviour (resolved once, never
 re-checked, so another process taking that port would receive the prefix on reconnect); there is a
-small check-to-request window, and `GsAnswerer`'s internal 502 retries reuse the last refreshed port.
+small check-to-request window. The answer side awaits the same refresher before every POST, retry POST and recovery GET: when Gentle Shell is not running nothing is sent and the pending answer is retried until the dialog deadline (never dropped on a transient probe failure).
 
 ## What it reads and sends
 
@@ -59,7 +59,8 @@ small check-to-request window, and `GsAnswerer`'s internal 502 retries reuse the
   and other fire-and-forget records are ignored), `resolved` and `ended`. Every reconnect resyncs from
   `snapshot.questions`; a question is emitted once per `(machine, session, question id)`.
 - Frames to the island (`agent: gentle-shell`): `question` (select options become wire tokens `opt-N` with the
-  GS label; `confirm` becomes an Allow/Deny card; `input`/`editor` are free text; a select with fewer than 2 or
+  GS label, colliding truncated labels keep their tail or get an index suffix, identical-label options are not
+  offered; `confirm` becomes an Allow/Deny card; `input`/`editor` are free text; a select with fewer than 2 or
   more than 4 options is offered as free text listing them), `question_cancel` when GS resolves/ends the
   dialog elsewhere, `attention_clear` when the session stops waiting. An `attention_clear` is retried with
   the same 1..30 s backoff until the island accepts it (one pending clear per session key, at most 256,

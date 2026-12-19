@@ -38,11 +38,9 @@ function main() {
   // current port/prefix, or false when Gentle Shell is not running (nothing is sent).
   const refresh = () => refreshWeb(web);
   const producer = new GsProducer({ web, island, log, refresh });
-  const answerer = new GsAnswerer({ web, log });
-  producer.onAnswer(async (payload, meta) => {
-    if (!(await refresh())) { log(`answer for ${payload?.id} not sent: Gentle Shell is not running`); return { status: 'refused' }; }
-    return answerer.handle(payload, meta);
-  });
+  // The answerer awaits the same refresh before every POST/retry/recovery GET and retries when GS is down.
+  const answerer = new GsAnswerer({ web, log, refresh });
+  producer.onAnswer((payload, meta) => answerer.handle(payload, meta));
   producer.start();
   log(`watching Gentle Shell web at ${web.hostname}:${web.port} (prefix redacted, source=${web.source})`);
   const shutdown = () => { producer.stop(); process.exit(0); };

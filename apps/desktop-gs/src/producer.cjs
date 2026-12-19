@@ -20,6 +20,27 @@ const clean = (value, max) => {
   const chars = [...text];
   return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
 };
+// Middle truncation keeps the tail, where options sharing a long prefix usually differ.
+const middle = (value, max) => {
+  const chars = [...String(value ?? '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim()];
+  if (chars.length <= max) return chars.join('');
+  const head = Math.floor(max / 3);
+  return chars.slice(0, head).join('') + '…' + chars.slice(chars.length - (max - head - 1)).join('');
+};
+// Island labels for a 2..4 option select: truncated labels never collide (options that look identical
+// while posting different values) - keep the distinguishing tail, else append an index; identical text
+// the island cannot tell apart gives null (the question is left to Gentle Shell).
+function optionLabels(options) {
+  const unique = list => new Set(list).size === list.length;
+  const fallback = index => `Option ${index + 1}`;
+  const plain = options.map((option, index) => clean(option, 60) || fallback(index));
+  if (unique(plain)) return plain;
+  const middled = options.map((option, index) => middle(option, 60) || fallback(index));
+  if (unique(middled)) return middled;
+  const full = options.map((option, index) => clean(option, 400) || fallback(index));
+  if (!unique(full)) return null;
+  return plain.map((label, index) => `${clean(label, 55)} (${index + 1})`);
+}
 // QP/1 project id: sha256 of the real cwd, else of the reported path (remote machine), else of the session key.
 const projectOf = session => {
   if (typeof session.cwd === 'string' && session.cwd.length > 0) {
@@ -44,9 +65,11 @@ function islandRequest(question) {
   }
   if (question.kind === 'select' || question.kind === 'permission') {
     if (question.options.length >= 2 && question.options.length <= 4) {
+      const labels = optionLabels(question.options);
+      if (labels === null) return null;
       return { kind: 'question', text: title, allowFreeText: false, timeoutMs,
         options: question.options.map((option, index) => ({ value: `opt-${index}`,
-          label: clean(option, 60) || `Option ${index + 1}`, description: '' })) };
+          label: labels[index], description: '' })) };
     }
     const listed = question.options.map((option, index) => `${index + 1}. ${clean(option, 40)}`).join(' ');
     return { kind: 'question', text: clean(`${title} — ${listed}`, 500) || title, options: [], allowFreeText: true, timeoutMs };
@@ -180,8 +203,14 @@ class GsProducer {
     const record = this.sessions.get(entry.key);
     if (!record || record.asked.has(question.id)) return; // one question per (session, id)
     if (!record.noticeDelivered) this.sendAttention(entry.key, record);
+    const request = islandRequest(question);
+    if (request === null) {
+      record.asked.set(question.id, { key: entry.key, id: question.id, state: 'done' });
+      this.note(`question ${question.id} not offered: its options cannot be told apart; answer it in Gentle Shell`);
+      return;
+    }
     const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
-      request: islandRequest(question), state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
+      request, state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
       expiresAt: question.timeout === null ? null : this.clock.now() + question.timeout, expiryTimer: undefined };
     if (ask.expiresAt !== null) ask.expiryTimer = this.clock.setTimer(() => this.onQuestionExpired(ask), question.timeout);
     record.asked.set(question.id, ask);
