@@ -10,7 +10,7 @@ const { redactText } = require('./redact.cjs');
 const ANSWER_PATH = '/api/answer', APPROVE_PATH = '/api/approve';
 const POST_TIMEOUT_MS = 10000, SNAPSHOT_TIMEOUT_MS = 10000;
 const RETRY_BACKOFF_MS = Object.freeze([1000, 2000]);
-const MAX_BODY_BYTES = 4096, MAX_SEEN = 512;
+const MAX_BODY_BYTES = 4096;
 const REAL_CLOCK = { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout };
 
 // Island answer payload -> exact GS request from RESULT.md §4: confirm -> /api/approve {confirmed};
@@ -50,6 +50,7 @@ class GsAnswerer {
   report(message) { this.log(redactText(message, [this.web.prefix])); }
 
   // Serialized per machine+session (one answer in flight); a repeated question id is never posted again.
+  // Posted keys are never evicted: a fixed cap let a long-running producer POST a repeated id again.
   handle(payload, meta = {}) {
     const request = buildRequest(payload);
     if (request === null) {
@@ -59,7 +60,6 @@ class GsAnswerer {
     const key = `${payload.machine}\u0000${payload.session}\u0000${payload.id}`;
     if (this.seen.has(key)) return Promise.resolve({ status: 'duplicate' });
     this.seen.add(key);
-    if (this.seen.size > MAX_SEEN) this.seen.delete(this.seen.values().next().value);
     const sessionKey = `${payload.machine}\u0000${payload.session}`;
     const previous = this.queues.get(sessionKey) ?? Promise.resolve();
     const run = previous.then(() => this.deliver(payload, request, meta), () => this.deliver(payload, request, meta));

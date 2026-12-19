@@ -166,6 +166,19 @@ test('serialization: one answer in flight per session, a repeated question id is
   assert.deepEqual(gs.posts.map(post => post.body.id), ['q-a', 'q-b']);
 });
 
+test('duplicate suppression survives more than 512 distinct question ids: the first id is never posted twice', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX });
+  const answerer = new GsAnswerer({ web: webOf(gs), clock: fakeClock().clock });
+  const answer = { type: 'option', value: 'Alpha', index: 0 };
+  for (let index = 0; index < 600; index++) {
+    assert.deepEqual(await answerer.handle(payload({ id: `q-${index}`, answer })), { status: 'applied' });
+  }
+  assert.equal(gs.posts.length, 600);
+  assert.deepEqual(await answerer.handle(payload({ id: 'q-0', answer })), { status: 'duplicate' });
+  await tick(30);
+  assert.equal(gs.posts.length, 600, 'a repeated question id is never posted twice');
+});
+
 test('deadline: an answer handed over after the dialog timeout is not posted at all', async t => {
   const gs = await fakeGs(t, { prefix: PREFIX });
   const clock = { now: () => 5000, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: id => clearTimeout(id) };

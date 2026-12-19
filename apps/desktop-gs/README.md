@@ -71,7 +71,8 @@ never a forged `Tailscale-User-Login`, prefix never logged):
   its first `snapshot` before any retry. If the dialog is no longer pending it is treated as answered;
   otherwise it retries at most twice (backoff 1000 ms then 2000 ms via the injectable clock) and then logs
   outcome unknown without retrying again.
-- Answers are serialized per machine+session (one in flight) and a repeated question id is never posted twice.
+- Answers are serialized per machine+session (one in flight) and a repeated question id is never posted twice:
+  the posted question keys are never evicted for the producer's lifetime.
 - A dialog's optional `timeout` is honoured: after it nothing is posted and the question is cleared (the
   island gets `question_cancel` with reason `expired`).
 
