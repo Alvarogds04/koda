@@ -12,7 +12,7 @@ const { displayFields, sessionToken } = require('../../desktop-harness/src/ident
 
 const AGENT = 'gentle-shell';
 const ATTENTION_TITLE = 'Gentle Shell te necesita';
-const DEFAULT_TIMEOUT_MS = 300000, MIN_TIMEOUT_MS = 30000, MAX_TIMEOUT_MS = 900000;
+const DEFAULT_TIMEOUT_MS = 300000, MIN_TIMEOUT_MS = 30000, MAX_TIMEOUT_MS = 900000, MAX_PENDING_CLEARS = 256;
 const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 const clean = (value, max) => {
@@ -59,6 +59,7 @@ class GsProducer {
     Object.assign(this, { web, island, clock, log });
     this.answerHandlers = [];
     this.sessions = new Map();
+    this.pendingClears = new Map();
     this.queue = [];
     this.inflight = null;
     this.stopped = false;
@@ -79,6 +80,8 @@ class GsProducer {
     for (const key of this.sessions.keys()) this.cancelSession(key);
     if (this.inflight) { const ask = this.inflight; this.inflight = null; ask.state = 'cancelled'; ask.cancel?.('cancelled'); }
     this.sessions.clear();
+    for (const clear of this.pendingClears.values()) if (clear.timer !== undefined) this.clock.clearTimer(clear.timer);
+    this.pendingClears.clear();
   }
   note(message) { this.log(message); }
   displayOf(entry) {
@@ -88,6 +91,8 @@ class GsProducer {
   onSessionWaiting(entry) {
     let record = this.sessions.get(entry.key);
     if (!record) {
+      // A new waiting episode supersedes any pending clear for this key so the new attention is not cleared.
+      this.cancelClear(entry.key);
       record = {
         key: entry.key, info: entry, noticeDelivered: false, noticeAttempts: 0, noticeTimer: undefined, noticePending: false,
         scope: scopeOf(entry), display: this.displayOf(entry), asked: new Map(),
@@ -111,9 +116,7 @@ class GsProducer {
         if (result.status === 'sent') {
           record.noticeDelivered = true;
           // Ended (or stop()) while the notice was in flight: the island now holds it, so clear it exactly once.
-          if (!this.sessions.has(key)) sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
-            project: record.scope.project, sessionId: record.scope.sessionId })
-            .then(clear => { if (clear.status === 'unavailable') this.note('island unavailable for notice'); });
+          if (!this.sessions.has(key)) this.requestClear(key, record.scope);
           return;
         }
         if (result.status !== 'unavailable') return;
@@ -131,9 +134,46 @@ class GsProducer {
     this.cancelSession(entry.key);
     this.sessions.delete(entry.key);
     if (!record.noticeDelivered) return;
+    this.requestClear(entry.key, record.scope);
+  }
+
+  // attention_clear for a session that stopped waiting: retried on the same 1..30 s backoff as notices until
+  // the island accepts it, dropped once the session waits again or the producer stops. One pending clear per
+  // session key, bounded to MAX_PENDING_CLEARS (oldest evicted first).
+  requestClear(key, scope) {
+    if (this.pendingClears.has(key)) return;
+    if (this.pendingClears.size >= MAX_PENDING_CLEARS) {
+      const oldest = this.pendingClears.keys().next().value;
+      const stale = this.pendingClears.get(oldest);
+      if (stale.timer !== undefined) this.clock.clearTimer(stale.timer);
+      this.pendingClears.delete(oldest);
+    }
+    const clear = { key, scope, attempts: 0, timer: undefined };
+    this.pendingClears.set(key, clear);
+    this.sendClear(clear);
+  }
+
+  sendClear(clear) {
+    if (this.pendingClears.get(clear.key) !== clear) return;
     sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
-      project: record.scope.project, sessionId: record.scope.sessionId })
-      .then(result => { if (result.status === 'unavailable') this.note('island unavailable for notice'); });
+      project: clear.scope.project, sessionId: clear.scope.sessionId })
+      .then(result => {
+        if (this.pendingClears.get(clear.key) !== clear) return;
+        if (result.status !== 'unavailable') { this.pendingClears.delete(clear.key); return; }
+        this.note('island unavailable for notice');
+        if (this.stopped) { this.pendingClears.delete(clear.key); return; }
+        if (clear.timer !== undefined) return;
+        const delay = BACKOFF_MS[Math.min(clear.attempts, BACKOFF_MS.length - 1)];
+        clear.attempts += 1;
+        clear.timer = this.clock.setTimer(() => { clear.timer = undefined; this.sendClear(clear); }, delay);
+      });
+  }
+
+  cancelClear(key) {
+    const clear = this.pendingClears.get(key);
+    if (!clear) return;
+    if (clear.timer !== undefined) this.clock.clearTimer(clear.timer);
+    this.pendingClears.delete(key);
   }
 
   onQuestion(entry, question) {

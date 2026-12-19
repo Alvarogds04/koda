@@ -38,15 +38,19 @@ prefix never appears in a log line or an error. An HTTP 403 means the server was
 
 - `GET /<prefix>/api/events` (SSE `machines`): a `waiting` session is «te necesita». It sends one `attention`
   notice per waiting session (title `Gentle Shell te necesita`, no question detail) and opens
-  `GET /<prefix>/api/session?machine=&session=` (SSE) for that session only.
+  `GET /<prefix>/api/session?machine=&session=` (SSE) for that session only. An `attention` counts as sent
+  only after its socket write succeeds; a receiver that closes right after `READY` is treated as unavailable
+  and the notice is retried.
 - Session SSE: `snapshot.questions` and dialog `record`s (`select`/`confirm`/`input`/`editor` only; `notify`
   and other fire-and-forget records are ignored), `resolved` and `ended`. Every reconnect resyncs from
   `snapshot.questions`; a question is emitted once per `(machine, session, question id)`.
 - Frames to the island (`agent: gentle-shell`): `question` (select options become wire tokens `opt-N` with the
   GS label; `confirm` becomes an Allow/Deny card; `input`/`editor` are free text; a select with fewer than 2 or
   more than 4 options is offered as free text listing them), `question_cancel` when GS resolves/ends the
-  dialog elsewhere, `attention_clear` when the session stops waiting. One island question is in flight at a
-  time (the island keeps one global slot); the rest wait in order.
+  dialog elsewhere, `attention_clear` when the session stops waiting. An `attention_clear` is retried with
+  the same 1..30 s backoff until the island accepts it (one pending clear per session key, at most 256,
+  oldest evicted first); it is dropped if the session starts waiting again before it lands or the producer
+  stops. One island question is in flight at a time (the island keeps one global slot); the rest wait in order.
 - Reconnect backoff for both SSE streams: 1, 2, 4, 8, 16, 30 s (capped), reset after a 200 response. The
   SSE idle timeout is 30 s, above Gentle Shell's 15 s `: keep-alive`.
 - Bot vs session identity is **not** in the Gentle Shell web payloads; it is never invented here.

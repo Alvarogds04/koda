@@ -57,7 +57,7 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, clo
       done({ status });
       writeLater(socket, last ?? null, clock);
     };
-    const arm = () => { stopTimer(); timer = clock.setTimer(() => finish('unavailable'), CONNECT_TIMEOUT_MS); };
+    const arm = (ms = CONNECT_TIMEOUT_MS) => { stopTimer(); timer = clock.setTimer(() => finish('unavailable'), ms); };
     const noticeLine = () => {
       const at = clock.now();
       const base = { v: 1, type: kind, project, sessionId, at };
@@ -96,7 +96,17 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, clo
       if (stage !== 'ready' || line !== READY) { finish('unavailable'); return; }
       stopTimer();
       const payload = noticeLine();
-      finish(payload === null ? 'invalid_request' : 'sent', payload);
+      if (payload === null) { finish('invalid_request'); return; }
+      // `sent` only once the write callback succeeds on a live connection: a receiver that dies right after
+      // READY must surface `unavailable` so the producer retries instead of dropping the notice.
+      try {
+        socket.write(payload, error => {
+          if (settled) return;
+          if (error || socket.destroyed || socket.errored) { finish('unavailable'); return; }
+          finish('sent');
+        });
+      } catch { finish('unavailable'); return; }
+      if (!settled) arm(500);
     });
   });
 }

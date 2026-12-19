@@ -28,9 +28,9 @@ const machinesPayload = (cwd, state = 'waiting') => [{ id: MACHINE_ID, name: MAC
   lastSeen: 1797602619465, sessions: [sessionPayload(cwd, state)] }];
 const dialog = (id, method, extra = {}) => ({ type: 'extension_ui_request', id, method, title: 'T', ...extra });
 
-async function startProducer(t, { forbid = false, refuseQuestions = false } = {}) {
+async function startProducer(t, { forbid = false, refuseQuestions = false, dropReady = 0 } = {}) {
   const gs = await fakeGs(t, { prefix: PREFIX, forbid });
-  const receiver = await fakeReceiver(t, { refuseQuestions });
+  const receiver = await fakeReceiver(t, { refuseQuestions, dropReady });
   const fake = fakeClock();
   const logs = [];
   let islandUp = true;
@@ -327,6 +327,75 @@ test('attention in flight when the session stops waiting or the producer stops: 
     assert.equal(clears[0].sessionId, `this-${SESSION}`);
     assert.equal(island.frames.filter(frame => frame.type === 'attention').length, 1);
   }
+});
+
+test('receiver drops right after READY: the notice is not sent, the producer retries and delivers it once healthy', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, fake, logs } = await startProducer(t, { dropReady: 1 });
+  gs.machines(machinesPayload(cwd));
+  await waitFor(() => logs.some(line => /island unavailable for notice/.test(line)));
+  assert.equal(receiver.count('attention'), 0, 'the dropped connection never received the notice');
+  assert.equal(fake.pendingMs().includes(1000), true, 'notice retry after 1000 ms');
+  const delivered = receiver.next('attention');
+  fake.fire(1000);
+  const attention = await delivered;
+  assert.equal(attention.title, 'Gentle Shell te necesita');
+  assert.equal(attention.sessionId, `this-${SESSION}`);
+  await tick(40);
+  assert.equal(receiver.count('attention'), 1, 'delivered exactly once once the receiver is healthy');
+  assert.deepEqual(fake.pendingMs().filter(ms => [1000, 2000, 4000, 8000, 16000].includes(ms)), [], 'no retry once delivered');
+});
+
+test('island unavailable when the session stops waiting: the clear is retried and arrives exactly once when it returns', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, fake, logs, setIsland } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  setIsland(false);
+  gs.machines(machinesPayload(cwd, 'idle'));
+  await waitFor(() => !gs.hasSession(KEY));
+  await waitFor(() => logs.some(line => /island unavailable for notice/.test(line)));
+  assert.equal(receiver.count('attention_clear'), 0);
+  assert.equal(fake.pendingMs().includes(1000), true, 'clear retry after 1000 ms');
+  fake.fire(1000);
+  await waitFor(() => fake.pendingMs().includes(2000));
+  setIsland(true);
+  fake.fire(2000);
+  await waitFor(() => receiver.count('attention_clear') === 1);
+  await tick(60);
+  assert.equal(receiver.count('attention_clear'), 1, 'clear arrives exactly once');
+  const clear = receiver.frames.find(frame => frame.type === 'attention_clear');
+  assert.equal(clear.sessionId, `this-${SESSION}`);
+  assert.equal(clear.project, createHash('sha256').update(fs.realpathSync(cwd)).digest('hex'));
+  assert.deepEqual(fake.pendingMs().filter(ms => [1000, 2000, 4000, 8000, 16000].includes(ms)), [], 'no retry once cleared');
+});
+
+test('session waits again before a pending clear lands: no stale clear, the new attention stays', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, fake, logs, setIsland } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  setIsland(false);
+  gs.machines(machinesPayload(cwd, 'idle'));
+  await waitFor(() => !gs.hasSession(KEY));
+  await waitFor(() => logs.some(line => /island unavailable for notice/.test(line)));
+  assert.equal(fake.pendingMs().includes(1000), true, 'pending clear waits for its retry');
+  setIsland(true);
+  const secondAttention = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  assert.equal((await secondAttention).type, 'attention');
+  await tick(60);
+  assert.equal(receiver.count('attention'), 2);
+  assert.equal(receiver.count('attention_clear'), 0, 'no stale clear after the session waits again');
+  assert.deepEqual(fake.pendingMs().filter(ms => [1000, 2000, 4000, 8000, 16000].includes(ms)), [], 'the pending clear retry is cancelled');
+  fake.fire(1000);
+  await tick(60);
+  assert.equal(receiver.count('attention_clear'), 0, 'a cancelled clear never arrives later');
+  assert.equal(receiver.count('attention'), 2);
 });
 
 test('island without the QP/1 question lane: attention still lands, question dropped with a fixed diagnostic', async t => {
