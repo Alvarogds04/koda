@@ -32,9 +32,11 @@ async function startProducer(t, { forbid = false, refuseQuestions = false } = {}
   const receiver = await fakeReceiver(t, { refuseQuestions });
   const fake = fakeClock();
   const logs = [];
+  let islandUp = true;
+  const setIsland = up => { islandUp = up; };
   const producer = new GsProducer({
     web: resolveWebConfig({ KODA_GS_WEB_URL: gs.baseUrl }),
-    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) },
+    island: { platform: process.platform, resolve: () => islandUp && ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) },
     clock: fake.clock, log: line => logs.push(line),
   });
   const answers = [];
@@ -42,7 +44,7 @@ async function startProducer(t, { forbid = false, refuseQuestions = false } = {}
   t.after(() => producer.stop());
   producer.start();
   await waitFor(() => gs.eventsConnections() === 1);
-  return { gs, receiver, fake, logs, producer, answers };
+  return { gs, receiver, fake, logs, producer, answers, setIsland };
 }
 
 test('waiting session: exact attention frame, session SSE question, answer hook, resolved, attention_clear; GS only sees GETs', async t => {
@@ -212,6 +214,75 @@ test('reconnect: one attention and one question per (session, id); a fresh snaps
   const ids = receiver.frames.filter(frame => frame.type === 'question').map(frame => frame.id);
   assert.equal(ids.length, 2); assert.equal(new Set(ids).size, 2);
   assert.equal(gs.requests.every(request => request.method === 'GET'), true);
+});
+
+test('unavailable island: attention retries with backoff, stops when the session idles undelivered, lands once accepted', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, fake, logs, setIsland } = await startProducer(t);
+  setIsland(false);
+  gs.machines(machinesPayload(cwd));
+  await waitFor(() => logs.some(line => /island unavailable for notice/.test(line)));
+  await waitFor(() => gs.hasSession(KEY));
+  assert.equal(receiver.count('attention'), 0);
+  let delay = 1000;
+  for (const next of [2000, 4000]) {
+    assert.equal(fake.pendingMs().includes(delay), true, `notice retry after ${delay} ms`);
+    fake.fire(delay);
+    await waitFor(() => fake.pendingMs().includes(next));
+    delay = next;
+  }
+  gs.machines(machinesPayload(cwd, 'idle'));
+  await tick(40);
+  setIsland(true);
+  while (fake.fire(delay)) await tick(10);
+  await tick(40);
+  assert.equal(receiver.count('attention'), 0, 'stopped once the session stopped waiting');
+  assert.equal(receiver.count('attention_clear'), 0, 'a notice never delivered is never cleared');
+  gs.machines(machinesPayload(cwd));
+  assert.equal((await receiver.next('attention')).title, 'Gentle Shell te necesita');
+  await tick(40);
+  assert.equal(receiver.count('attention'), 1, 'exactly one attention');
+  assert.deepEqual(fake.pendingMs().filter(ms => [1000, 2000, 4000, 8000, 16000].includes(ms)), [], 'no retry once accepted');
+});
+
+test('unavailable island: a pending question backs off, drops on resolved, requeues on busy, never retries expired', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, fake, logs, answers, setIsland } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  setIsland(false);
+  gs.session(MACHINE_ID, SESSION, 'record', dialog(Q1, 'input', { title: 'Name' }));
+  await waitFor(() => logs.some(line => /question unavailable/.test(line)));
+  let delay = 1000;
+  for (const next of [2000, 4000, 8000, 16000]) {
+    assert.equal(fake.pendingMs().includes(delay), true, `question retry after ${delay} ms`);
+    fake.fire(delay);
+    await waitFor(() => fake.pendingMs().includes(next));
+    delay = next;
+  }
+  gs.session(MACHINE_ID, SESSION, 'resolved', { id: Q1 });
+  await tick(40);
+  setIsland(true);
+  while (fake.fire(delay)) await tick(10);
+  await tick(40);
+  assert.equal(receiver.count('question'), 0, 'a question GS resolved is never asked');
+  assert.equal(answers.length, 0);
+  const busyPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('q-2', 'input', { title: 'Busy one' }));
+  const q2 = await busyPromise;
+  receiver.closed(q2, 'busy');
+  await waitFor(() => fake.pendingMs().includes(1000));
+  const retryPromise = receiver.next('question');
+  fake.fire(1000);
+  const q3 = await retryPromise;
+  assert.equal(q3.text, 'Busy one'); assert.notEqual(q3.id, q2.id);
+  fake.fire(300000);
+  await waitFor(() => receiver.count('question_cancel') === 1);
+  await tick(40);
+  assert.equal(fake.pendingMs().includes(1000), false, 'an expired question is never retried');
+  assert.equal(receiver.count('question'), 2);
 });
 
 test('island without the QP/1 question lane: attention still lands, question dropped with a fixed diagnostic', async t => {

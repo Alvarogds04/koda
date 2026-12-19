@@ -5,7 +5,7 @@
 // island `answer` is handed to onAnswer() only and nothing is ever posted back to Gentle Shell.
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
-const { GsSource } = require('./gs.cjs');
+const { GsSource, BACKOFF_MS } = require('./gs.cjs');
 const { askQuestion, sendNotice } = require('./island.cjs');
 const { displayFields, sessionToken } = require('../../desktop-harness/src/identity.cjs');
 
@@ -54,7 +54,7 @@ function islandRequest(question) {
 }
 
 class GsProducer {
-  constructor({ web, island, clock, log = () => {}, readTimeoutMs } = {}) {
+  constructor({ web, island, clock = { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout }, log = () => {}, readTimeoutMs } = {}) {
     Object.assign(this, { web, island, clock, log });
     this.answerHandlers = [];
     this.sessions = new Map();
@@ -75,6 +75,7 @@ class GsProducer {
     this.stopped = true;
     this.source.stop();
     this.queue = [];
+    for (const key of this.sessions.keys()) this.cancelSession(key);
     if (this.inflight) { const ask = this.inflight; this.inflight = null; ask.state = 'cancelled'; ask.cancel?.('cancelled'); }
     this.sessions.clear();
   }
@@ -87,25 +88,41 @@ class GsProducer {
     let record = this.sessions.get(entry.key);
     if (!record) {
       record = {
-        info: entry, noticeSent: false, scope: scopeOf(entry), display: this.displayOf(entry), asked: new Map(),
+        key: entry.key, info: entry, noticeDelivered: false, noticeAttempts: 0, noticeTimer: undefined, noticePending: false,
+        scope: scopeOf(entry), display: this.displayOf(entry), asked: new Map(),
         detail: clean([entry.machineName ?? entry.machine, entry.projectName ?? entry.title ?? entry.session].filter(Boolean).join(' · '), 200) || 'Gentle Shell',
       };
       this.sessions.set(entry.key, record);
     }
     record.info = entry;
-    if (record.noticeSent) return;
-    record.noticeSent = true;
+    this.sendAttention(entry.key, record);
+  }
+
+  // A notice counts as sent only when the island accepted it; otherwise it stays eligible behind its backoff (1..30 s).
+  sendAttention(key, record) {
+    if (this.stopped || record.noticeDelivered || record.noticePending) return;
+    if (record.noticeTimer !== undefined) { this.clock.clearTimer(record.noticeTimer); record.noticeTimer = undefined; }
+    record.noticePending = true;
     sendNotice({ ...this.island, clock: this.clock, kind: 'attention', project: record.scope.project,
       sessionId: record.scope.sessionId, title: ATTENTION_TITLE, detail: record.detail, display: record.display })
-      .then(result => { if (result.status === 'unavailable') this.note('island unavailable for notice'); });
+      .then(result => {
+        record.noticePending = false;
+        if (result.status === 'sent') { record.noticeDelivered = true; return; }
+        if (result.status !== 'unavailable') return;
+        this.note('island unavailable for notice');
+        if (this.stopped || this.sessions.get(key) !== record || record.noticeTimer !== undefined) return;
+        const delay = BACKOFF_MS[Math.min(record.noticeAttempts, BACKOFF_MS.length - 1)];
+        record.noticeAttempts += 1;
+        record.noticeTimer = this.clock.setTimer(() => { record.noticeTimer = undefined; this.sendAttention(key, record); }, delay);
+      });
   }
 
   onSessionGone(entry) {
     const record = this.sessions.get(entry.key);
     if (!record) return;
-    this.sessions.delete(entry.key);
     this.cancelSession(entry.key);
-    if (!record.noticeSent) return;
+    this.sessions.delete(entry.key);
+    if (!record.noticeDelivered) return;
     sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
       project: record.scope.project, sessionId: record.scope.sessionId })
       .then(result => { if (result.status === 'unavailable') this.note('island unavailable for notice'); });
@@ -114,18 +131,21 @@ class GsProducer {
   onQuestion(entry, question) {
     const record = this.sessions.get(entry.key);
     if (!record || record.asked.has(question.id)) return; // one question per (session, id)
+    if (!record.noticeDelivered) this.sendAttention(entry.key, record);
     const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
-      request: islandRequest(question), state: 'queued', cancel: undefined };
+      request: islandRequest(question), state: 'queued', attempts: 0, timer: undefined, cancel: undefined };
     record.asked.set(question.id, ask);
     this.queue.push(ask);
     this.pump();
   }
 
   onQuestionGone(entry, id) {
-    const ask = this.sessions.get(entry.key)?.asked.get(id);
+    const record = this.sessions.get(entry.key);
+    const ask = record?.asked.get(id);
     if (!ask) return;
-    this.sessions.get(entry.key).asked.delete(id);
-    if (ask.state === 'queued') { ask.state = 'cancelled'; return; }
+    record.asked.delete(id);
+    if (ask.timer !== undefined) { this.clock.clearTimer(ask.timer); ask.timer = undefined; }
+    if (ask.state === 'queued' || ask.state === 'retry') { ask.state = 'cancelled'; return; }
     if (ask.state === 'inflight' && this.inflight === ask) {
       ask.state = 'cancelled';
       this.inflight = null;
@@ -136,6 +156,14 @@ class GsProducer {
 
   cancelSession(key) {
     this.queue = this.queue.filter(ask => { if (ask.key !== key) return true; ask.state = 'cancelled'; return false; });
+    const record = this.sessions.get(key);
+    if (record) {
+      if (record.noticeTimer !== undefined) { this.clock.clearTimer(record.noticeTimer); record.noticeTimer = undefined; }
+      for (const ask of record.asked.values()) {
+        if (ask.timer !== undefined) { this.clock.clearTimer(ask.timer); ask.timer = undefined; }
+        if (ask.state === 'queued' || ask.state === 'retry') ask.state = 'cancelled';
+      }
+    }
     if (this.inflight && this.inflight.key === key) {
       const ask = this.inflight;
       ask.state = 'cancelled';
@@ -161,14 +189,32 @@ class GsProducer {
 
   onAskResult(ask, result) {
     if (this.inflight === ask) this.inflight = null;
-    if (ask.state === 'queued' || ask.state === 'inflight') ask.state = 'done';
     if (result.status === 'answered') {
+      ask.state = 'done';
       const payload = this.answerPayload(ask, result.answer);
       for (const handler of this.answerHandlers) { try { handler(payload); } catch { /* observer only */ } }
-    } else if (['unavailable', 'unsupported_receiver', 'protocol_error', 'busy'].includes(result.status)) {
+    } else if (result.status === 'unavailable' || result.status === 'busy') {
       this.note(`question ${result.status}`);
+      this.requeue(ask);
+    } else {
+      if (ask.state === 'queued' || ask.state === 'inflight' || ask.state === 'retry') ask.state = 'done';
+      if (result.status === 'unsupported_receiver' || result.status === 'protocol_error') this.note(`question ${result.status}`);
     }
     this.pump();
+  }
+
+  requeue(ask) {
+    const record = this.sessions.get(ask.key);
+    if (this.stopped || !record || record.asked.get(ask.id) !== ask) { ask.state = 'cancelled'; return; }
+    const delay = BACKOFF_MS[Math.min(ask.attempts, BACKOFF_MS.length - 1)];
+    ask.attempts += 1; ask.state = 'retry';
+    ask.timer = this.clock.setTimer(() => {
+      ask.timer = undefined;
+      if (this.stopped || ask.state !== 'retry') return;
+      ask.state = 'queued';
+      this.queue.push(ask);
+      this.pump();
+    }, delay);
   }
 
   answerPayload(ask, answer) {
