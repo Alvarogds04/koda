@@ -1,8 +1,9 @@
 'use strict';
 // Wires the Gentle Shell read side (GsSource) to the island as QP/1 frames: an `attention` notice per
 // waiting session, one `question` per pending GS dialog (agent slug `gentle-shell`), `question_cancel`
-// when GS resolves/ends it and `attention_clear` when the session stops waiting. T2 is read-only: an
-// island `answer` is handed to onAnswer() only and nothing is ever posted back to Gentle Shell.
+// when GS resolves/ends it and `attention_clear` when the session stops waiting. An island `answer` is
+// handed to onAnswer() handlers (T3: GsAnswerer posts it back to Gentle Shell); a dialog's own `timeout`
+// is honoured here: after it nothing is posted and the question is cleared.
 const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { GsSource, BACKOFF_MS } = require('./gs.cjs');
@@ -68,7 +69,7 @@ class GsProducer {
       questionGone: (entry, id) => this.onQuestionGone(entry, id),
     } });
   }
-  // T2 hook: the answer is handed here only; T3 will post it to Gentle Shell.
+  // T3 hook: handlers receive (payload, { deadline? }) and may return a promise with the GS outcome.
   onAnswer(handler) { if (typeof handler === 'function') this.answerHandlers.push(handler); return this; }
   start() { if (!this.stopped) this.source.start(); }
   stop() {
@@ -140,10 +141,27 @@ class GsProducer {
     if (!record || record.asked.has(question.id)) return; // one question per (session, id)
     if (!record.noticeDelivered) this.sendAttention(entry.key, record);
     const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
-      request: islandRequest(question), state: 'queued', attempts: 0, timer: undefined, cancel: undefined };
+      request: islandRequest(question), state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
+      expiresAt: question.timeout === null ? null : this.clock.now() + question.timeout, expiryTimer: undefined };
+    if (ask.expiresAt !== null) ask.expiryTimer = this.clock.setTimer(() => this.onQuestionExpired(ask), question.timeout);
     record.asked.set(question.id, ask);
     this.queue.push(ask);
     this.pump();
+  }
+
+  // The dialog's own timeout: after it nothing is posted to Gentle Shell and the question is cleared here
+  // (the ask stays in record.asked, state done, so a snapshot resync never re-asks it to the island).
+  onQuestionExpired(ask) {
+    ask.expiryTimer = undefined;
+    if (ask.state === 'done' || ask.state === 'cancelled') return;
+    ask.state = 'done';
+    if (ask.timer !== undefined) { this.clock.clearTimer(ask.timer); ask.timer = undefined; }
+    this.queue = this.queue.filter(entry => entry !== ask);
+    if (this.inflight === ask) {
+      this.inflight = null;
+      ask.cancel?.('expired');
+      this.pump();
+    }
   }
 
   onQuestionGone(entry, id) {
@@ -152,6 +170,7 @@ class GsProducer {
     if (!ask) return;
     record.asked.delete(id);
     if (ask.timer !== undefined) { this.clock.clearTimer(ask.timer); ask.timer = undefined; }
+    if (ask.expiryTimer !== undefined) { this.clock.clearTimer(ask.expiryTimer); ask.expiryTimer = undefined; }
     if (ask.state === 'queued' || ask.state === 'retry') { ask.state = 'cancelled'; return; }
     if (ask.state === 'inflight' && this.inflight === ask) {
       ask.state = 'cancelled';
@@ -168,6 +187,7 @@ class GsProducer {
       if (record.noticeTimer !== undefined) { this.clock.clearTimer(record.noticeTimer); record.noticeTimer = undefined; }
       for (const ask of record.asked.values()) {
         if (ask.timer !== undefined) { this.clock.clearTimer(ask.timer); ask.timer = undefined; }
+        if (ask.expiryTimer !== undefined) { this.clock.clearTimer(ask.expiryTimer); ask.expiryTimer = undefined; }
         if (ask.state === 'queued' || ask.state === 'retry') ask.state = 'cancelled';
       }
     }
@@ -198,8 +218,10 @@ class GsProducer {
     if (this.inflight === ask) this.inflight = null;
     if (result.status === 'answered') {
       ask.state = 'done';
-      const payload = this.answerPayload(ask, result.answer);
-      for (const handler of this.answerHandlers) { try { handler(payload); } catch { /* observer only */ } }
+      this.dispatch(ask, this.answerPayload(ask, result.answer));
+    } else if (result.status === 'human_cancelled') {
+      ask.state = 'done';
+      this.dispatch(ask, this.cancelPayload(ask));
     } else if (result.status === 'unavailable' || result.status === 'busy') {
       this.note(`question ${result.status}`);
       this.requeue(ask);
@@ -222,6 +244,27 @@ class GsProducer {
       this.queue.push(ask);
       this.pump();
     }, delay);
+  }
+
+  // A refusal/unknown/expired outcome drops the question silently: never an error frame, never a re-post.
+  dispatch(ask, payload) {
+    const meta = ask.expiresAt === null ? {} : { deadline: ask.expiresAt };
+    for (const handler of this.answerHandlers) {
+      try {
+        const result = handler(payload, meta);
+        if (result && typeof result.then === 'function') {
+          result.then(outcome => {
+            if (outcome && ['refused', 'unknown', 'expired'].includes(outcome.status)) ask.cancel?.('cancelled');
+          }, () => {});
+        }
+      } catch { /* observer only */ }
+    }
+  }
+
+  cancelPayload(ask) {
+    const question = ask.question;
+    return { machine: question.machine, session: question.session, id: question.id,
+      kind: question.kind, method: question.method, title: question.title, options: question.options, cancelled: true };
   }
 
   answerPayload(ask, answer) {

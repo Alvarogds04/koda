@@ -1,15 +1,16 @@
-# Gentle Shell source producer for the Koda island (AVISOS-03 T2)
+# Gentle Shell source producer for the Koda island (AVISOS-03 T2 + T3)
 
 This directory is a **Node producer**, not a desktop app: it carries **no dependencies** (Node builtins only)
 and emits QP/1 frames to the island using the same client plumbing and config the other producers use
 (`apps/desktop-pi`, `apps/desktop-harness`: identity, endpoint discovery and socket checks are required from
-`apps/desktop-harness/src/`). It reads a local Gentle Shell server over loopback and is **read-only**: every
-request it sends to Gentle Shell is a `GET`. Answering (`/api/answer`, `/api/approve`) is T3.
+`apps/desktop-harness/src/`). It reads a local Gentle Shell server over loopback with `GET` and posts an
+answer back to Gentle Shell only when the island answers a question this producer asked.
 
-**T2 scope:** normalize Gentle Shell sessions and dialogs into the island's model, send `attention` for
+**T2 scope (read):** normalize Gentle Shell sessions and dialogs into the island's model, send `attention` for
 «te necesita» and `question`/`question_cancel` for pending dialogs, and hand the island's `answer` frame to
-`onAnswer(handler)`. The `bin/koda-gs-source.cjs` daemon registers a handler that only logs
-`answer received (T3)`; nothing is posted back to Gentle Shell.
+`onAnswer(handler, { deadline })`.
+
+**T3 scope (answer):** `bin/koda-gs-source.cjs` registers `GsAnswerer` (`src/answer.cjs`) as that handler.
 
 ## Run
 
@@ -50,17 +51,42 @@ prefix never appears in a log line or an error. An HTTP 403 means the server was
   SSE idle timeout is 30 s, above Gentle Shell's 15 s `: keep-alive`.
 - Bot vs session identity is **not** in the Gentle Shell web payloads; it is never invented here.
 
+## What it answers (T3)
+
+An island `answer` for a question this producer asked is posted to Gentle Shell's `/<prefix>/api/answer` or
+`/<prefix>/api/approve` with the exact bodies from the T1 RESULT.md §4 (same loopback Host, `application/json`,
+never a forged `Tailscale-User-Login`, prefix never logged):
+
+| Island answer | GS request |
+| --- | --- |
+| `select` option (including GS permission selects with Allow/Deny labels) | `POST /api/answer` `{"machine","session","id","value":"<exact option>"}` |
+| `confirm` Allow / Deny | `POST /api/approve` `{"machine","session","id","confirmed":true\|false}` (`/api/approve` refuses non-confirm questions) |
+| `input` / `editor` text | `POST /api/answer` `{"machine","session","id","value":"<text>"}` |
+| island cancels the dialog | `POST /api/answer` `{"machine","session","id","cancelled":true}` |
+
+- Success is **only** HTTP 200 `{"ok":true}`. HTTP 200 with `{"error":...}` is a refusal (expired, already
+  answered, wrong id): the question is dropped silently (never re-posted, never asked again on a snapshot
+  resync) and a redacted line is logged.
+- HTTP 502 or a POST timeout is outcome **unknown**: the producer re-reads `GET /<prefix>/api/session` and
+  its first `snapshot` before any retry. If the dialog is no longer pending it is treated as answered;
+  otherwise it retries at most twice (backoff 1000 ms then 2000 ms via the injectable clock) and then logs
+  outcome unknown without retrying again.
+- Answers are serialized per machine+session (one in flight) and a repeated question id is never posted twice.
+- A dialog's optional `timeout` is honoured: after it nothing is posted and the question is cleared (the
+  island gets `question_cancel` with reason `expired`).
+
 ## Tests
 
 ```sh
 cd apps/desktop-gs && npm test    # node --test test/*.test.cjs, no network, no real GS/island
 ```
 
-`test/fake-gs.cjs` is an in-process HTTP+SSE Gentle Shell (same shapes as the T1 spike RESULT.md, records
-every request so tests prove GET-only) and `test/fake-receiver.cjs` is the QP/1 island receiver. The fake
+`test/fake-gs.cjs` is an in-process HTTP+SSE Gentle Shell (same shapes as the T1 spike RESULT.md: records
+every request and POST body, scripts success/200-error/502/held responses and the pending-dialog snapshot set)
+and `test/fake-receiver.cjs` is the QP/1 island receiver. The fake
 receiver's socket lives in an excluded `.test-*` directory inside this package (the island endpoint checks
 refuse a world-writable directory chain like `/tmp`); each test removes it in teardown.
 
 **UNVERIFIED:** a real Gentle Shell server (only the T1 spike's isolated server was used), the real Koda
-island/Tauri receiver and UI, Windows/macOS (endpoint/pipe transport), Tailscale-serve HTTPS, and T3's
-answer path (`/api/answer`, `/api/approve`) which is not implemented here.
+island/Tauri receiver and UI, Windows/macOS (endpoint/pipe transport), Tailscale-serve HTTPS, and a real
+answer against a live GS permission dialog (only the isolated fake GS here).

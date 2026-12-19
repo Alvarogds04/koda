@@ -28,7 +28,7 @@ function spawnBin(t, env) {
   return { child, output, exited };
 }
 
-test('daemon: receives an island answer, only logs «answer received (T3)», never writes to GS, exits 0 on SIGTERM', async t => {
+test('daemon: receives an island answer, posts it to GS /api/answer, exits 0 on SIGTERM', async t => {
   const gs = await fakeGs(t, { prefix: PREFIX });
   const receiver = await fakeReceiver(t);
   const home = scratch(t);
@@ -50,7 +50,11 @@ test('daemon: receives an island answer, only logs «answer received (T3)», nev
   const resolvedPromise = receiver.next('question_resolved');
   receiver.answer(question, { type: 'text', text: 'Ada' });
   assert.equal((await resolvedPromise).status, 'answered');
-  await waitFor(() => /answer received \(T3\)/.test(output.stdout));
+  await waitFor(() => gs.posts.length === 1);
+  assert.deepEqual(gs.posts[0].body, { machine: 'this', session: '6ccc4a5fe9c9a3d4', id: 'in-1', value: 'Ada' });
+  assert.equal(gs.posts[0].pathname, `/${PREFIX}/api/answer`);
+  assert.equal(gs.posts[0].contentType, 'application/json');
+  assert.equal(gs.posts[0].host, `127.0.0.1:${gs.port}`);
   const exitPromise = exited;
   child.kill('SIGTERM');
   assert.deepEqual(await exitPromise, { code: 0, signal: null });
@@ -58,7 +62,8 @@ test('daemon: receives an island answer, only logs «answer received (T3)», nev
   assert.match(output.stdout, /koda-gs-source: watching Gentle Shell web at 127\.0\.0\.1:\d+ \(prefix redacted, source=env\)/);
   assert.equal(output.stdout.includes(PREFIX) || output.stderr.includes(PREFIX), false);
   assert.doesNotMatch(output.stdout + output.stderr, /[0-9a-f]{64}/);
-  assert.equal(gs.requests.every(request => request.method === 'GET'), true);
+  assert.equal(gs.requests.filter(request => request.method === 'GET').length, gs.requests.length - 1);
+  assert.equal(gs.requests.filter(request => request.method === 'POST').length, 1, 'only the island answer wrote to GS');
 });
 
 test('daemon: without an island endpoint it keeps reading GS, logs unavailability and exits cleanly', async t => {

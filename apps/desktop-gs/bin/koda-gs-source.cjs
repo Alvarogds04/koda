@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 'use strict';
-// Long-lived Gentle Shell source for the Koda island (AVISOS-03 T2: read side only; answering is T3).
-// Loopback only: it never forges Tailscale-User-Login and only ever sends GET requests to Gentle Shell.
+// Long-lived Gentle Shell source for the Koda island (AVISOS-03 T2 read side + T3 answer side).
+// Loopback only: it never forges Tailscale-User-Login; it reads with GET and posts an answer only when the
+// island answers a question this producer asked.
 const { resolveWebConfig } = require('../src/config.cjs');
 const { resolveConfig } = require('../../desktop-harness/src/config.cjs');
 const { GsProducer } = require('../src/producer.cjs');
+const { GsAnswerer } = require('../src/answer.cjs');
 const { redactText } = require('../src/redact.cjs');
 
 function makeLog(secrets = []) {
@@ -33,7 +35,8 @@ function main() {
     },
   };
   const producer = new GsProducer({ web, island, log });
-  producer.onAnswer(() => log('answer received (T3)'));
+  const answerer = new GsAnswerer({ web, log });
+  producer.onAnswer((payload, meta) => answerer.handle(payload, meta));
   producer.start();
   log(`watching Gentle Shell web at ${web.hostname}:${web.port} (prefix redacted, source=${web.source})`);
   const shutdown = () => { producer.stop(); process.exit(0); };
