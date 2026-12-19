@@ -59,8 +59,8 @@ small check-to-request window. The answer side awaits the same refresher before 
   and other fire-and-forget records are ignored), `resolved` and `ended`. Every reconnect resyncs from
   `snapshot.questions`; a question is emitted once per `(machine, session, question id)`.
 - Frames to the island (`agent: gentle-shell`): `question` (select options become wire tokens `opt-N` with the
-  GS label, colliding truncated labels keep their tail or get an index suffix, identical-label options are not
-  offered; `confirm` becomes an Allow/Deny card; `input`/`editor` are free text; a select with fewer than 2 or
+  GS label, colliding truncated labels keep their tail; options whose visible text cannot be told apart
+  (no index suffix) are not offered and are left to Gentle Shell; `confirm` becomes an Allow/Deny card; `input`/`editor` are free text; a select with fewer than 2 or
   more than 4 options is offered as free text listing them), `question_cancel` when GS resolves/ends the
   dialog elsewhere, `attention_clear` when the session stops waiting. An `attention_clear` is retried with
   the same 1..30 s backoff until the island accepts it (one pending clear per session key, at most 256,
@@ -86,10 +86,15 @@ never a forged `Tailscale-User-Login`, prefix never logged):
 - Success is **only** HTTP 200 `{"ok":true}`. HTTP 200 with `{"error":...}` is a refusal (expired, already
   answered, wrong id): the question is dropped silently (never re-posted, never asked again on a snapshot
   resync) and a redacted line is logged.
+- An answer goes only to the Gentle Shell server instance that asked the dialog: its identity is
+  `state:<port>:<server.sock inode>:<ctimeMs>` (Windows `server.port`) or `env:<protocol>//<hostHeader>`,
+  recorded when the dialog is first seen; on a mismatch (restart, same or new port) it is dropped, redacted
+  log line and status `refused` (never retargeted).
 - HTTP 502 or a POST timeout is outcome **unknown**: the producer re-reads `GET /<prefix>/api/session` and
-  its first `snapshot` before any retry. If the dialog is no longer pending it is treated as answered;
-  otherwise it retries at most twice (backoff 1000 ms then 2000 ms via the injectable clock) and then logs
-  outcome unknown without retrying again.
+  its first `snapshot` before any retry, also after a failed probe (unknown state kept: no blind POST; that
+  recovery counts as an attempt). If the dialog is gone it is treated as answered; otherwise it retries at
+  most twice (1000 ms then 2000 ms via the injectable clock) and then logs outcome unknown.
+- The dialog `deadline` is re-checked before each request and after every awaited refresh/snapshot.
 - Answers are serialized per machine+session (one in flight) and a repeated question id is never posted twice:
   the posted question keys are never evicted for the producer's lifetime.
 - A dialog's optional `timeout` is honoured: after it nothing is posted and the question is cleared (the

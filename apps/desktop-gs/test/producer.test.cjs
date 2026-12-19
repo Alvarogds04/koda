@@ -41,7 +41,10 @@ async function startProducer(t, { forbid = false, refuseQuestions = false, dropR
     clock: fake.clock, log: line => logs.push(line),
   });
   const answers = [];
-  producer.onAnswer(payload => answers.push(payload));
+  producer.onAnswer((payload, meta) => {
+    assert.equal(meta.identity, producer.web.identity, 'answer meta records the GS instance that asked');
+    answers.push(payload);
+  });
   t.after(() => producer.stop());
   producer.start();
   await waitFor(() => gs.eventsConnections() === 1);
@@ -430,6 +433,18 @@ test('select options whose labels differ only past the 60-char cutoff stay disti
   assert.notEqual(labels[0], labels[1], 'truncated labels never collide');
   assert.equal(labels.every(label => [...label].length <= 60), true);
   assert.match(labels[0], /read$/); assert.match(labels[1], /write$/);
+});
+
+test('select options whose visible text is identical after truncation (differing only past the cutoff) are not offered', async t => {
+  const cwd = cwdFixture(t), { gs, receiver, logs } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd)); await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  const grants = ['read', 'write'].map(suffix => `${'x'.repeat(80)}${suffix}${'x'.repeat(117)}`);
+  gs.session(MACHINE_ID, SESSION, 'record', dialog(Q1, 'select', { title: 'Run command?', options: grants }));
+  await waitFor(() => logs.some(line => /not offered/.test(line)));
+  assert.equal(receiver.count('question'), 0);
+  assert.equal(logs.join('\n').includes('read'), false);
 });
 
 test('select options that collapse to the same label are not offered on the island: redacted log, no question frame', async t => {

@@ -4,7 +4,7 @@
 // success, 200-error refusal, 502, held (timeout) responses and the pending-dialog set snapshots report.
 const http = require('node:http');
 
-async function fakeGs(t, { prefix = 'a'.repeat(64), forbid = false } = {}) {
+async function fakeGs(t, { prefix = 'a'.repeat(64), forbid = false, port: listenPort = 0 } = {}) {
   const requests = [], posts = [], scripts = new Map(), held = [], pendingQuestions = new Map();
   const eventsStreams = new Set();
   const sessionStreams = new Map(); // `${machine}/${session}` -> Set(response)
@@ -70,7 +70,7 @@ async function fakeGs(t, { prefix = 'a'.repeat(64), forbid = false } = {}) {
     }
     json(res, 404, { error: 'not found' });
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(listenPort, '127.0.0.1', resolve); });
   const port = server.address().port;
   let stopped = false;
   const stop = () => new Promise(resolve => {

@@ -68,7 +68,10 @@ function parsePrefix(text) {
 // Never creates or chmods a file and never touches the live state unless the caller's env points there.
 function resolveWebConfig(env = process.env, deps = {}) {
   const raw = env.KODA_GS_WEB_URL;
-  if (raw !== undefined) return { ...parseWebUrl(raw), source: 'env' };
+  if (raw !== undefined) {
+    const config = parseWebUrl(raw);
+    return { ...config, source: 'env', identity: `env:${config.protocol}//${config.hostHeader}` };
+  }
   const dir = stateDir(env);
   const { port } = readWeb(dir, deps);
   const prefix = parsePrefix(readOwned(dir, 'web-prefix', { ...deps, ownerOnly: true }));
@@ -78,37 +81,42 @@ function resolveWebConfig(env = process.env, deps = {}) {
 // web.json carries only {enabled, port} (no pid or owner field in the Gentle Shell server source), so
 // the best liveness signal is the server's own local endpoint in the same state dir: server.sock on
 // Unix (removed on clean exit; a stale file refuses a connect) or server.port + loopback TCP on
-// Windows. The probe sends no bytes and never carries the prefix.
-function endpointAlive(dir, platform = process.platform) {
+// Windows. The probe sends no bytes and never the prefix; when alive it resolves to that file's
+// per-start identity `state:<port>:<ino>:<ctimeMs>` (port + server.sock inode/ctime), else false.
+function endpointAlive(dir, port, platform = process.platform) {
   return new Promise(resolve => {
-    let target;
+    let target, st;
     try {
+      const file = path.join(dir, platform === 'win32' ? 'server.port' : 'server.sock');
+      st = fs.lstatSync(file);
       if (platform === 'win32') {
-        const record = JSON.parse(fs.readFileSync(path.join(dir, 'server.port'), 'utf8'));
+        const record = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (!Number.isSafeInteger(record?.port) || record.port < 1 || record.port > 65535) return resolve(false);
         target = { host: '127.0.0.1', port: record.port };
       } else {
-        const file = path.join(dir, 'server.sock');
-        if (!fs.lstatSync(file).isSocket()) return resolve(false);
+        if (!st.isSocket()) return resolve(false);
         target = { path: file };
       }
     } catch { resolve(false); return; }
     let settled = false;
     const socket = net.connect(target);
-    const done = ok => { if (!settled) { settled = true; socket.destroy(); resolve(ok); } };
+    const done = ok => { if (!settled) { settled = true; socket.destroy(); resolve(ok ? `state:${port}:${st.ino}:${st.ctimeMs}` : false); } };
     socket.setTimeout(ENDPOINT_PROBE_MS, () => done(false));
     socket.once('connect', () => done(true)).once('error', () => done(false));
   });
 }
 
-// Called by GsProducer/GsSource before every request that carries the prefix: updates `web` in place
-// with the CURRENT port/prefix and returns it, or null when the state says Gentle Shell is not running
+// Called before every request that carries the prefix: updates `web` in place with the CURRENT
+// port/prefix AND server instance identity and returns it, or null when Gentle Shell is not running
 // (missing/invalid state or no live local endpoint) so no request is sent. An explicit KODA_GS_WEB_URL
-// is returned unchanged without touching the state dir (see README).
+// is returned unchanged without touching the state dir (its identity is the endpoint itself).
 async function refreshWeb(web, env = process.env, deps = {}) {
   let next;
   try { next = resolveWebConfig(env, deps); } catch { return null; }
-  if (next.source === 'state' && !(await endpointAlive(stateDir(env), deps.platform))) return null;
+  if (next.source === 'state') {
+    next.identity = await endpointAlive(stateDir(env), next.port, deps.platform);
+    if (!next.identity) return null;
+  }
   Object.assign(web, next);
   return next;
 }

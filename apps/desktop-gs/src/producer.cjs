@@ -28,8 +28,9 @@ const middle = (value, max) => {
   return chars.slice(0, head).join('') + '…' + chars.slice(chars.length - (max - head - 1)).join('');
 };
 // Island labels for a 2..4 option select: truncated labels never collide (options that look identical
-// while posting different values) - keep the distinguishing tail, else append an index; identical text
-// the island cannot tell apart gives null (the question is left to Gentle Shell).
+// while posting different values) - keep the distinguishing tail; options whose visible text still
+// cannot be told apart (no ordinal suffix: an index does not tell grants apart) give null, so the
+// question is not offered on the island and is left to Gentle Shell.
 function optionLabels(options) {
   const unique = list => new Set(list).size === list.length;
   const fallback = index => `Option ${index + 1}`;
@@ -37,9 +38,7 @@ function optionLabels(options) {
   if (unique(plain)) return plain;
   const middled = options.map((option, index) => middle(option, 60) || fallback(index));
   if (unique(middled)) return middled;
-  const full = options.map((option, index) => clean(option, 400) || fallback(index));
-  if (!unique(full)) return null;
-  return plain.map((label, index) => `${clean(label, 55)} (${index + 1})`);
+  return null;
 }
 // QP/1 project id: sha256 of the real cwd, else of the reported path (remote machine), else of the session key.
 const projectOf = session => {
@@ -210,7 +209,7 @@ class GsProducer {
       return;
     }
     const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
-      request, state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
+      identity: this.web.identity, request, state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
       expiresAt: question.timeout === null ? null : this.clock.now() + question.timeout, expiryTimer: undefined };
     if (ask.expiresAt !== null) ask.expiryTimer = this.clock.setTimer(() => this.onQuestionExpired(ask), question.timeout);
     record.asked.set(question.id, ask);
@@ -317,7 +316,7 @@ class GsProducer {
 
   // A refusal/unknown/expired outcome drops the question silently: never an error frame, never a re-post.
   dispatch(ask, payload) {
-    const meta = ask.expiresAt === null ? {} : { deadline: ask.expiresAt };
+    const meta = { ...(ask.expiresAt === null ? {} : { deadline: ask.expiresAt }), identity: ask.identity };
     for (const handler of this.answerHandlers) {
       try {
         const result = handler(payload, meta);

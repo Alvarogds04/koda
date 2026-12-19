@@ -191,6 +191,30 @@ test('deadline: an answer handed over after the dialog timeout is not posted at 
   assert.match(logs[0], /after the dialog expired/);
 });
 
+test('deadline: an answer that expires while the refresh is awaited is never posted', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), web = webOf(gs);
+  let now = 1000;
+  const clock = { now: () => now, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: id => clearTimeout(id) };
+  const refresh = async () => { await tick(20); now = 9000; return web; };
+  const outcome = await new GsAnswerer({ web, clock, refresh }).handle(payload(), { deadline: 5000 });
+  assert.deepEqual(outcome, { status: 'expired' });
+  assert.equal(gs.requests.length, 0, 'no POST or GET after the dialog expired during the refresh');
+});
+
+test('indeterminate POST + failed probe: recovery snapshot GET before any new POST, retry limit holds', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), web = webOf(gs);
+  gs.setQuestions(MACHINE_ID, SESSION, [selectDialog()]);
+  gs.script(ANSWER, [1, 2, 3].map(() => ({ status: 502, apply: false })));
+  let probes = 0;
+  const done = new GsAnswerer({ web, clock: fake.clock, refresh: () => (++probes === 2 ? null : web) }).handle(payload());
+  await waitFor(() => fake.pending().length === 1); fake.fire(1000);
+  await waitFor(() => gs.sessionRequests().length === 1 && fake.pending().length === 1);
+  assert.equal(gs.posts.length, 1, 'recovery GET before any new POST');
+  for (const delay of [1000, 2000]) { await waitFor(() => fake.pending().length === 1); fake.fire(delay); }
+  assert.deepEqual(await done, { status: 'unknown' });
+  assert.equal(gs.posts.length, 3); assert.equal(gs.sessionRequests().length, 3);
+});
+
 async function imposterOn(t, port) {
   const seen = [];
   const server = http.createServer((req, res) => { seen.push(req.url); res.writeHead(404); res.end(); });
@@ -199,7 +223,7 @@ async function imposterOn(t, port) {
   return seen;
 }
 
-test('refresh before every request: an imposter on the GS port never gets the prefix, GET or retry POST', async t => {
+test('refresh before every request: an imposter never gets the prefix, GET or retry POST; a restarted GS gets nothing', async t => {
   const gs1 = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), logs = [];
   const web = webOf(gs1); let calls = 0, back = false, target = gs1;
   const refresh = () => { calls += 1; if (calls > 1 && !back) return null; Object.assign(web, webOf(target)); return web; };
@@ -213,10 +237,11 @@ test('refresh before every request: an imposter on the GS port never gets the pr
   assert.equal(gs1.sessionRequests().length, 0, 'no recovery GET while the probe fails');
   const gs2 = await fakeGs(t, { prefix: PREFIX }); target = gs2; back = true;
   fake.fire(2000);
-  assert.deepEqual(await done, { status: 'applied' });
+  assert.deepEqual(await done, { status: 'refused' });
   assert.equal(gs1.posts.length, 1, 'the retry POST never went to the old port');
-  assert.deepEqual(gs2.posts[0].body, { machine: MACHINE_ID, session: SESSION, id: Q1, value: 'Beta' });
+  assert.equal(gs2.requests.length, 0, 'a pending answer is never sent to a restarted Gentle Shell');
   assert.deepEqual(seen, [], 'the imposter never received the prefix or the answer body');
+  assert.match(logs.at(-1), /new server instance/);
   assert.equal(logs.join('\n').includes(PREFIX), false);
 });
 
@@ -275,6 +300,18 @@ async function wire(t, { questions, script }) {
   await attentionPromise;
   return { gs, receiver, fake, logs, cwd };
 }
+
+test('restarted Gentle Shell (new identity, same or new port) never receives the pending answer', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), web = webOf(gs), logs = [];
+  for (const next of ['state:47990:ino2:2', 'state:47991:ino2:2']) {
+    const answerer = new GsAnswerer({ web, clock: fakeClock().clock, log: line => logs.push(line),
+      refresh: () => ({ ...web, identity: next }) });
+    const outcome = await answerer.handle(payload(), { identity: 'state:47990:ino1:1' });
+    assert.deepEqual(outcome, { status: 'refused' });
+    assert.equal(gs.requests.length, 0, 'the restarted server receives no POST, GET or retry');
+  }
+  assert.equal(logs.length, 2); assert.equal(logs.join('\n').includes(PREFIX), false);
+});
 
 test('island select answer posts the exact option to /api/answer; confirm allow posts /api/approve; island cancel posts cancelled:true', async t => {
   const w = await wire(t, { questions: [dialogOf(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] })] });
