@@ -77,6 +77,14 @@ class GsAnswerer {
     try { const next = await this.refresh(); return next ? (next.identity ?? this.web.identity) : null; } catch { return null; }
   }
 
+  // The session SSE connection that carried the dialog must still be the same live connection when the
+  // answer is sent: a dropped or reconnected stream means the port may belong to a replacement process.
+  lostStream(payload, meta) {
+    if (meta?.stream === undefined || meta.stream.live()) return false;
+    this.report(`answer for ${payload.id} refused: the Gentle Shell session stream that carried the dialog dropped or reconnected; not sent`);
+    return true;
+  }
+
   expired(payload, meta) {
     if (!Number.isSafeInteger(meta?.deadline) || this.clock.now() < meta.deadline) return false;
     this.report(`answer for ${payload.id} arrived after the dialog expired; not sent`);
@@ -96,8 +104,10 @@ class GsAnswerer {
         this.report(`answer for ${payload.id} arrived after the dialog expired; not sent`);
         return { status: 'expired' };
       }
+      if (this.lostStream(payload, meta)) return { status: 'refused' };
       const current = await this.live();
       if (this.expired(payload, meta)) return { status: 'expired' };
+      if (this.lostStream(payload, meta)) return { status: 'refused' };
       if (current === null) {
         await this.pause(payload, probes);
         probes += 1;

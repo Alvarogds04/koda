@@ -88,7 +88,7 @@ class GsProducer {
     this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), ...(refresh ? { refresh } : {}), handlers: {
       sessionWaiting: entry => this.onSessionWaiting(entry),
       sessionGone: entry => this.onSessionGone(entry),
-      question: (entry, question) => this.onQuestion(entry, question),
+      question: (entry, question, stream) => this.onQuestion(entry, question, stream),
       questionGone: (entry, id) => this.onQuestionGone(entry, id),
     } });
   }
@@ -198,9 +198,16 @@ class GsProducer {
     this.pendingClears.delete(key);
   }
 
-  onQuestion(entry, question) {
+  onQuestion(entry, question, stream) {
     const record = this.sessions.get(entry.key);
-    if (!record || record.asked.has(question.id)) return; // one question per (session, id)
+    if (!record) return;
+    const seen = record.asked.get(question.id);
+    if (seen) {
+      // A snapshot resync on a new connection of the SAME server instance re-binds a pending ask to the
+      // live stream epoch; a different instance never inherits the dialog.
+      if (stream && seen.stream && seen.identity === stream.identity) seen.stream = stream;
+      return; // one question per (session, id)
+    }
     if (!record.noticeDelivered) this.sendAttention(entry.key, record);
     const request = islandRequest(question);
     if (request === null) {
@@ -209,7 +216,7 @@ class GsProducer {
       return;
     }
     const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
-      identity: this.web.identity, request, state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
+      identity: stream.identity, stream, request, state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
       expiresAt: question.timeout === null ? null : this.clock.now() + question.timeout, expiryTimer: undefined };
     if (ask.expiresAt !== null) ask.expiryTimer = this.clock.setTimer(() => this.onQuestionExpired(ask), question.timeout);
     record.asked.set(question.id, ask);
@@ -316,7 +323,7 @@ class GsProducer {
 
   // A refusal/unknown/expired outcome drops the question silently: never an error frame, never a re-post.
   dispatch(ask, payload) {
-    const meta = { ...(ask.expiresAt === null ? {} : { deadline: ask.expiresAt }), identity: ask.identity };
+    const meta = { ...(ask.expiresAt === null ? {} : { deadline: ask.expiresAt }), identity: ask.identity, stream: ask.stream };
     for (const handler of this.answerHandlers) {
       try {
         const result = handler(payload, meta);

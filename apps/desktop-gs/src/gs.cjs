@@ -136,8 +136,11 @@ class GsSource {
   }
 
   // One SSE request. `destroy()` closes without reconnecting; any transport end/error calls onClose once.
+  // The server identity and connection epoch are captured for THIS connection, so a record keeps the
+  // identity of the stream that carried it even after a refresh updated this.web in place.
   requestSse(path, label, { onOpen, onEvent, onClose }) {
     const web = this.web;
+    const connection = { identity: web.identity, epoch: 0 };
     const transport = web.protocol === 'https:' ? https : http;
     const parser = new SseParser();
     const headers = { Host: web.hostHeader, Accept: 'text/event-stream' };
@@ -166,7 +169,7 @@ class GsSource {
         response.on('close', () => finish(true));
         return;
       }
-      onOpen(); arm();
+      onOpen(connection); arm();
       response.setEncoding('utf8');
       response.on('data', chunk => {
         if (settled) return;
@@ -178,7 +181,7 @@ class GsSource {
         for (const event of parser.push(chunk)) {
           let data;
           try { data = JSON.parse(event.data); } catch { continue; } // malformed payload: ignored
-          onEvent(event.event, data);
+          onEvent(event.event, data, connection);
         }
       });
       response.on('end', () => finish(true));
@@ -230,7 +233,7 @@ class GsSource {
 
   subscribe(entry) {
     if (entry.sub) return;
-    const sub = { attempts: 0, timer: undefined, stream: undefined, ended: false };
+    const sub = { attempts: 0, timer: undefined, stream: undefined, ended: false, epoch: 0, connected: false };
     entry.sub = sub;
     const active = () => !this.stopped && !sub.ended && entry.sub === sub && this.sessions.get(entry.key) === entry;
     const open = () => {
@@ -239,18 +242,20 @@ class GsSource {
         if (!active()) return;
         const query = `machine=${encodeURIComponent(entry.machine)}&session=${encodeURIComponent(entry.session)}`;
         sub.stream = this.requestSse(`/${this.web.prefix}/api/session?${query}`, 'session', {
-          onOpen: () => { sub.attempts = 0; },
-          onEvent: (name, data) => this.handleSessionEvent(entry, sub, name, data),
-          onClose: () => { if (this.stopped || sub.ended || entry.sub !== sub) return; this.schedule(sub, open); },
+          onOpen: connection => { sub.attempts = 0; sub.epoch += 1; sub.connected = true; connection.epoch = sub.epoch; },
+          onEvent: (name, data, connection) => this.handleSessionEvent(entry, sub, name, data, connection),
+          onClose: () => { sub.connected = false; if (this.stopped || sub.ended || entry.sub !== sub) return; this.schedule(sub, open); },
         });
       });
     };
     open();
   }
 
-  handleSessionEvent(entry, sub, name, data) {
+  handleSessionEvent(entry, sub, name, data, connection) {
     if (sub.ended || entry.sub !== sub) return;
     const payload = data !== null && typeof data === 'object' ? data : {};
+    const stream = { identity: connection.identity, epoch: connection.epoch,
+      live: () => !this.stopped && !sub.ended && sub.connected && sub.epoch === connection.epoch };
     if (name === 'snapshot') {
       // Always resync from snapshot: replace the session's pending set, never duplicate a question id.
       const next = new Map();
@@ -258,9 +263,9 @@ class GsSource {
         for (const record of payload.questions) if (isDialog(record)) next.set(record.id, normalizeQuestion(entry, record));
       }
       for (const id of [...entry.questions.keys()]) if (!next.has(id)) this.questionGone(entry, id);
-      for (const [id, question] of next) if (!entry.questions.has(id)) this.question(entry, question);
+      for (const [id, question] of next) this.question(entry, question, stream);
     } else if (name === 'record') {
-      if (isDialog(data) && !entry.questions.has(data.id)) this.question(entry, normalizeQuestion(entry, data));
+      if (isDialog(data) && !entry.questions.has(data.id)) this.question(entry, normalizeQuestion(entry, data), stream);
     } else if (name === 'resolved') {
       if (typeof payload.id === 'string' && entry.questions.has(payload.id)) this.questionGone(entry, payload.id);
     } else if (name === 'ended') {
@@ -271,9 +276,9 @@ class GsSource {
     }
   }
 
-  question(entry, question) {
+  question(entry, question, stream) {
     entry.questions.set(question.id, question);
-    this.handlers.question?.(entry, question);
+    this.handlers.question?.(entry, question, stream);
   }
   questionGone(entry, id) {
     entry.questions.delete(id);

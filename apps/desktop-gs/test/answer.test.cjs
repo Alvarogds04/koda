@@ -3,11 +3,12 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { GsAnswerer, buildRequest, POST_TIMEOUT_MS } = require('../src/answer.cjs');
 const { GsProducer } = require('../src/producer.cjs');
-const { resolveWebConfig } = require('../src/config.cjs');
+const { resolveWebConfig, refreshWeb } = require('../src/config.cjs');
 const { fakeGs } = require('./fake-gs.cjs');
 const { fakeReceiver } = require('./fake-receiver.cjs');
 const { fakeClock, waitFor, tick } = require('./helpers.cjs');
@@ -300,6 +301,88 @@ async function wire(t, { questions, script }) {
   await attentionPromise;
   return { gs, receiver, fake, logs, cwd };
 }
+
+async function stateDirFor(t, port) {
+  const base = fs.existsSync('/run/user/1000') ? '/run/user/1000' : os.tmpdir();
+  const root = fs.mkdtempSync(path.join(base, 'koda-gs-answer-state-'));
+  const dir = path.join(root, 'gentle-shell-server'), sock = path.join(dir, 'server.sock');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'web-prefix'), PREFIX + '\n'); fs.chmodSync(path.join(dir, 'web-prefix'), 0o600);
+  const state = { root, write: next => fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ enabled: true, port: next })),
+    listen: async () => { state.server = net.createServer(s => s.destroy()); await new Promise(r => state.server.listen(sock, r)); },
+    unlisten: async () => { const server = state.server; state.server = undefined; if (server) await new Promise(r => server.close(r)); } };
+  state.write(port); await state.listen();
+  t.after(async () => { await state.unlisten(); fs.rmSync(root, { recursive: true, force: true }); });
+  return state;
+}
+
+test('state dir: a record on an old draining session stream keeps that stream identity; answer refused, replacement gets nothing', async t => {
+  const gs1 = await fakeGs(t, { prefix: PREFIX }), receiver = await fakeReceiver(t), fake = fakeClock(), logs = [];
+  const state = await stateDirFor(t, gs1.port), env = { XDG_STATE_HOME: state.root };
+  const web = resolveWebConfig(env), refresh = () => refreshWeb(web, env);
+  const cwd = cwdFixture(t), key = `${MACHINE_ID}/${SESSION}`;
+  const producer = new GsProducer({ web, refresh, clock: fake.clock, log: line => logs.push(line),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) } });
+  const answerer = new GsAnswerer({ web, refresh, clock: fake.clock, log: line => logs.push(line) });
+  producer.onAnswer((p, meta) => answerer.handle(p, meta));
+  t.after(() => producer.stop());
+  producer.start();
+  await waitFor(() => gs1.hasEvents());
+  const attention = receiver.next('attention');
+  gs1.machines(machinesPayload(cwd));
+  await attention;
+  await waitFor(() => gs1.hasSession(key));
+  // A replacement server publishes its state while the old session SSE is still draining.
+  const gs2 = await fakeGs(t, { prefix: PREFIX });
+  await state.unlisten(); state.write(gs2.port); await state.listen();
+  gs1.closeEvents();
+  await waitFor(() => fake.pendingMs().includes(1000)); assert.equal(fake.fire(1000), true);
+  await waitFor(() => gs2.eventsConnections() === 1);
+  const question = receiver.next('question');
+  gs1.session(MACHINE_ID, SESSION, 'record', dialogOf('in-old', 'input', { title: 'Old stream' }));
+  const asked = await question;
+  receiver.answer(asked, { type: 'text', text: 'old-secret' });
+  await waitFor(() => logs.some(line => /refused/.test(line)));
+  await tick(60);
+  assert.equal(gs2.posts.length, 0, 'the replacement server never receives the old dialog answer');
+  assert.equal(gs1.posts.length, 0);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+  assert.equal(logs.join('\n').includes('old-secret'), false);
+});
+
+test('explicit URL: GS exits with an open input dialog and an imposter takes the port -> answer refused, imposter receives nothing', async t => {
+  const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
+  await waitFor(() => w.gs.hasSession(key));
+  const questionPromise = w.receiver.next('question');
+  w.gs.session(MACHINE_ID, SESSION, 'record', dialogOf('in-e', 'input', { title: 'Your name' }));
+  const question = await questionPromise;
+  await w.gs.stop();
+  const seen = await imposterOn(t, w.gs.port);
+  await waitFor(() => w.fake.pendingMs().filter(ms => ms === 1000).length >= 2);
+  w.receiver.answer(question, { type: 'text', text: 'port-secret' });
+  await waitFor(() => w.logs.some(line => /refused/.test(line)));
+  await tick(60);
+  assert.deepEqual(seen, [], 'the process that took the port received nothing');
+  assert.equal(w.logs.join('\n').includes(PREFIX), false);
+  assert.equal(w.logs.join('\n').includes('port-secret'), false);
+});
+
+test('stream reconnects to the same live server: the dialog seen again under the new epoch can be answered', async t => {
+  const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
+  await waitFor(() => w.gs.hasSession(key));
+  w.gs.setQuestions(MACHINE_ID, SESSION, [selectDialog()]);
+  const questionPromise = w.receiver.next('question');
+  w.gs.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  w.gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => w.fake.pendingMs().includes(1000)); assert.equal(w.fake.fire(1000), true);
+  await waitFor(() => w.gs.sessionRequests().length === 2 && w.gs.hasSession(key));
+  await tick(40);
+  w.receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => w.gs.posts.length === 1);
+  assert.deepEqual(w.gs.posts[0].body, { machine: MACHINE_ID, session: SESSION, id: Q1, value: 'Beta' });
+  assert.equal(w.logs.join('\n').includes(PREFIX), false);
+});
 
 test('restarted Gentle Shell (new identity, same or new port) never receives the pending answer', async t => {
   const gs = await fakeGs(t, { prefix: PREFIX }), web = webOf(gs), logs = [];
