@@ -272,13 +272,14 @@ fn start_transport(app: &AppHandle) {
     let connections_app = app.clone();
     let failure_app = app.clone();
     let question_app = app.clone();
-    // AC-08/K-C (S2, S6): the OLD engine path for agent requests is DISABLED, not deleted (human decision,
-    // 21 Nov). The one reversible switch at the crate root decides the QP/1 QUESTION lane inside the receiver;
-    // KODA_LEGACY_AGENT_REQUESTS=1 brings it back. K3-09 M6b-1: the `<runtime>/endpoint.json` handoff this
-    // switch used to gate is gone — Koda publishes no agent-notice endpoint any more, the engine does.
+    // AC-08/K-C (S2, S6), amended by AVISOS-03 T5 (S3, S1): the QP/1 QUESTION lane inside the receiver is
+    // ON by default so producers (`desktop-gs`, `desktop-pi`, harness hooks) get `questions_ready` and can
+    // ask/answer through the island. The one reversible switch at the crate root decides it: only the exact
+    // value KODA_LEGACY_AGENT_REQUESTS=0 turns it off. K3-09 M6b-1: the `<runtime>/endpoint.json` handoff
+    // this switch used to gate stays gone — Koda publishes no agent-notice endpoint any more, the engine does.
     let legacy_agent_requests = koda_island::legacy_agent_requests_enabled();
     if !legacy_agent_requests {
-        eprintln!("Agent requests are answered through jesscore; the legacy agent-request path is OFF (set KODA_LEGACY_AGENT_REQUESTS=1 to re-enable it).");
+        eprintln!("The legacy QP/1 agent-request question lane is OFF (KODA_LEGACY_AGENT_REQUESTS=0); producers keep their own terminal prompt.");
     }
     let options = transport::TransportOptions::new(runtime, state.project.clone())
         .legacy_questions(legacy_agent_requests)

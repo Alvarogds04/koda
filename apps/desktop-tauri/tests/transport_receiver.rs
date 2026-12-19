@@ -823,16 +823,84 @@ fn macos_origin_is_never_invented_even_for_an_accepted_notice() {
     let _ = std::fs::remove_dir_all(&runtime);
 }
 
-// --- AC-08 / K-C: the legacy QP/1 question lane is OFF unless the host opts in -------------------------------
-// Decided by the human (21 Nov): the old engine path is DISABLED, not deleted. Koda answers agent requests
-// through jesscore; a producer that still asks over QP/1 must find no `questions_ready` and fall back to its own
-// terminal prompt, while the v1 notice lane on the same socket keeps working untouched.
+// --- AC-08 / K-C: the host's QP/1 question lane is ON by default since AVISOS-03 T5 ------------------------
+// AVISOS-03 T5 (S3, S1) flipped the HOST default: producers (`desktop-gs`, `desktop-pi`, harness hooks) get
+// `questions_ready` and can ask/answer through the island. The opt-out is the exact value
+// `KODA_LEGACY_AGENT_REQUESTS=0`; the host passes `legacy_agent_requests_enabled()` into
+// `TransportOptions::legacy_questions`. The receiver's own `TransportOptions::new` default stays `false` so the
+// library keeps an explicit opt-in; the cases below drive the same switch the host passes.
 
-/// AC-08 (a): by default a `questions_hello` is refused exactly like an unsubscribed question — no
-/// `questions_ready` is ever written and the connection is closed (fail closed), so a producer cannot believe
-/// Koda is answering.
+/// AC-08 (a): with the env unset the switch is ON — `questions_hello` is answered with `questions_ready`, the
+/// connection is marked question-ready and a question is admitted.
 #[test]
-fn ac08_default_receiver_refuses_the_qp1_question_lane() {
+fn ac08_env_unset_answers_the_qp1_question_lane() {
+    let fixture = Fixture::start_with("ac08-switch-unset", |options| {
+        options.legacy_questions(koda_island::legacy_agent_requests_switch(None))
+    });
+    let mut stream = connect(fixture.transport.endpoint());
+    send(&mut stream, &hello(&fixture.project)).unwrap();
+    assert!(expect_ready(&stream), "the v1 handshake is unchanged");
+    send(&mut stream, &json!({"v":1,"type":"questions_hello","questionVersion":1,"project":fixture.project,
+        "sessionId":"session-1","at":now_ms()})).unwrap();
+    assert_eq!(read_some(&stream, Duration::from_secs(2)).unwrap(), koda_island::question::QUESTIONS_READY_LINE);
+    assert_eq!(fixture.transport.question_snapshot().ready_connections, 1, "the default connection is question-ready");
+    let id = "5c1f0f52-7a1b-4c3d-9e8f-a1b2c3d4e5f8";
+    send(&mut stream, &json!({"v":1,"type":"question","questionVersion":1,"project":fixture.project,
+        "sessionId":"session-1","at":now_ms(),"id":id,"kind":"question","text":"Choose",
+        "options":[{"value":"a","label":"A","description":""},{"value":"b","label":"B","description":""}],
+        "allowFreeText":false,"expiresAt":now_ms()+30000})).unwrap();
+    assert!(fixture.events.wait(|_| fixture.transport.question_snapshot().pending.is_some(), Duration::from_secs(2)),
+        "the default lane admits a question");
+}
+
+/// AC-08 (b): only the exact value `0` opts out — `questions_hello` is refused exactly like an unsubscribed
+/// question: no `questions_ready`, connection closed (fail closed), nothing marked question-ready. The v1
+/// notice lane on the same socket keeps working untouched.
+#[test]
+fn ac08_exact_zero_refuses_the_qp1_question_lane() {
+    let fixture = Fixture::start_with("ac08-switch-zero", |options| {
+        options.legacy_questions(koda_island::legacy_agent_requests_switch(Some("0")))
+    });
+    let mut stream = connect(fixture.transport.endpoint());
+    send(&mut stream, &hello(&fixture.project)).unwrap();
+    assert!(expect_ready(&stream), "the v1 handshake is unchanged");
+    send(&mut stream, &json!({"v":1,"type":"questions_hello","questionVersion":1,"project":fixture.project,
+        "sessionId":"session-1","at":now_ms()})).unwrap();
+    let answer = read_some(&stream, Duration::from_secs(2));
+    assert!(answer.is_none(), "a refused questions_hello gets no answer, got {answer:?}");
+    assert!(wait_closed(&stream, Duration::from_secs(2)), "a refused questions_hello closes the connection");
+    assert_eq!(fixture.transport.question_snapshot().ready_connections, 0, "no connection is marked question-ready");
+    let mut notice_stream = connect(fixture.transport.endpoint());
+    send(&mut notice_stream, &hello(&fixture.project)).unwrap();
+    assert!(expect_ready(&notice_stream));
+    let id = "5c1f0f52-7a1b-4c3d-9e8f-a1b2c3d4e5f9";
+    send(&mut notice_stream, &json!({"v":1,"type":"settled","project":fixture.project,"sessionId":"session-1",
+        "at":now_ms(),"id":id})).unwrap();
+    assert!(fixture.events.wait(|e| e.notice_count() == 1, Duration::from_secs(2)), "the settled notice is accepted");
+    assert!(still_open(&notice_stream, Duration::from_millis(300)), "the notice lane is not closed by the opt-out");
+}
+
+/// AC-08 (c): `1` and every value other than the exact `0` keep the lane ON — only `0` is the opt-out.
+#[test]
+fn ac08_one_and_every_other_value_keep_the_qp1_question_lane_on() {
+    for value in ["1", "", "true", "false", "off", "00", " 0"] {
+        assert!(koda_island::legacy_agent_requests_switch(Some(value)), "{value:?} is not the exact opt-out");
+    }
+    let fixture = Fixture::start_with("ac08-switch-one", |options| {
+        options.legacy_questions(koda_island::legacy_agent_requests_switch(Some("1")))
+    });
+    let mut stream = connect(fixture.transport.endpoint());
+    send(&mut stream, &hello(&fixture.project)).unwrap();
+    assert!(expect_ready(&stream));
+    send(&mut stream, &json!({"v":1,"type":"questions_hello","questionVersion":1,"project":fixture.project,
+        "sessionId":"session-1","at":now_ms()})).unwrap();
+    assert_eq!(read_some(&stream, Duration::from_secs(2)).unwrap(), koda_island::question::QUESTIONS_READY_LINE);
+}
+
+/// AC-08 (d): the receiver's own `TransportOptions::new` default stays `false` (library opt-in): an
+/// unconfigured receiver still refuses `questions_hello` and never marks the connection question-ready.
+#[test]
+fn ac08_receiver_options_default_refuses_the_qp1_question_lane() {
     let fixture = Fixture::start("ac08-lane-off");
     let mut stream = connect(fixture.transport.endpoint());
     send(&mut stream, &hello(&fixture.project)).unwrap();
@@ -845,7 +913,7 @@ fn ac08_default_receiver_refuses_the_qp1_question_lane() {
     assert_eq!(fixture.transport.question_snapshot().ready_connections, 0, "no connection is marked question-ready");
 }
 
-/// AC-08 (b): the v1 notices on the same socket are untouched by the switch — a `settled` notice is still
+/// AC-08 (e): the v1 notices on the same socket are untouched by the receiver default — a `settled` notice is still
 /// accepted and reported, and the connection stays open.
 #[test]
 fn ac08_default_receiver_keeps_the_v1_notice_lane() {
@@ -860,9 +928,9 @@ fn ac08_default_receiver_keeps_the_v1_notice_lane() {
     assert!(still_open(&stream, Duration::from_millis(300)), "the notice lane is not closed by the switch");
 }
 
-/// AC-08 (c): an explicit opt-in keeps the legacy lane exactly as before — `questions_hello` is answered with
-/// `questions_ready` and a question is admitted. This is the escape hatch (`KODA_LEGACY_AGENT_REQUESTS=1`),
-/// not a second behaviour.
+/// AC-08 (f): an explicit `.legacy_questions(true)` receiver keeps the legacy lane exactly as before —
+/// `questions_hello` is answered with `questions_ready` and a question is admitted. This is the library opt-in
+/// the host now passes by default, not a second behaviour.
 #[test]
 fn ac08_opt_in_still_answers_the_qp1_handshake() {
     let fixture = Fixture::start_with("ac08-lane-on", |options| options.legacy_questions(true));

@@ -13,23 +13,26 @@
 //! headless); `main.rs` is the Tauri wiring and `probe.rs` its read-back
 //! script.
 
-/// AC-08/K-C (S2, S6): the switch for the OLD engine path of agent requests — the QP/1 question lane
-/// inside the receiver. The human decided (21 Nov) that this path is DISABLED, not deleted: nothing is
-/// removed and nothing is uninstalled, so setting this to exactly `1` restores every part of it.
+/// AC-08/K-C (S2, S6): the switch for the host's QP/1 question lane inside the receiver.
+///
+/// AVISOS-03 T5 (S3, S1) flipped the host default from OFF to ON: producers (`desktop-gs`, `desktop-pi`,
+/// harness hooks) get `questions_ready` and can ask/answer through the island. The lane is reversible:
+/// only the exact value `0` turns it off (every other value, and unset, keeps it ON).
 ///
 /// K3-09 M6b-1: the `<runtime>/endpoint.json` handoff this switch also gated is GONE — Koda publishes no
-/// agent-notice endpoint any more (the engine is the only publisher). The question lane stays behind this
-/// switch until M7 removes it, so the switch keeps its name, its exact-`1` rule and this crate-root home.
+/// agent-notice endpoint any more (the engine is the only publisher). The switch keeps its name and this
+/// crate-root home until M7 removes the lane.
 pub const LEGACY_AGENT_REQUESTS_ENV: &str = "KODA_LEGACY_AGENT_REQUESTS";
 
 /// The switch as a pure function of one value: unit-testable without touching the process environment.
-/// Only the exact value `1` turns the legacy path on; unset, empty, `0` and `true` are off.
+/// The lane is ON by default; only the exact value `0` turns it off. Unset, empty, `1`, `true`, `false`,
+/// ` 0` and every other value stay on.
 pub fn legacy_agent_requests_switch(value: Option<&str>) -> bool {
-    value == Some("1")
+    value != Some("0")
 }
 
-/// Is the legacy agent-request path enabled on this run? OFF by default: Koda answers agent requests
-/// through jesscore, and the old path is disabled (not deleted) behind this one reversible switch.
+/// Is the host's QP/1 question lane enabled on this run? ON by default (AVISOS-03 T5): producers get
+/// `questions_ready`; `KODA_LEGACY_AGENT_REQUESTS=0` (exact value) is the one reversible opt-out.
 pub fn legacy_agent_requests_enabled() -> bool {
     legacy_agent_requests_switch(std::env::var(LEGACY_AGENT_REQUESTS_ENV).ok().as_deref())
 }
@@ -44,7 +47,8 @@ pub fn legacy_agent_requests_enabled() -> bool {
 pub const LEGACY_PI_EXTENSION_ENV: &str = "KODA_LEGACY_PI_EXTENSION";
 
 /// The switch as a pure function of one value: only the exact value `1` turns the legacy Pi install on; unset, empty,
-/// `0`, `true` and every near-miss are off. Same rule as [`legacy_agent_requests_switch`].
+/// `0`, `true` and every near-miss are off. (Unlike [`legacy_agent_requests_switch`], which is ON unless the value
+/// is exactly `0`; the Pi install keeps its own exact-`1` rule.)
 pub fn legacy_pi_extension_switch(value: Option<&str>) -> bool {
     value == Some("1")
 }

@@ -578,23 +578,28 @@ unmodified. (The adapter's own opt-in loader would only accept the legacy
 `.runtime` or the Preview's root; the harness passes the runtime explicitly,
 which is what a Pi session wiring would do through `KODA_DESKTOP_SOCKET`.)
 
-### AC-08 — the legacy QP/1 question lane is OFF by default (one reversible switch)
+### AC-08 — the QP/1 question lane is ON by default (one reversible opt-out)
 
-AC-08 (S2, S6; human decision, 21 Nov): Koda answers agent requests through
-**jesscore**, so the OLD engine path is **disabled, not deleted**. The switch
+AC-08 (S2, S6; human decision, 21 Nov) disabled the QP/1 question lane, not
+deleted it. **AVISOS-03 T5 (S3, S1) flipped the HOST default back to ON** so
+producers (`apps/desktop-gs`, `apps/desktop-pi`, the `desktop-harness` hooks)
+get `questions_ready` and can ask/answer through the island. The switch
 `KODA_LEGACY_AGENT_REQUESTS` decides the QP/1 question lane inside the receiver
-(`TransportOptions::legacy_questions`, default `false`):
+(host: `legacy_agent_requests_enabled()` → `TransportOptions::legacy_questions`):
 
-- **Off (default).** A `questions_hello` is never decoded and is refused
-exactly like an unsubscribed question — no `questions_ready`, connection
-closed. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on the
-same socket is untouched, so notices keep working. The frontend needs no switch
-of its own: with no question ever admitted there is no pending card, no toast
-and no tray indicator to change.
-- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The QP/1 handshake and question admission
-come back exactly as they were. Only the exact value `1` turns them on; unset,
-empty, `0` or `true` are off. At startup the binary prints one line saying the
-legacy path is off and how to re-enable it.
+- **On (default).** `questions_hello` is answered with `questions_ready`, the
+connection is marked question-ready and a question is admitted. Unset, empty,
+`1`, `true`, `false` and every value other than the exact `0` are ON.
+- **`KODA_LEGACY_AGENT_REQUESTS=0` (exact value).** A `questions_hello` is never
+decoded and is refused exactly like an unsubscribed question — no
+`questions_ready`, connection closed — so the producer keeps its own terminal
+prompt. At startup the binary prints one line saying the lane is off and naming
+that opt-out. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on
+the same socket is untouched either way, so notices keep working.
+- **Library default unchanged.** `TransportOptions::new` keeps
+`legacy_questions: false` (explicit opt-in for tests and embedders); the host
+binary passes the switch result, so the shipped host is ON and the receiver
+suite keeps testing both sides of the gate.
 
 **K3-09 M6b-1 — Koda no longer publishes `<runtime>/endpoint.json`.** The
 legacy handoff that installed hooks and producers read to discover the island's
@@ -605,10 +610,12 @@ that file):
 - **The engine is the only publisher** of agent-notice endpoints now, so Koda
 never competes for `endpoint.json` and there is no standby watcher any more
 (the publication that produced a `Standby` outcome no longer exists).
-- **Hooks that are already installed keep behaving exactly as they do today:**
-with the legacy switch off — the shipped state — they find no endpoint and exit
-`0` silently, leaving the agent on its own terminal prompt. Nothing is
-uninstalled and nothing on disk is touched.
+- **Installed hooks still need an endpoint.** Koda publishes no
+`endpoint.json` whichever value the switch has; a hook that only reads that
+file finds none and exits `0` silently, leaving the agent on its own terminal
+prompt. A producer with an explicit `KODA_DESKTOP_SOCKET` (tests, live kits)
+reaches the receiver, where the lane is ON by default since AVISOS-03 T5.
+Nothing is uninstalled and nothing on disk is touched.
 - **Honest next step:** reinstalling those hooks through the engine is a later
 unit (M6b-2), and the QP/1 question lane itself is removed in M7. Until then
 the lane above keeps working behind its switch.
@@ -620,8 +627,9 @@ this change.
 
 Human decision (22 Nov, carried from jesscore): Koda stops installing and
 managing `~/.pi/agent/extensions/koda-island` (and retiring a 0.1
-`abito-island`). **Retired, not deleted**, exactly like the switch above — one
-variable, `KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1`:
+`abito-island`). **Retired, not deleted**, in the same reversible shape as the
+switch above but with its OWN exact-`1` rule: one variable,
+`KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1`:
 
 - **Off (default).** `koda-hook install pi` answers the closed code
   `legacy_pi_extension_off` and produces **no plan**, so no plan hash exists and
@@ -663,11 +671,13 @@ default refusal at unit level: what remains then is the Rust suites above and
 the Windows smoke step, which still exercises the installer with the switch set
 to `1`; that step is UNVERIFIED on Windows from here.
 
-Tests: `tests/transport_receiver.rs` covers the default refusal, the untouched
-notice lane and the explicit opt-in; `src/handoff_tests.rs` covers the switch
-values and the publish decision. The QP/1 suites (`question_receiver`,
-`question_producer`, the QP cases in `transport_receiver`) opt in with
-`.legacy_questions(true)` so the legacy lane keeps its own coverage.
+Tests: `tests/transport_receiver.rs` covers the default admission (env unset),
+the exact-`0` refusal, `1` and every other value staying ON, the untouched
+notice lane and the library's explicit `.legacy_questions(true)` opt-in;
+`src/chathost_tests.rs` covers the switch values and pins the host wiring. The
+QP/1 suites (`question_receiver`, `question_producer`, the QP cases in
+`transport_receiver`) opt in with `.legacy_questions(true)` so the legacy lane
+keeps its own coverage.
 
 ## What M3 proves (and what it does not)
 

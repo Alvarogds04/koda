@@ -146,8 +146,10 @@ pub struct TransportOptions {
     pub on_connections: Box<dyn Fn(u32) + Send + Sync>,
     /// Invalidation only; callbacks run after all transport locks are dropped.
     pub on_question_change: Box<dyn Fn() + Send + Sync>,
-    /// AC-08/K-C: serve the legacy QP/1 question lane. OFF by default — Koda answers agent requests
-    /// through jesscore, and the old engine path is disabled (not deleted) behind this switch.
+    /// AC-08/K-C: serve the legacy QP/1 question lane. The receiver's own `TransportOptions::new`
+    /// default stays `false` (library opt-in: tests and embedders enable it explicitly); the host binary
+    /// passes `legacy_agent_requests_enabled()`, which is ON unless `KODA_LEGACY_AGENT_REQUESTS=0`
+    /// (AVISOS-03 T5).
     pub legacy_questions: bool,
 }
 
@@ -190,8 +192,9 @@ impl TransportOptions {
         self
     }
 
-    /// AC-08/K-C: opt in to the legacy QP/1 question lane (default OFF). Without it a
-    /// `questions_hello` is refused like an unsubscribed question: no `questions_ready`, connection
+    /// AC-08/K-C: switch the QP/1 question lane on or off for this receiver (receiver default OFF; the
+    /// host passes `legacy_agent_requests_enabled()`, ON unless `KODA_LEGACY_AGENT_REQUESTS=0`). With it
+    /// off a `questions_hello` is refused like an unsubscribed question: no `questions_ready`, connection
     /// closed, and the producer keeps its own terminal prompt. The v1 notice lane is unaffected.
     pub fn legacy_questions(mut self, enabled: bool) -> Self {
         self.legacy_questions = enabled;
