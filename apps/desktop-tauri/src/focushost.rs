@@ -462,10 +462,11 @@ pub fn folder_to_open(cwd: Option<&str>) -> Result<std::path::PathBuf, String> {
 }
 /// Pure: argv of the launch — exactly one folder argument after a fixed program, never a shell string.
 pub fn gs_open_args(folder: &std::path::Path) -> Vec<std::ffi::OsString> { vec![folder.as_os_str().to_owned()] }
-/// Pure: the override when it is a file, else the closed name on PATH; nothing else is ever guessed.
+/// Pure: the override when it is an ABSOLUTE path to a file, else the closed name on ABSOLUTE PATH entries;
+/// nothing else is ever guessed (a bare name or relative path is refused: `Command::new` would search PATH).
 pub fn gs_desktop_bin(override_bin: Option<&std::ffi::OsStr>, path_var: &str) -> Option<std::path::PathBuf> {
-    if let Some(bin) = override_bin { let path = std::path::PathBuf::from(bin); return path.is_file().then_some(path); }
-    std::env::split_paths(path_var).map(|dir| dir.join(GS_DESKTOP_BIN)).find(|path| path.is_file())
+    if let Some(bin) = override_bin { let path = std::path::PathBuf::from(bin); return (path.is_absolute() && path.is_file()).then_some(path); }
+    std::env::split_paths(path_var).filter(|dir| dir.is_absolute()).map(|dir| dir.join(GS_DESKTOP_BIN)).find(|path| path.is_file())
 }
 /// Best-effort, non-blocking (detached, reaped on a thread), never a shell; one redacted log line (never the folder).
 pub fn open_gentle_shell_folder_with(cwd: Option<&str>, override_bin: Option<&std::ffi::OsStr>, path_var: &str) -> Result<(), String> {

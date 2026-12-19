@@ -287,6 +287,47 @@ fn gentle_shell_argv_is_one_folder_the_override_wins_and_the_launch_spawns_the_f
 }
 
 #[test]
+fn gentle_shell_refuses_bare_and_relative_overrides_and_relative_path_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp_dir("gsrel"); let folder = dir.join("project"); std::fs::create_dir_all(&folder).unwrap();
+    let bin = tmp_dir("gsrelbin"); fake_bin(&bin, GS_DESKTOP_BIN); fake_bin(&bin, "fake-gs");
+    let (record, launcher) = (dir.join("argv.txt"), bin.join("fake-gs"));
+    std::fs::write(&launcher, format!("#!/bin/sh\nprintf '%s' \"$1\" > '{}'\n", record.display())).unwrap();
+    std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = bin.to_str().unwrap();
+    // a bare name resolves on PATH by Command::new; a relative path resolves against the cwd by is_file.
+    let relative = {
+        let (cwd, target) = (std::env::current_dir().unwrap(), &launcher);
+        let common = cwd.components().zip(target.components()).take_while(|(a, b)| a == b).count();
+        let mut rel = PathBuf::new();
+        for _ in 0..(cwd.components().count() - common) { rel.push(".."); }
+        for c in target.components().skip(common) { rel.push(c.as_os_str()); }
+        rel
+    };
+    assert!(relative.is_relative());
+    assert!(std::env::current_dir().unwrap().join(&relative).is_file(), "the relative override names an existing file from the cwd");
+    for bad in [std::ffi::OsStr::new("fake-gs"), relative.as_os_str()] {
+        assert_eq!(gs_desktop_bin(Some(bad), path), None, "refused override: {bad:?}");
+        assert_eq!(open_gentle_shell_folder_with(Some(folder.to_str().unwrap()), Some(bad), path), Err(GS_APP_MISSING.to_string()), "spawns nothing: {bad:?}");
+    }
+    // a relative PATH entry must not turn the fixed name into a relative program either
+    let rel_dir = relative.parent().unwrap();
+    assert_eq!(gs_desktop_bin(None, rel_dir.to_str().unwrap()), None, "relative PATH entry ignored");
+    assert_eq!(gs_desktop_bin(None, &format!("{}:{path}", rel_dir.display())), Some(bin.join(GS_DESKTOP_BIN)), "absolute PATH entry still used");
+    // the absolute executable override still spawns the recording fake
+    assert_eq!(gs_desktop_bin(Some(launcher.as_os_str()), ""), Some(launcher.clone()));
+    let _ = std::fs::remove_file(&record);
+    assert_eq!(open_gentle_shell_folder_with(Some(folder.to_str().unwrap()), Some(launcher.as_os_str()), ""), Ok(()));
+    let mut seen = None;
+    for _ in 0..200 {
+        if let Ok(text) = std::fs::read_to_string(&record) { if !text.is_empty() { seen = Some(text); break; } }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(seen.as_deref(), folder.to_str(), "the absolute override still receives the folder");
+    let _ = std::fs::remove_dir_all(&bin); let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn launch_picks_the_first_available_terminal_in_priority_order_with_fixed_argv() {
     let bin = tmp_dir("bins");
     fake_bin(&bin, "kgx");
