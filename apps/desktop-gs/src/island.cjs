@@ -17,6 +17,10 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const exact = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const displayOf = display => display && typeof display.projectName === 'string' && typeof display.agent === 'string'
   ? { projectName: display.projectName, agent: display.agent } : {};
+// R1-002: a receiver that refuses the unknown `cwd` key (exact key set) is remembered per endpoint until a new socket.
+const CWD_GRACE_MS = 60;
+const cwdAllowed = (state, endpoint) => !state || state.endpoint !== endpoint || state.accepted !== false;
+const rejectCwd = (state, endpoint) => { if (state) { state.endpoint = endpoint; state.accepted = false; } };
 
 // The island endpoint, re-resolved on every attempt (a restart binds a new p-XXXXXX/s).
 function openSocket({ resolve, platform = process.platform, open }) {
@@ -41,7 +45,7 @@ function writeLater(socket, line, clock) {
 
 // One HELLO -> READY -> notice frame (attention | attention_clear), then close (same shape as IslandClient notices).
 // `cwd` (T7) is the session's local folder when the producer validated it: the island opens it in Gentle Shell Desktop.
-function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd, clock = REAL_CLOCK, ...opts }) {
+function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd, cwdState, retried = false, clock = REAL_CLOCK, ...opts }) {
   let notice;
   if (kind === 'attention') {
     try { notice = normalizeAttention({ title, detail }); } catch { return Promise.resolve({ status: 'invalid_request' }); }
@@ -50,13 +54,20 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd
     const link = openSocket(opts);
     if (!link) { done({ status: 'unavailable' }); return; }
     const { socket, target, file } = link;
-    let stage = 'connect', settled = false, timer, buffer = Buffer.alloc(0);
+    let stage = 'connect', settled = false, timer, grace, buffer = Buffer.alloc(0);
     const stopTimer = () => { if (timer !== undefined) { clock.clearTimer(timer); timer = undefined; } };
     const finish = (status, last) => {
       if (settled) return;
-      settled = true; stopTimer();
+      settled = true; stopTimer(); clearTimeout(grace);
       done({ status });
       writeLater(socket, last ?? null, clock);
+    };
+    // A close while a cwd-bearing notice was in flight is a baseline receiver's refusal: resend once without cwd, remember it.
+    const lost = status => {
+      if (settled) return;
+      if (stage !== 'cwd' || retried) { finish(status); return; }
+      settled = true; stopTimer(); clearTimeout(grace); rejectCwd(cwdState, target.endpoint);
+      sendNotice({ ...opts, kind, project, sessionId, title, detail, display, cwd: null, cwdState, retried: true, clock }).then(done);
     };
     const arm = () => { stopTimer(); timer = clock.setTimer(() => finish('unavailable'), CONNECT_TIMEOUT_MS); };
     const noticeLine = () => {
@@ -67,7 +78,7 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd
       const fits = line => Buffer.byteLength(line) - 1 <= NOTICE_FRAME_BYTES;
       const build = (text, extra) => JSON.stringify({ ...base, id: randomUUID(), title: notice.title, detail: text, ...fields, ...extra }) + '\n';
       // A cwd that does not fit the 512-byte frame is dropped (the folder becomes unknown, never a broken frame).
-      const full = build(notice.detail, typeof cwd === 'string' && cwd.length > 0 ? { cwd } : {});
+      const full = build(notice.detail, typeof cwd === 'string' && cwd.length > 0 && cwdAllowed(cwdState, target.endpoint) ? { cwd } : {});
       if (fits(full)) return full;
       const plain = build(notice.detail, {});
       if (fits(plain)) return plain;
@@ -78,8 +89,7 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd
       }
       return null;
     };
-    socket.on('error', () => finish('unavailable'));
-    socket.on('close', () => { if (!settled) finish('unavailable'); });
+    socket.on('error', () => lost('unavailable')); socket.on('close', () => lost('unavailable'));
     socket.on('connect', () => {
       try {
         const after = verifyEndpoint(target.endpoint, target.runtime, { platform: opts.platform });
@@ -91,6 +101,7 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd
     });
     socket.on('data', chunk => {
       if (settled) return;
+      if (stage === 'cwd') { finish('sent'); return; } // inbound data after a cwd frame: it was not refused
       if (buffer.length + chunk.length > MAX_LINE_BYTES) { finish('unavailable'); return; }
       buffer = Buffer.concat([buffer, chunk]);
       const end = buffer.indexOf(10);
@@ -101,7 +112,10 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd
       if (stage !== 'ready' || line !== READY) { finish('unavailable'); return; }
       stopTimer();
       const payload = noticeLine();
-      finish(payload === null ? 'invalid_request' : 'sent', payload);
+      if (payload === null || !payload.includes('"cwd":')) { finish(payload === null ? 'invalid_request' : 'sent', payload); return; }
+      // Accepted frames get no reply: an older receiver's refusal is its close before this brief grace expires.
+      stage = 'cwd'; socket.write(payload);
+      grace = setTimeout(() => finish('sent'), CWD_GRACE_MS);
     });
   });
 }
@@ -109,7 +123,7 @@ function sendNotice({ kind, project, sessionId, title, detail, display = {}, cwd
 // One QP/1 question: hello -> questions_hello(1) -> question; answer | question_closed | cancel().
 // Returns { promise, cancel(reason) }. The question id is ours (UUID v4); GS's id never goes on the wire.
 // `cwd` (T7) is the session's local folder, when the producer validated it; omitted when it does not fit the frame.
-function askQuestion({ project, sessionId, request, display = {}, cwd, clock = REAL_CLOCK, ...opts }) {
+function askOnce({ project, sessionId, request, display = {}, cwd, cwdState, clock = REAL_CLOCK, ...opts }) {
   let normalized;
   try { normalized = normalizeRequest(request); } catch { return { promise: Promise.resolve({ status: 'invalid_request' }), cancel() {} }; }
   const id = randomUUID();
@@ -118,7 +132,7 @@ function askQuestion({ project, sessionId, request, display = {}, cwd, clock = R
     const link = openSocket(opts);
     if (!link) { done({ status: 'unavailable', id }); return; }
     const { socket, target, file } = link;
-    let stage = 'connect', settled = false, timer, buffer = Buffer.alloc(0), sentAt = 0, expiresAt = 0, count = 0, period = Date.now();
+    let stage = 'connect', settled = false, timer, buffer = Buffer.alloc(0), sentAt = 0, expiresAt = 0, count = 0, period = Date.now(), carried = false;
     const stopTimer = () => { if (timer !== undefined) { clock.clearTimer(timer); timer = undefined; } };
     const arm = (ms, onTimeout) => { stopTimer(); timer = clock.setTimer(() => { timer = undefined; onTimeout(); }, ms); };
     const write = (value, cap = FRAME_BYTES) => {
@@ -144,7 +158,7 @@ function askQuestion({ project, sessionId, request, display = {}, cwd, clock = R
       const last = stage === 'wait' ? cancelFrame(reason === 'expired' ? 'expired' : 'cancelled') : null;
       finish({ status: reason === 'expired' ? 'expired' : 'cancelled', id }, last);
     };
-    const connectionLost = () => finish({ status: stage === 'qready' ? 'unsupported_receiver' : 'unavailable', id });
+    const connectionLost = () => finish({ status: carried ? 'cwd_rejected' : stage === 'qready' ? 'unsupported_receiver' : 'unavailable', id, endpoint: target.endpoint });
 
     const receive = line => {
       let message;
@@ -213,10 +227,11 @@ function askQuestion({ project, sessionId, request, display = {}, cwd, clock = R
           sentAt = clock.now();
           expiresAt = sentAt + normalized.timeoutMs;
           const frame = (
-            (typeof cwd === 'string' && cwd.length > 0 && write({ v: 1, type: 'question', questionVersion: 1, project, sessionId, at: sentAt, id, kind: 'question',
+            (typeof cwd === 'string' && cwd.length > 0 && cwdAllowed(cwdState, target.endpoint) && write({ v: 1, type: 'question', questionVersion: 1, project, sessionId, at: sentAt, id, kind: 'question',
               text: normalized.text, options: normalized.options, allowFreeText: normalized.allowFreeText, expiresAt, ...displayOf(display), cwd })) ||
             write({ v: 1, type: 'question', questionVersion: 1, project, sessionId, at: sentAt, id, kind: 'question',
               text: normalized.text, options: normalized.options, allowFreeText: normalized.allowFreeText, expiresAt, ...displayOf(display) }));
+          carried = typeof frame === 'string' && frame.includes('"cwd":');
           if (!send(frame)) { finish({ status: 'unavailable', id }); return; }
           stage = 'wait';
           arm(normalized.timeoutMs, () => { if (!settled) finish({ status: 'expired', id }, cancelFrame('expired')); });
@@ -227,6 +242,13 @@ function askQuestion({ project, sessionId, request, display = {}, cwd, clock = R
     });
   });
   return { promise, cancel: reason => cancel(reason) };
+}
+
+function askQuestion(options) {
+  let reason = null, handle = askOnce(options);
+  const promise = handle.promise.then(result => result.status !== 'cwd_rejected' ? result
+    : (rejectCwd(options.cwdState, result.endpoint), handle = askOnce({ ...options, cwd: null }), reason !== null && handle.cancel(reason), handle.promise));
+  return { promise, cancel: r => { reason = r; handle.cancel(r); } };
 }
 
 module.exports = { sendNotice, askQuestion, FRAME_BYTES, NOTICE_FRAME_BYTES };

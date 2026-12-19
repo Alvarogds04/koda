@@ -54,7 +54,7 @@ function normalizeQuestion(session, raw) {
 
 // The folder the island may open in Gentle Shell Desktop (T7): only the LOCAL machine's folder, absolute, bounded and
 // without control characters (the same rule the island receiver enforces on the optional QP/1 `cwd` field).
-const wireCwd = (machine, cwd) => (machine === 'this' && typeof cwd === 'string' && cwd.length > 0 && cwd.length <= 2048 &&
+const wireCwd = (machine, cwd) => (machine === 'this' && typeof cwd === 'string' && cwd.length > 0 && Buffer.byteLength(cwd) <= 2048 &&
   !/[\u0000-\u001f\u007f-\u009f]/.test(cwd) && path.isAbsolute(cwd) ? cwd : null);
 
 module.exports = { isDialog, normalizeSession, normalizeQuestion, projectNameOf, wireCwd };

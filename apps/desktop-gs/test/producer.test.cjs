@@ -28,9 +28,9 @@ const machinesPayload = (cwd, state = 'waiting') => [{ id: MACHINE_ID, name: MAC
   lastSeen: 1797602619465, sessions: [sessionPayload(cwd, state)] }];
 const dialog = (id, method, extra = {}) => ({ type: 'extension_ui_request', id, method, title: 'T', ...extra });
 
-async function startProducer(t, { forbid = false, refuseQuestions = false } = {}) {
+async function startProducer(t, { forbid = false, refuseQuestions = false, rejectCwd = false } = {}) {
   const gs = await fakeGs(t, { prefix: PREFIX, forbid });
-  const receiver = await fakeReceiver(t, { refuseQuestions });
+  const receiver = await fakeReceiver(t, { refuseQuestions, rejectCwd });
   const fake = fakeClock();
   const logs = [];
   let islandUp = true;
@@ -348,6 +348,28 @@ test('attention in flight when the session stops waiting or the producer stops: 
     assert.equal(clears.length, 1, `exactly one attention_clear after ${end}`);
     assert.equal(clears[0].sessionId, `this-${SESSION}`);
     assert.equal(island.frames.filter(frame => frame.type === 'attention').length, 1);
+  }
+});
+
+// R1-002: a baseline receiver refuses a frame carrying the unknown `cwd` key (exact key set) and closes the socket.
+test('baseline receiver refusing cwd: notice and question still arrive without cwd, later frames omit it', async t => {
+  for (const rejectCwd of [true, 'question']) {
+    const cwd = cwdFixture(t);
+    const { gs, receiver, answers } = await startProducer(t, { rejectCwd });
+    const attentionPromise = receiver.next('attention');
+    gs.machines(machinesPayload(cwd));
+    const attention = await attentionPromise;
+    assert.equal(attention.title, 'Gentle Shell te necesita'); assert.equal('cwd' in attention, rejectCwd === 'question', 'only a notice the receiver accepted keeps cwd');
+    await waitFor(() => gs.hasSession(KEY));
+    const questionPromise = receiver.next('question');
+    gs.session(MACHINE_ID, SESSION, 'record', dialog(Q1, 'input', { title: 'Your name' }));
+    const question = await questionPromise;
+    assert.equal(question.text, 'Your name'); assert.equal('cwd' in question, false, 'resent once without cwd');
+    receiver.answer(question, { type: 'text', text: 'Ada' });
+    await waitFor(() => answers.length === 1);
+    const clearPromise = receiver.next('attention_clear'); gs.machines(machinesPayload(cwd, 'idle')); await clearPromise;
+    const againPromise = receiver.next('attention'); gs.machines(machinesPayload(cwd));
+    assert.equal('cwd' in await againPromise, false, 'later frames omit cwd');
   }
 });
 

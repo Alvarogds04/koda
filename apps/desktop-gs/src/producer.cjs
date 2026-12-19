@@ -62,6 +62,7 @@ class GsProducer {
     this.sessions = new Map();
     this.queue = [];
     this.inflight = null;
+    this.cwdState = { endpoint: null, accepted: true };
     this.stopped = false;
     this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), handlers: {
       sessionWaiting: entry => this.onSessionWaiting(entry),
@@ -107,7 +108,7 @@ class GsProducer {
     record.noticePending = true;
     sendNotice({ ...this.island, clock: this.clock, kind: 'attention', project: record.scope.project,
       sessionId: record.scope.sessionId, title: ATTENTION_TITLE, detail: record.detail, display: record.display,
-      cwd: wireCwd(record.info.machine, record.info.cwd) })
+      cwd: wireCwd(record.info.machine, record.info.cwd), cwdState: this.cwdState })
       .then(result => {
         record.noticePending = false;
         if (result.status === 'sent') {
@@ -212,7 +213,7 @@ class GsProducer {
     this.inflight = ask;
     const handle = askQuestion({ ...this.island, clock: this.clock, project: ask.scope.project,
       sessionId: ask.scope.sessionId, request: ask.request, display: ask.display,
-      cwd: wireCwd(ask.question.machine, ask.question.cwd) });
+      cwd: wireCwd(ask.question.machine, ask.question.cwd), cwdState: this.cwdState });
     ask.cancel = handle.cancel;
     handle.promise.then(result => this.onAskResult(ask, result));
   }

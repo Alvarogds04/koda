@@ -32,9 +32,11 @@ test('normalizeQuestion maps kind, options, timeout from RESULT §6 and never in
 test('wireCwd carries only the local machine absolute folder, bounded and without control characters', () => {
   assert.equal(wireCwd('this', '/work/workspace'), '/work/workspace');
   for (const [machine, cwd] of [['other', '/work/workspace'], ['this', 'work/workspace'], ['this', ''], ['this', null],
-    ['this', '/w/a\nb'], ['this', '/w/a\u001bb'], ['this', '/w/a\u007fb'], ['this', `/${'a'.repeat(2048)}`]]) {
+    ['this', '/w/a\nb'], ['this', '/w/a\u001bb'], ['this', '/w/a\u007fb'], ['this', `/${'a'.repeat(2048)}`],
+    ['this', `/${'é'.repeat(1100)}`]]) {
     assert.equal(wireCwd(machine, cwd), null, `${machine} ${JSON.stringify(cwd)}`);
   }
+  assert.equal(wireCwd('this', `/${'é'.repeat(1023)}`), `/${'é'.repeat(1023)}`, 'bounded in UTF-8 bytes, not code units');
 });
 
 test('normalizeSession keeps raw identifiers and derives a bounded projectName', () => {

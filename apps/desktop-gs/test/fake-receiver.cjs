@@ -7,7 +7,7 @@ const path = require('node:path');
 const net = require('node:net');
 const { EventEmitter } = require('node:events');
 
-async function fakeReceiver(t, { refuseQuestions = false } = {}) {
+async function fakeReceiver(t, { refuseQuestions = false, rejectCwd = false } = {}) {
   const runtime = fs.mkdtempSync(path.join(path.resolve(__dirname, '..'), '.test-'));
   fs.chmodSync(runtime, 0o700);
   const directory = fs.mkdtempSync(path.join(runtime, 'p-'));
@@ -25,7 +25,9 @@ async function fakeReceiver(t, { refuseQuestions = false } = {}) {
       while ((end = bytes.indexOf('\n')) >= 0) {
         const raw = bytes.slice(0, end); rawFrames.push(raw + '\n');
         bytes = bytes.slice(end + 1);
-        const frame = JSON.parse(raw); frames.push(frame); events.emit('frame', frame);
+        const frame = JSON.parse(raw);
+        if (rejectCwd && typeof frame.cwd === 'string' && (rejectCwd === true || rejectCwd === frame.type)) return socket.destroy();
+        frames.push(frame); events.emit('frame', frame);
         if (frame.type === 'hello') socket.write('{"v":1,"type":"ready"}\n');
         if (frame.type === 'questions_hello') {
           if (refuseQuestions) { socket.destroy(); return; }

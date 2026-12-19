@@ -50,7 +50,7 @@ prefix never appears in a log line or an error. An HTTP 403 means the server was
 - Reconnect backoff for both SSE streams: 1, 2, 4, 8, 16, 30 s (capped), reset after a 200 response. The
   SSE idle timeout is 30 s, above Gentle Shell's 15 s `: keep-alive`.
 - Bot vs session identity is **not** in the Gentle Shell web payloads; it is never invented here.
-- **The session folder (AVISOS-03 T7):** the local (`id: "this"`) session `cwd` rides the QP/1 `attention`/`question` frames as the additive, optional `cwd` field (absolute, ≤2048 bytes, no control characters — `wireCwd`).
+- **The session folder (AVISOS-03 T7):** the local (`id: "this"`) session `cwd` rides the QP/1 `attention`/`question` frames as the additive, optional `cwd` field (absolute, ≤2048 UTF-8 bytes, no control characters — `wireCwd`). A baseline island that refuses the unknown `cwd` key (exact key set) closes the socket: the producer resends that frame once without `cwd` and omits `cwd` from later frames until the island binds a new socket (`p-XXXXXX/s`).
 
 ## What it answers (T3)
 
