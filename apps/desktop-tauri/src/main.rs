@@ -473,6 +473,10 @@ impl TauriIo<'_> {
     fn set_size(&self, w: i32, h: i32) {
         if let Err(e) = nativewindow::set_size(self.0, w, h) {
             eprintln!("set_size({w},{h}) failed: {e}");
+            return;
+        }
+        if let Ok(asked) = nativewindow::logical_size(w, h, self.0.scale_factor().unwrap_or(1.0)) {
+            geometry::record_host_window_size(&mut HOST_WINDOW_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()), asked);
         }
     }
     fn set_outer_position(&self, x: i32, y: i32) {
@@ -714,6 +718,9 @@ static SCALE_BITS: AtomicU64 = AtomicU64::new(0x3FF0_0000_0000_0000);
 /// AVISOS-03 T6 (S4): the logical window size the human resized the island to (>= geometry::MIN_WINDOW), or None
 /// while the default 792x580 is in force. Main-window only; while set, the placement funnel never re-forces size/place.
 static USER_WINDOW_SIZE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+/// AVISOS-03 T6 (S4, R3-001): logical sizes the host asked the native window for, still in flight (bounded,
+/// consumed by the matching Resized report), so a host echo is never taken for a human resize.
+static HOST_WINDOW_REQUESTS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
 
 fn user_window_size_kept() -> bool {
     USER_WINDOW_SIZE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
@@ -2325,13 +2332,12 @@ fn main() {
                 if let tauri::WindowEvent::Resized(size) = event {
                     #[cfg(any(debug_assertions, feature = "probe"))]
                     probe::mark(format!("tao Resized {}x{}", size.width, size.height));
-                    // AVISOS-03 T6 (S4): the human may resize the island; record their size (logical, floor 760x460) so the
-                    // placement funnel never re-forces the default 792x580. Our own set_size echoes exactly what it asked.
-                    let state = window.state::<AppState>();
+                    // AVISOS-03 T6 (S4, R3-001): match against the sizes the host itself asked for (still in flight),
+                    // never the current desired height; only a size matching no pending host request is the human's.
                     let scale = window.scale_factor().unwrap_or(1.0);
                     if let Ok(logical) = nativewindow::logical_size(size.width as i32, size.height as i32, scale) {
-                        let asked = (geometry::ISLAND_WINDOW.0, state.window_h.load(Ordering::SeqCst));
-                        if let Some(user) = geometry::user_window_size(logical, asked) {
+                        let mut pending = HOST_WINDOW_REQUESTS.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(user) = geometry::classify_window_resize(&mut pending, logical) {
                             record_user_window_size(user);
                         }
                     }

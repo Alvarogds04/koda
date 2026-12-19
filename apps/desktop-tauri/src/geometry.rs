@@ -322,11 +322,19 @@ pub fn island_window_rect_where(monitor: Option<Rect>, area: Rect, reported_scal
 pub fn clamp_window_size(w: i32, h: i32) -> (i32, i32) {
     (w.max(MIN_WINDOW.0), h.max(MIN_WINDOW.1))
 }
-/// AVISOS-03 T6 (S4): the human's window size from a native Resized report (logical px, same units as `asked`), or
-/// None when the report is only the host's own set_size echoed back (exactly the size it asked for). A real resize
-/// is kept (clamped to MIN_WINDOW) so the placement funnel never re-forces the default while the human resized.
-pub fn user_window_size(reported: (i32, i32), asked: (i32, i32)) -> Option<(i32, i32)> {
-    (reported != asked).then(|| clamp_window_size(reported.0, reported.1))
+/// AVISOS-03 T6 (S4, R3-001): logical sizes the host asked the native window for, bounded; a Resized report matching
+/// one is the host's own echo (consumed, never a human resize), even when the desired size has changed since.
+pub const PENDING_WINDOW_SIZES: usize = 8;
+pub fn record_host_window_size(pending: &mut Vec<(i32, i32)>, asked: (i32, i32)) {
+    if pending.len() == PENDING_WINDOW_SIZES { pending.remove(0); }
+    pending.push(asked);
+}
+pub fn classify_window_resize(pending: &mut Vec<(i32, i32)>, reported: (i32, i32)) -> Option<(i32, i32)> {
+    if let Some(i) = pending.iter().position(|&asked| asked == reported) {
+        pending.remove(i);
+        return None;
+    }
+    Some(clamp_window_size(reported.0, reported.1))
 }
 /// A long question may grow the native window up to this share of the work-area height (human: «abito se ajusta al tamaño»).
 pub const WINDOW_GROWTH_PERCENT: i32 = 70;
@@ -1272,15 +1280,20 @@ mod tests {
     }
 
     #[test]
-    fn a_user_resize_is_kept_and_the_hosts_own_echo_is_not() {
-        // the funnel's own set_size echoes back exactly the size it asked for: not a user resize
-        assert_eq!(user_window_size(ISLAND_WINDOW, ISLAND_WINDOW), None);
-        assert_eq!(user_window_size((792, 733), (792, 733)), None, "a grown question window's own echo too");
-        // the human resized larger: kept exactly, so the funnel must not re-force the default
-        assert_eq!(user_window_size((1000, 700), ISLAND_WINDOW), Some((1000, 700)));
-        assert_eq!(user_window_size((792, 733), ISLAND_WINDOW), Some((792, 733)));
-        // a report under the floor (WM rounding or a stale request) is clamped, never kept under 760x460
-        assert_eq!(user_window_size((500, 300), ISLAND_WINDOW), Some(MIN_WINDOW));
-        assert_eq!(user_window_size((760, 460), ISLAND_WINDOW), Some(MIN_WINDOW));
+    fn a_user_resize_is_kept_and_pending_host_requests_are_not() {
+        let mut pending = Vec::new();
+        record_host_window_size(&mut pending, ISLAND_WINDOW);
+        record_host_window_size(&mut pending, (ISLAND_WINDOW.0, 733));
+        // R3-001: A's event arrives after the desired height moved on to B: still the host's echo, not a human resize
+        assert_eq!(classify_window_resize(&mut pending, ISLAND_WINDOW), None);
+        assert_eq!(classify_window_resize(&mut pending, (ISLAND_WINDOW.0, 733)), None);
+        // any size matching no pending host request is the human's, kept exactly or clamped to the floor
+        assert_eq!(classify_window_resize(&mut pending, (1000, 700)), Some((1000, 700)));
+        assert_eq!(classify_window_resize(&mut pending, (500, 300)), Some(MIN_WINDOW));
+        assert_eq!(classify_window_resize(&mut pending, (760, 460)), Some(MIN_WINDOW));
+        // bounded: stale requests fall out oldest first
+        for h in 0..=PENDING_WINDOW_SIZES as i32 { record_host_window_size(&mut pending, (792, 600 + h)); }
+        assert_eq!(classify_window_resize(&mut pending, (792, 600)), Some((792, 600)));
+        assert_eq!(classify_window_resize(&mut pending, (792, 600 + PENDING_WINDOW_SIZES as i32)), None);
     }
 }

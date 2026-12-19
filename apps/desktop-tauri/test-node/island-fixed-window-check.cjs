@@ -221,13 +221,14 @@ test('AVISOS-03 T6 (S4): the island window is resizable with a 760x460 native fl
   assert.deepEqual([conf.width, conf.height], [792, 580], 'the default size is unchanged');
   assert.match(geometry, /pub const MIN_WINDOW: \(i32, i32\) = \(760, 460\);/, 'geometry::MIN_WINDOW is the 760x460 floor');
   assert.match(geometry, /pub fn clamp_window_size\(/, 'a requested window size is clamped to the floor');
-  assert.match(geometry, /pub fn user_window_size\(/, 'a native resize is told apart from the host\'s own echo');
+  assert.match(geometry, /pub fn classify_window_resize\(/, 'a native resize is told apart from the host\'s pending requests');
   const main = fs.readFileSync(path.join(__dirname, '../src/main.rs'), 'utf8');
   const funnel = main.slice(main.indexOf('fn ensure_island_window('), main.indexOf('/// Set once a clean quit starts'));
   assert.match(funnel, /let user_resized = user_window_size_kept\(\);/, 'the funnel reads whether the human resized the window');
   assert.match(funnel, /if !user_resized && io\.size\(\) != \(wanted\.w, wanted\.h\) \{\s*io\.set_size\(wanted\.w, wanted\.h\);/, 'a user-resized window is never re-forced to the default size');
   assert.match(funnel, /if !user_resized && !dragging && io\.outer_position\(\) != \(wanted\.x, wanted\.y\) \{\s*io\.set_outer_position\(wanted\.x, wanted\.y\);/, 'nor moved back to the default placement');
-  assert.match(main, /geometry::user_window_size\(/, 'a real native resize is recorded as the human size');
+  assert.match(main, /geometry::classify_window_resize\(/, 'a real native resize is recorded as the human size');
+  assert.match(main, /geometry::record_host_window_size\(/, 'each host set_size is recorded as a pending request');
   assert.match(main, /static USER_WINDOW_SIZE: Mutex<Option<\(i32, i32\)>>/, 'the human size lives in the main-window state');
   assert.match(main, /record_user_window_size\(user\);/, 'the Resized handler records the human size');
   assert.match(main, /nativewindow::set_min_size\(/, 'setup installs the native minimum floor');
