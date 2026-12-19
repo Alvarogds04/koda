@@ -24,7 +24,10 @@ const notEmptyShell = (s, why) => {
   assert.ok(!/Terminó|Error/.test(s.title), `${why}: title «${s.title}»`);
   assert.notEqual(s.view, 'notices', `${why}: lane still open`);
   assert.ok(!s.notices || s.notices.h === 0 || s.notices.h > 20, `${why}: 2px #notices sliver ${JSON.stringify(s.notices)}`);
-  if (s.strip === 'on') assert.equal(Math.round(s.island.h), 186, why); else assert.equal(Math.round(s.island.h), 150, `${why}: island is the 150 overview ${JSON.stringify(s.island)}`);
+  // K3-15 T10b (S15): the empty shell returns to the plain overview card, and that card IS the canvas (504x460) whether the engine band /
+  // notice strip is on or off: the band stack no longer grows the island, so a leftover 186 would be the old growth. No takeover may stay.
+  assert.equal(Math.round(s.island.w), 504, `${why}: island is the 504 canvas width ${JSON.stringify(s.island)}`);
+  assert.equal(Math.round(s.island.h), 460, `${why}: island is the canvas overview (460), not a leftover band growth ${JSON.stringify(s.island)}`);
 };
 (async () => {
   for (const theme of ['dark', 'light']) {
@@ -39,7 +42,12 @@ const notEmptyShell = (s, why) => {
     try {
       const s = await snap(r);
       assert.equal(s.takeover, 'finished'); assert.match(s.title, /Terminó/);
-      assert.equal(Math.round(s.card.w), 570); assert.equal(Math.round(s.card.h), 96);
+      // K3-15 T10b (S15): the pane lives in the 504-wide canvas take-over lane, so the card is 354 wide (it was 570 in the old 720 notch);
+      // its 96 px height and its own controls are unchanged, and the card never leaves the island.
+      assert.equal(Math.round(s.card.w), 354, `${theme} (b) the card in the canvas' take-over pane`);
+      assert.equal(Math.round(s.card.h), 96);
+      const box = await r.page.evaluate(() => { const c = document.getElementById('notice-card').getBoundingClientRect(), i = document.getElementById('island').getBoundingClientRect(); return { l: c.left, r: c.right, il: i.left, ir: i.right }; });
+      assert.ok(box.l >= box.il - 1 && box.r <= box.ir + 1, `${theme} (b) the card stays inside the island (${Math.round(box.l)}..${Math.round(box.r)} vs ${Math.round(box.il)}..${Math.round(box.ir)})`);
       const btn = await r.measure('#notice-card-terminal, #notice-card-ok, #notice-card button');
       assert.ok(btn.some(b => b.shown), `${theme} (b) Ver/OK present`);
     } finally { await r.close(); }

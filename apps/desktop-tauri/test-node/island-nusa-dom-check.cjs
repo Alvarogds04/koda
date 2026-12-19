@@ -35,14 +35,20 @@ test('three tabs, tablist semantics, no Chat tab', () => {
 test('no minibot or blob inside #nusa', () => {
   assert.ok(!/minibot|blobs|overview-view/.test(nusa));
 });
-test('css: black floating card, r26 on all four corners, no ears, hairline + centred shadow, veil tokens, legacy hidden in the idle overview only', () => {
-  // isla-cualquier-lado S1/S5 (artboard 02): the notch's `0 0 26px 26px`, its #nusa-ear and its `0 18px 40px` are gone
+test('css: black floating card, r20 on all four corners, no ears, hairline + centred shadow, veil tokens, legacy hidden in the idle overview only', () => {
+  // isla-cualquier-lado S1/S5 (artboard 02): the notch's `0 0 26px 26px`, its #nusa-ear and its `0 18px 40px` are gone. K3-15 T10b
+  // (S15): the idle overview card IS the approved canvas, so its radius is the canvas' own 20, not the old notch's 26.
   const css = read('island-nusa.css'), plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  assert.ok(/#island \{ background: #000; border-radius: 26px; \}/.test(plain), 'the idle overview card is r26 all round');
+  assert.ok(/#island \{ background: #000; border-radius: 20px; \}/.test(plain), 'the idle overview card is r20 all round');
   assert.ok(!/border-radius:\s*0 0 26px 26px/.test(plain), 'no square-topped notch radius left');
   assert.ok(!/nusa-ear/.test(plain) && !/nusa-ear/.test(read('island-nusa-mount.js').replace(/^\s*\/\/.*$/gm, '')), 'no concave ears');
   assert.ok(/box-shadow: 0 0 0 1px var\(--win-line\), 0 12px 40px rgba\(0,0,0,\.45\)/.test(plain), 'hairline + centred drop shadow');
-  assert.ok(!/0 18px 40px/.test(plain), 'the downward notch shadow is gone');
+  // isla-cualquier-lado S1/S5: the notch CARD never wears its retired downward shadow again. K3-15 T5b (measured 10-dic) added a floating
+  // PANEL to this file — the rail's search list — and the app's one panel shadow is exactly that value (the «+» menu in style.css wears
+  // `0 18px 40px`), so the ban is on the CARD, not on the number: every rule carrying it is named here, and the card's own rule keeps the
+  // hairline + centred shadow asserted just above.
+  const downward = [...plain.matchAll(/([^{}]+)\{[^}]*0 18px 40px[^}]*\}/g)].map(m => m[1].trim());
+  assert.deepEqual(downward, ['#abitobots-rail .ab-search'], `only the floating panel wears a drop shadow, never the notch card (${JSON.stringify(downward)})`);
   assert.ok(/#000/.test(css));
   for (const t of ['--island-live', '--sun', '--go', '--red-11']) assert.ok(css.includes(t), t);
   const sel = ':not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"])';
@@ -53,10 +59,12 @@ test('mount: uses the model, 30 s clock, wheel and keys, not while typing', () =
   const js = read('island-nusa-mount.js');
   for (const s of ['AbitoNusa', 'clockText', '30000', 'wheelStep', 'keyStep', 'arrows', 'veilState', 'typing']) assert.ok(js.includes(s), s);
 });
-test('island.js: card geometry 720x150, r26 on all four corners, anchored on the edge Rust sends', () => {
+test('island.js: card geometry is the canvas (504x460), r20 on all four corners, anchored on the edge Rust sends', () => {
   const js = read('island.js');
-  assert.ok(/const OVERVIEW = \{ w: 720, h: 150, r: 26, gap: 0, clay: 64, clayX: 598, cy: 74 \}/.test(js));
-  assert.ok(/const radius = lerp\(COMPACT\.r, OVERVIEW\.r, p\)/.test(js), 'every corner goes 16 -> 26 (no square top)');
+  // K3-15 T10b (S15): the design's measured canvas is the card's ONE size table (geometry::CANVAS_*); the overview IS that box.
+  assert.ok(/const CANVAS = Object\.freeze\(\{ w: 504, h: 460, menuH: 520, pageH: 540, r: 20 \}\)/.test(js), 'the canvas table');
+  assert.ok(/const OVERVIEW = \{ w: CANVAS\.w, h: CANVAS\.h, r: CANVAS\.r, gap: 0, clay: 64, clayX: 382, cy: 230 \}/.test(js));
+  assert.ok(/const radius = lerp\(COMPACT\.r, OVERVIEW\.r, p\)/.test(js), 'every corner goes 16 -> 20 (no square top)');
   assert.ok(/put\(island, 'borderRadius', `\$\{radius\}px \$\{radius\}px \$\{radius\}px \$\{radius\}px`\)/.test(js));
   assert.ok(!/rTop/.test(js), 'no top radius of its own');
   assert.ok(/function setPhase\(phase, nextEdge\)/.test(js) && /let edge = 'top'/.test(js), 'the edge comes from Rust with the phase');

@@ -59,9 +59,15 @@
   const CONNECT_WAIT_MS = 4000; // how long the page may show «Conectando» before it stops waiting for a first state
   function connectionView(state) {
     // No state at all = the engine has not answered yet. That is a WAIT, not «Sin motor»: saying the engine is
-    // missing before it was even asked made every first open look broken.
+    // missing before it was even asked made every first open look broken. Nothing is known yet, so there is no cause to
+    // state: `cause` stays empty and the pinned sentence stands on its own.
+    //
+    // K3-15 T8b (native review R2-001): `cause` is a FIELD of this view, filled from the ONE CONNECTION map, and the
+    // announced sentence is built from it (`${word}: ${cause}`) — so a surface that shows the cause as a line next to the
+    // word reads it here and nobody has to parse a formatted aria to find it. The arias stay byte for byte what Ajustes,
+    // its banner and the tests already read.
     if (state === null || state === undefined || (state && state.connection === 'connecting')) {
-      return { kind: 'connecting', word: 'Conectando', icon: 'ring', tone: 'live', aria: 'Conectando con el motor del agente.' };
+      return { kind: 'connecting', word: 'Conectando', icon: 'ring', tone: 'live', cause: '', aria: 'Conectando con el motor del agente.' };
     }
     const c = state && state.connection;
     // K2-05 boot order = Gentle Dot (ChatSurface statusText; the daemon answers before its engine is ready):
@@ -69,15 +75,18 @@
     // kind `no_daemon` + `starting: true`: the Ajustes banner (vendor hub/accounts.js) gives `no_daemon` its
     // quiet «○» look and the red «✗» to every other kind; `starting` tells this one apart.
     if (c === 'connected' && state.engine === 'starting') {
-      return { kind: 'no_daemon', starting: true, word: 'Arrancando…', icon: 'ring', tone: 'live', aria: 'Arrancando…: Koda está arrancando… abriendo tu conversación.' };
+      const cause = 'Koda está arrancando… abriendo tu conversación.';
+      return { kind: 'no_daemon', starting: true, word: 'Arrancando…', icon: 'ring', tone: 'live', cause, aria: `Arrancando…: ${cause}` };
     }
     // K3-09 M5c (U1): a restart is its own word (the human pressed «Reiniciar», or the engine restarted by itself).
     if (c === 'connected' && state.engine === 'restarting') {
-      return { kind: 'no_daemon', starting: true, word: 'Reiniciando…', icon: 'ring', tone: 'live', aria: 'Reiniciando…: El motor se está reiniciando…' };
+      const cause = 'El motor se está reiniciando…';
+      return { kind: 'no_daemon', starting: true, word: 'Reiniciando…', icon: 'ring', tone: 'live', cause, aria: `Reiniciando…: ${cause}` };
     }
     // K3-09 M5c (U1): the engine answered and then stopped (or says it is unavailable): not a wait, so «Reintentar».
     if (c === 'connected' && (state.engine === 'stopped' || state.engine === 'unavailable')) {
-      return { kind: 'lost', word: 'Motor detenido', icon: 'triangle', tone: 'red', aria: 'Motor detenido: El motor se detuvo; probá reintentar.', retry: RETRY };
+      const cause = 'El motor se detuvo; probá reintentar.';
+      return { kind: 'lost', word: 'Motor detenido', icon: 'triangle', tone: 'red', cause, aria: `Motor detenido: ${cause}`, retry: RETRY };
     }
     if (c === 'connected') return null;
     const missing = c === 'no_daemon' && state.last_error && state.last_error.code;
@@ -86,22 +95,29 @@
       // K2-05 (S1, S4): the engine is Koda's own, bundled — never named Pi. The detail is the daemon host's
       // incomplete-install sentence (daemonhost.rs failure_sentence(PiMissing)), never npm advice: the user never
       // installs an engine by hand. The code stays `pi_missing`.
-      const help = missing === 'node_missing' ? 'instalalo desde nodejs.org.' : 'La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda.';
-      return { kind: c, word, icon: 'plug-off', tone: 'faint', aria: `${word}: ${help}` };
+      const cause = missing === 'node_missing' ? 'instalalo desde nodejs.org.' : 'La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda.';
+      return { kind: c, word, icon: 'plug-off', tone: 'faint', cause, aria: `${word}: ${cause}` };
     }
     // K2-02 D1: Koda's own runtime folder is present but broken (daemonhost BUNDLED_RUNTIME_INVALID_SENTENCE).
     if (missing === 'bundled_runtime_invalid') {
-      return { kind: c, word: 'Instalación dañada', icon: 'plug-off', tone: 'faint', aria: 'Instalación dañada: La instalación de Koda está dañada: volvé a instalar Koda.' };
+      const cause = 'La instalación de Koda está dañada: volvé a instalar Koda.';
+      return { kind: c, word: 'Instalación dañada', icon: 'plug-off', tone: 'faint', cause, aria: `Instalación dañada: ${cause}` };
     }
     const secs = countdown(state);
     // K3-09 M5c (U1): a lost connection the keeper is already retrying reads as a wait with its countdown.
     if (c === 'lost' && secs !== null) {
-      const word = `Reconectando… ${secs} s`;
-      return { kind: 'lost', word, icon: 'ring', tone: 'live', aria: `${word}: Se perdió la conexión con el motor; reintento automático en ${secs} s.`, retry: RETRY };
+      const word = `Reconectando… ${secs} s`, cause = `Se perdió la conexión con el motor; reintento automático en ${secs} s.`;
+      return { kind: 'lost', word, icon: 'ring', tone: 'live', cause, aria: `${word}: ${cause}`, retry: RETRY };
     }
     const row = Object.prototype.hasOwnProperty.call(CONNECTION, c) ? CONNECTION[c] : CONNECTION.no_daemon;
     const more = c === 'no_daemon' && secs !== null ? ` Reintento automático en ${secs} s.` : '';
-    return { kind: c in CONNECTION ? c : 'no_daemon', word: row[0], icon: row[1], tone: row[2], aria: `${row[0]}: ${row[3]}${more}`, retry: RETRY };
+    const cause = `${row[3]}${more}`;
+    return { kind: c in CONNECTION ? c : 'no_daemon', word: row[0], icon: row[1], tone: row[2], cause, aria: `${row[0]}: ${cause}`, retry: RETRY };
+  }
+  // K3-15 T8 (S10, T8b/R2-001): a connection state's cause, as the field the view already carries.
+  function connectionCause(state) {
+    const view = connectionView(state);
+    return view && typeof view.cause === 'string' ? view.cause : '';
   }
   // Island status-row deep links (abito:settings-select) -> the section id inside Ajustes -> Conexiones.
   const PI_SECTIONS = Object.freeze({ 'accounts:agentes': 'connections-agents', 'accounts:motor': 'daemon-restart', 'accounts:proveedores': 'provider-list' });
@@ -956,7 +972,7 @@
     return '';
   }
 
-  return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, accountRows, loginMethods, createValidity,
+  return { PI_SECTIONS, KEY_IDS, keyRows, keyPayload, keyError, ownedAccounts, colorRows, soundGainProblem, gainPercent, autoCloseSegments, islandSizeSegments, islandSizeProblem, isSettingsWindow, settingsWindowView, quickPanelView, displayNameProblem, islandInteractionView, autoCloseProblem, commandOutcome, hotkeySetOutcome, makeDrafts, providerRows, cancelPlan, TABS, tabById, tabAlias, servicesGroupVisible, tabKeyTarget, METHOD_CARDS, providerList, loginPlan, pendingLogin, pendingLoginReady, connectedAccounts, AGENT_IDS, agentsView, directOutcome, agentActionFailure, planSummary, AGENTS_WAIT_MS, CONNECT_WAIT_MS, LOGOUT_WORD, SOUND_DEFAULT: false, connectionView, connectionCause, accountRows, loginMethods, createValidity,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     maskInput, promptView, replyValid, eventView, safeWebUrl, flowOutcome, connectorsView, soundDefault, generalView, captureCombo,
     motorRowView, retryPayload,

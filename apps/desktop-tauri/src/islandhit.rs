@@ -51,7 +51,7 @@ pub(crate) fn next_poll(visible: bool, cursor: Option<(f64, f64)>, outer: Rect) 
 mod tests {
     use super::*;
     use crate::islandshape::{input_rects, Report};
-    const WINDOW: (i32, i32) = (752, 340);
+    const WINDOW: (i32, i32) = koda_island::geometry::ISLAND_WINDOW;
     fn disc() -> Vec<Rect> { input_rects(Report { w: 40, h: 32, settled: true }, WINDOW, false) }
 
     #[test]
@@ -71,30 +71,31 @@ mod tests {
         assert!(!covers(&[], (0.0, 0.0)));
     }
 
-    /// The bug itself. The compact disc is a small box at the top centre of a 752x340 window: a click anywhere else in that window must
-    /// reach whatever is below, and a click on the disc must stay with Abito.
+    /// The bug itself. The compact disc is a small box at the top centre of the ONE 792x580 native window: a click anywhere else in
+    /// that window must reach whatever is below, and a click on the disc must stay with Abito.
     #[test]
     fn a_click_on_the_compact_disc_stays_and_a_click_anywhere_else_in_the_window_passes_through() {
         let rects = disc();
-        let centre = (376.0, 16.0);
+        let centre = (396.0, 16.0);
         assert!(!click_through(Some(centre), &rects, false, false, true), "the disc takes the click");
-        for point in [(5.0, 5.0), (376.0, 100.0), (376.0, 339.0), (700.0, 16.0), (10.0, 330.0), (355.0, 16.0), (397.0, 16.0)] {
+        for point in [(5.0, 5.0), (396.0, 100.0), (396.0, 579.0), (700.0, 16.0), (10.0, 570.0), (375.0, 16.0), (417.0, 16.0)] {
             assert!(click_through(Some(point), &rects, false, false, true), "{point:?} is transparent window area: the click goes to the app below");
         }
         // the disc's rounded corners (r16 on all four) are transparent too, exactly like the Linux input region (#503 S29)
-        assert!(click_through(Some((356.5, 0.5)), &rects, false, false, true), "top-left corner pixel of the disc passes clicks");
+        assert!(click_through(Some((376.5, 0.5)), &rects, false, false, true), "top-left corner pixel of the disc passes clicks");
         // the rounded edge gives up at most one drawn pixel per row (inset rounded UP, islandshape S29), so probe one pixel inside it
-        assert!(!click_through(Some((357.5, 16.5)), &rects, false, false, true), "the middle of its left edge takes them");
+        assert!(!click_through(Some((377.5, 16.5)), &rects, false, false, true), "the middle of its left edge takes them");
     }
 
     #[test]
     fn the_disc_and_the_expanded_island_are_covered_exactly() {
         let disc = input_rects(Report { w: 40, h: 32, settled: true }, WINDOW, false);
-        assert!(!click_through(Some((376.0, 16.0)), &disc, false, false, true), "the disc takes its own click");
-        assert!(click_through(Some((376.0, 40.0)), &disc, false, false, true), "below the disc is transparent");
-        let expanded = input_rects(Report { w: 720, h: 150, settled: true }, WINDOW, false);
-        assert!(!click_through(Some((376.0, 100.0)), &expanded, false, false, true), "an open island takes clicks on its body");
-        assert!(click_through(Some((376.0, 250.0)), &expanded, false, false, true), "below an open island is transparent");
+        assert!(!click_through(Some((396.0, 16.0)), &disc, false, false, true), "the disc takes its own click");
+        assert!(click_through(Some((396.0, 40.0)), &disc, false, false, true), "below the disc is transparent");
+        // K3-15 T10a: the open island is a canvas card (the rest canvas 504x460), centred in the one window
+        let expanded = input_rects(Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_REST.1, settled: true }, WINDOW, false);
+        assert!(!click_through(Some((396.0, 230.0)), &expanded, false, false, true), "an open island takes clicks on its body");
+        assert!(click_through(Some((396.0, 500.0)), &expanded, false, false, true), "below an open island is transparent");
     }
 
     /// Condition 2 of the approval: questions and approval cards must never become click-through while shown.
@@ -122,7 +123,7 @@ mod tests {
 
     #[test]
     fn polling_stops_when_hidden_is_slow_when_far_and_fast_only_near_or_over_the_window() {
-        let outer = (1000, 0, 1880, 850); // 752x340 at 2.5x, top of a big screen
+        let outer = (1000, 0, 1980, 1450); // 792x580 at 2.5x, top of a big screen
         assert_eq!(next_poll(false, Some((1500.0, 100.0)), outer), None, "hidden: no polling at all");
         assert_eq!(next_poll(true, Some((1500.0, 100.0)), outer), Some(NEAR_POLL), "over the window");
         assert_eq!(next_poll(true, Some((1000.0 - NEAR_MARGIN_PX + 1.0, 100.0)), outer), Some(NEAR_POLL), "just inside the margin");

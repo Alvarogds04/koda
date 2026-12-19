@@ -238,6 +238,85 @@ try {
     assert.equal(withHeavy.length, 1, `the heavy check is alone in its shard (got ${withHeavy.join(', ')})`);
     assert.equal(shards.flat().length, 9, 'the two shards still cover every named check exactly once');
   });
+  /* ---- Group E: run-node-checks.sh, the bash runner used on this box (K3-15 T9a). It is read through its `--list`, which
+     prints `<browser|node> <check>` and runs nothing: the two 9-dic false failures reached Chromium only through
+     island-geometry-harness.cjs, so the runner gave them the 6 GB virtual-memory cap and every launch died with
+     «Target page, context or browser has been closed». ---- */
+  const shRunner = path.join(repo, 'run-node-checks.sh');
+  const bashProbe = spawnSync('bash', ['-c', 'exit 0']);
+  const hasBash = !bashProbe.error && bashProbe.status === 0;
+  // SHARD is cleared so an ambient value cannot stand in for the one under test (the runner is what reads it).
+  const runSh = (args, extra = {}) => spawnSync('bash', [shRunner, ...args], {
+    cwd: crate, encoding: 'utf8', timeout: 120000,
+    env: { ...process.env, SHARD: '', CAP_SECONDS: '', GEO_CAP_SECONDS: '', ...extra },
+  });
+  /** The bash runner's `--list` as [{ kind, file }] (`kind` is `browser` or `node`). */
+  const shListed = (extra = {}) => {
+    const r = runSh(['--list'], extra);
+    assert.equal(r.status, 0, `run-node-checks.sh --list exits 0 (${r.stdout}${r.stderr})`);
+    const rows = r.stdout.trim().split(/\r?\n/).filter(Boolean).map((l) => {
+      const [kind, file] = l.split(/\s+/);
+      return { kind, file };
+    });
+    assert.ok(rows.length > 0, 'the listing is not empty');
+    return rows;
+  };
+  if (!hasBash) {
+    console.log('SKIPPED run-node-checks.sh checks: no bash on this machine — NOT a pass');
+  } else {
+    test('run-node-checks.sh: a check that reaches Chromium only through island-geometry-harness is a browser check', () => {
+      const rows = shListed();
+      const kindOf = new Map(rows.map((r) => [r.file, r.kind]));
+      // the two false failures of the 9-dic run: they pass run directly and died under the 6 GB -v cap
+      for (const f of ['test-node/island-nusa-spacing-check.cjs', 'test-node/question-list-check.cjs']) {
+        assert.equal(kindOf.get(f), 'browser', `${f} must get the browser cap, not the 6 GB one`);
+      }
+      // and the rule is the source, not a hand-kept list: chromium, playwright or the shared harness decides
+      const expected = rows.map(({ file }) => (/chromium|playwright|island-geometry-harness/.test(fs.readFileSync(path.join(crate, file), 'utf8')) ? 'browser' : 'node'));
+      assert.deepEqual(rows.map((r) => r.kind), expected, 'every check is classified by its own source, in both directions');
+    });
+    test('run-node-checks.sh: SHARD=i/n (0-based) splits the sorted default list with no gap and no overlap', () => {
+      const all = shListed().map((r) => r.file);
+      const shards = [0, 1].map((i) => shListed({ SHARD: `${i}/2` }).map((r) => r.file));
+      assert.deepEqual(shards[0], all.filter((_, idx) => idx % 2 === 0), 'shard 0 takes the even positions');
+      assert.deepEqual(shards[1], all.filter((_, idx) => idx % 2 === 1), 'shard 1 takes the odd ones');
+      const union = [...shards[0], ...shards[1]];
+      assert.deepEqual([...union].sort(), [...all].sort(), 'the two shards together are exactly the whole default list');
+      assert.equal(new Set(union).size, union.length, 'no check lands in both shards');
+      assert.ok(shards[0].length > 0 && shards[1].length > 0, 'neither shard is empty');
+      // an explicit selection is sharded the same way, which is how a one-off subset gets split over two shells
+      const named = all.slice(0, 5);
+      const namedShards = [0, 1].map((i) => spawnSync('bash', [shRunner, '--list', ...named], {
+        cwd: crate, encoding: 'utf8', timeout: 120000, env: { ...process.env, SHARD: `${i}/2` },
+      }).stdout.trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(/\s+/)[1]));
+      assert.deepEqual([...namedShards[0], ...namedShards[1]].sort(), [...named].sort(), 'the named list is split, not dropped');
+    });
+    test('run-node-checks.sh: SHARD is read as DECIMAL, so 0/010, 00/08, 1/09 and 007/010 mean ten, eight, nine and ten', () => {
+      const all = shListed().map((r) => r.file);
+      const selected = (env) => shListed(env).map((r) => r.file);
+      // Bash arithmetic reads a leading zero as octal: 010 selected every eighth check and 08 died on `value too great for base`
+      assert.deepEqual(selected({ SHARD: '0/010' }), all.filter((_, idx) => idx % 10 === 0), '010 is ten, not eight');
+      assert.equal(selected({ SHARD: '0/010' }).length, Math.ceil(all.length / 10), 'ceil(total/10) checks');
+      assert.deepEqual(selected({ SHARD: '0/08' }), all.filter((_, idx) => idx % 8 === 0), '08 is eight, not an arithmetic error');
+      assert.deepEqual(selected({ SHARD: '1/09' }), all.filter((_, idx) => idx % 9 === 1), '09 is nine');
+      assert.deepEqual(selected({ SHARD: '00/08' }), selected({ SHARD: '0/8' }), '00/08 is 0/8, byte for byte');
+      assert.deepEqual(selected({ SHARD: '007/010' }), all.filter((_, idx) => idx % 10 === 7), '007/010 too');
+      assert.deepEqual(selected({ SHARD: '0000000/0000002' }), selected({ SHARD: '0/2' }), 'zero-padded 0/2 is 0/2, byte for byte');
+      // six digits fit the bound (0/999999 = only the first check); a 7-digit count is refused instead of wrapping
+      const six = runSh(['--list'], { SHARD: '0/999999' });
+      assert.equal(six.status, 0, 'a six-digit count passes the bound');
+      assert.deepEqual(six.stdout.trim().split(/\r?\n/).map((l) => l.split(/\s+/)[1]), [all[0]], 'and selects only index 0');
+    });
+    test('run-node-checks.sh: a malformed SHARD is a usage error (exit 2) instead of a silent half run', () => {
+      for (const bad of ['1', '2/1', '0/0', '0/00', 'a/b', '-1/2', '0/', '5/3', '018446744073709551616/2', '0/18446744073709551616', '1000000/2000000', '999999/1000000']) {
+        const r = runSh(['--list'], { SHARD: bad });
+        assert.equal(r.status, 2, `SHARD=${bad} → exit 2 (${r.stdout}${r.stderr})`);
+        assert.match(r.stderr, /SHARD expects/, 'the usage error names SHARD');
+        // 2^64 and a 7-digit count would otherwise wrap in Bash's 64-bit arithmetic and run shard 0 in silence
+        assert.ok(r.stderr.includes(`'${bad}'`), `the usage error echoes the value as given (${r.stderr.trim()})`);
+      }
+    });
+  }
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

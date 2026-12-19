@@ -102,7 +102,9 @@ async function openOnce(scenario) {
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
     browser = await pw.chromium.launch({ args: ['--no-sandbox'] });
-    const page = await browser.newPage({ viewport: { width: 752, height: 340 } });
+    // K3-15 T10b (S15): the ONE native window is 792x580 (geometry::ISLAND_WINDOW), the canvas 760x540 plus its air. The page draws
+    // its card inside that window, so the harness's own window is that box.
+    const page = await browser.newPage({ viewport: { width: 792, height: 580 } });
     return await setup({ scenario, server, base, browser, page });
   } catch (error) {
     await browser?.close().catch(() => {});
@@ -136,6 +138,27 @@ async function setup({ scenario, server, base, browser, page }) {
       options: scenario.question === 'approvalPi' ? [{ index: 0, label: 'Aprobar', description: '' }, { index: 1, label: 'Rechazar', description: '' }] : scenario.question === 'approval' ? [{ index: 0, label: 'Allow once', description: '' }, { index: 1, label: 'Deny', description: '' }] : [{ index: 0, label: 'vim', description: scenario.described ? 'modal, ya lo usás en el servidor' : '' }, { index: 1, label: 'emacs', description: scenario.described ? 'extensible, más pesado' : '' }, { index: 2, label: 'vscode', description: '' }],
       allow_free_text: scenario.question !== 'approval' && scenario.question !== 'approvalPi', expires_at: Date.now() + 600000, free_text_max: 2000,
     } : null;
+    // K3-15 T5b (S2): the Abitobots list the island's left rail draws is the imported model's FIXTURE (island-abitobots.js,
+    // SAMPLE.bots), so a scenario that needs a shorter or a longer rail says so — `abitobots: { keep, extra }` — and the list is
+    // adjusted the moment index.html defines window.AbitoBots (the model loads before island-rails-mount.js paints the rail). The
+    // model file is never touched and the seam lives in this harness only.
+    if (scenario.abitobots) {
+      let real;
+      const tune = value => {
+        const list = value && value.SAMPLE && Array.isArray(value.SAMPLE.bots) ? value.SAMPLE.bots : null;
+        if (!list) return;
+        const keep = Number.isFinite(scenario.abitobots.keep) ? scenario.abitobots.keep : list.length;
+        list.splice(Math.max(0, Math.min(list.length, keep)));
+        for (const bot of scenario.abitobots.extra || []) list.push({ ...bot });
+      };
+      Object.defineProperty(window, 'AbitoBots', { configurable: true, get: () => real, set: value => { real = value; tune(value); } });
+    }
+    // K3-15 T10b: the work area the page reads for its scale/fit decisions is the SCREEN's, not the window's. Chromium headless reports
+    // the viewport as the screen; a scenario that needs a wide (or narrow) monitor says so here, and every other scenario keeps it.
+    if (scenario.screenW || scenario.screenH) {
+      if (scenario.screenW) Object.defineProperty(window.screen, 'availWidth', { configurable: true, get: () => scenario.screenW });
+      if (scenario.screenH) Object.defineProperty(window.screen, 'availHeight', { configurable: true, get: () => scenario.screenH });
+    }
     window.__TAURI__ = {
       core: { invoke: async (cmd, args) => {
         const a = args && args.payload && args.payload.action;
@@ -197,7 +220,7 @@ async function setup({ scenario, server, base, browser, page }) {
           }
           return { connection, accounts };
         }
-        if (cmd === 'prefs_action') return { sound: true, declaredPills: scenario.declared ? scenario.declared : scenario.github ? ['integration_github'] : [], mainPill: 'abito', pillColors: {}, avatarColors: {}, autoCloseSeconds: 0, openOnHover: false };
+        if (cmd === 'prefs_action') return { sound: true, declaredPills: scenario.declared ? scenario.declared : scenario.github ? ['integration_github'] : [], mainPill: 'abito', pillColors: {}, avatarColors: {}, autoCloseSeconds: 0, openOnHover: false, islandSize: scenario.islandSize };
         if (cmd === 'github_action' && scenario.githubData === 'real') {
           // the shape src/github.rs serialises (what the validator's fake `gh` produces): PRs carry `repo`/`isDraft`/`review`, mainCI rows carry repo+branch
           const pr = { id: 'fixture/repo#42', title: 'Fixture PR', url: 'https://github.com/fixture/repo/pull/42', repo: 'fixture/repo', number: 42, isDraft: false, ci: 'failure', review: 'pending', headSha: null };
@@ -218,7 +241,8 @@ async function setup({ scenario, server, base, browser, page }) {
         if (cmd === 'chat_action') { if (a === 'back') { (window.__chatCalls ||= []).push('back'); queueMicrotask(() => window.__islandSetView && window.__islandSetView('overview')); } return {}; }
         if (cmd === 'focus_host') { (window.__focusCalls ||= []).push(args.payload); return {}; }
         if (cmd === 'island_window_height') {
-          window.__grantedWindowHeight = scenario.windowCap || (args.payload && args.payload.h) || 340;
+          // the host never gives back less than the fixed window (geometry::clamp_window_height >= ISLAND_WINDOW.1)
+          window.__grantedWindowHeight = scenario.windowCap || Math.max(580, (args.payload && args.payload.h) || 580);
           return { h: window.__grantedWindowHeight };
         }
         return {};
@@ -235,7 +259,7 @@ async function setup({ scenario, server, base, browser, page }) {
   if (scenario.theme) await page.evaluate(t => { document.documentElement.dataset.theme = t; }, scenario.theme);
   await page.waitForTimeout(500);
   await page.evaluate(() => window.__islandSetState('overview'));
-  if (scenario.chat) { await page.evaluate(() => window.__islandSetView('chat', 720, 240)); await page.waitForTimeout(800); }
+  if (scenario.chat) { await page.evaluate(() => window.__islandSetView('chat', 504, 460)); await page.waitForTimeout(800); }
   // S32: every declared service that has a card counts as «seen» (the host answered for it), so its pill shows as a row
   if (scenario.declared) await page.evaluate(ids => document.dispatchEvent(new CustomEvent('abito:integration-seen', { detail: { ids, source: 'integrations' } })), scenario.declared);
   if (scenario.github) await page.evaluate(() => document.dispatchEvent(new CustomEvent('abito:integration-seen', { detail: { ids: ['integration_github'], source: 'github' } })));
@@ -255,8 +279,8 @@ async function setup({ scenario, server, base, browser, page }) {
     // The mock host grants the requested height; reflect that grant in the actual
     // viewport, as the native host does. Otherwise newly spaced controls can be
     // inside the card but outside the stale 340px test window.
-    const height = await page.evaluate(() => window.__grantedWindowHeight || 340);
-    await page.setViewportSize({ width: 752, height });
+    const height = await page.evaluate(() => window.__grantedWindowHeight || 580);
+    await page.setViewportSize({ width: 792, height: Math.max(580, height) });
     await page.waitForTimeout(150);
   }
   return {

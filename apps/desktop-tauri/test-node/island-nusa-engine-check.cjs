@@ -43,13 +43,14 @@ function koda(m, name) {
     try {
       await r.page.waitForTimeout(600);
       // welcome-home (human, 16-nov): the island never draws the engine band («Sin motor», «Sin cuenta» confuse a new user; that notice belongs in the chat):
-      // not on the Inicio, not on Agentes, not on Avisos. The island stays 150, Koda is never put in the error pose by it and never overlaps a control.
+      // not on the Inicio, not on Agentes, not on Avisos. The island stays the canvas (K3-15 T10b/S15: 504x460, it was the 150px notch),
+      // Koda is never put in the error pose by it and never overlaps a control.
       for (const tab of ['inicio', 'agentes', 'avisos']) {
         if (tab !== 'inicio') { await H.goTab(r.page, tab); await r.page.waitForTimeout(1500); }
         const m = await measure(r), at = `${name}/${tab}`;
         assert.equal(await r.page.evaluate(() => getComputedStyle(document.getElementById('engine-band')).display), 'none', `${at}: no engine band`);
         assert.equal(await r.page.evaluate(() => document.getElementById('capsule').dataset.engineBand), 'hidden', `${at}: the problem is known but not drawn`);
-        assert.equal(m.island.h, 150, `${at}: the island stays 150`);
+        assert.equal(m.island.h, 460, `${at}: the island stays the canvas (504x460)`);
         assert.notEqual(await r.page.evaluate(() => window.__koda.current), 'error', `${at}: Koda is not put in the error pose by the engine problem`);
         koda(m, at); assert.deepEqual(m.kodaHits, [], `${at}: Koda overlaps controls`);
       }

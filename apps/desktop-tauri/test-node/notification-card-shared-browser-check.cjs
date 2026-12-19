@@ -51,7 +51,8 @@ const uid = n => `0b3a5c9e-8f27-4d11-9a0e-${String(n).padStart(12, '0')}`;
       // like chathost::apply_view: the host answers the chat verbs by moving the island's view
       if (cmd === 'chat_action' && a.payload && (a.payload.action === 'open' || a.payload.action === 'back')) {
         const v = a.payload.action === 'open' ? 'chat' : 'overview';
-        setTimeout(() => { if (window.__islandSetView) window.__islandSetView(v, 720, 360); }, 0);
+        // K3-15 T10b (S15): the host now sends the canvas (geometry::chat_visible), so the fake bridge does too
+        setTimeout(() => { if (window.__islandSetView) window.__islandSetView(v, 504, 460); }, 0);
         return null;
       }
       if (cmd !== 'question_action') return null;
@@ -74,14 +75,13 @@ const uid = n => `0b3a5c9e-8f27-4d11-9a0e-${String(n).padStart(12, '0')}`;
     await page.evaluate(p => __emit({ available: true, pending: p, queued: [], queued_count: 0, notice: null }), p);
     await page.waitForTimeout(700);
     // island-free-drag S3/S5: the compact island is only the disc, and a NEW question opens it by itself, so WAIT for that.
-    // NEVER click #island to open it: the card lives INSIDE #island and the expanded island's box is centred on row 1, so Playwright's
-    // hit-target check accepts the row as a descendant, waits for the spring to settle and dispatches ONE trusted click on
-    // .q-option[data-number="1"] — it silently toggles it (macOS CI: «S5 multi» rows arrived aria-checked="true" before any of the
-    // check's own clicks, and the 6 assertions cascaded from there). Measured on a 752x560 viewport: the expanded island is 720x295 at
-    // the top, so its centre (y≈148) sits inside row 1, which starts at y≈120; and this branch is taken on every run where the phase
-    // is NOT yet «expanded» 700 ms after the question (a ~10x slower machine), i.e. exactly on the slower macOS runner.
-    // Only if the island never opens by itself is the DISC clicked, at its own centre measured now: the top of the notch (y≈20), always
-    // well above the card's first row.
+    // NEVER click #island to open it: the card lives INSIDE #island, so Playwright's hit-target check accepts a card row as a descendant,
+    // waits for the spring to settle and dispatches ONE trusted click on that row — it silently toggles it (macOS CI: «S5 multi» rows
+    // arrived aria-checked="true" before any of the check's own clicks, and the 6 assertions cascaded from there). K3-15 T10b (S15): the
+    // expanded card is now the canvas (measured in this 752x560 window: 504x460 at the top) and its centre lands on #island itself, not on a
+    // row; the rule stands anyway, because this branch is taken on every run where the phase is NOT yet «expanded» 700 ms after the question
+    // (a ~10x slower machine), i.e. exactly on the slower macOS runner.
+    // Only if the island never opens by itself is the DISC clicked, at its own centre measured now: the compact island IS the 40x32 disc.
     if (!await waitOpen(5000).then(() => true, () => false)) {
       const disc = await page.evaluate(() => { const b = document.getElementById('island').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; });
       await page.mouse.click(disc.x, disc.y);
@@ -93,9 +93,23 @@ const uid = n => `0b3a5c9e-8f27-4d11-9a0e-${String(n).padStart(12, '0')}`;
   const resetSent = () => page.evaluate(() => { window.__sent.length = 0; });
   const shot = async name => { if (process.env.KODA_SHOT_DIR) await page.screenshot({ path: path.join(process.env.KODA_SHOT_DIR, `t4-${name}.png`) }); };
   // geometry of every interactive control the card shows (rendered boxes, not CSS text)
-  const targets = () => page.evaluate(() => [...document.querySelectorAll('#question button, #question textarea, #question input')]
-    .map(b => ({ id: b.id || b.className || b.tagName, text: (b.textContent || '').trim().slice(0, 18), r: b.getBoundingClientRect() }))
-    .filter(t => t.r.width > 0 && t.r.height > 0).map(t => ({ id: t.id, text: t.text, w: Math.round(t.r.width * 10) / 10, h: Math.round(t.r.height * 10) / 10 })));
+  /** K3-15 T5a (measured 10-dic): `--nusa-size` scales the WHOLE card (island-nusa.css), and this check's emulated context reports
+   *  `screen.availWidth` = the 752 px viewport, so the page draws the card at 752/792 = 0.95 and EVERY rendered box is 5 % short — a
+   *  40 px control measures 38 and the centre strip 319 instead of 336. The design's numbers live in the CARD's own space, so every
+   *  measurement below is divided by the scale the page published (read from the DOM, never assumed: it is 1 while the prefs have not
+   *  landed and 0.95 once they have, and that race alone moved three of these assertions between runs). */
+  const SCALE_IN_PAGE = () => {
+    const v = parseFloat(getComputedStyle(document.getElementById('capsule')).getPropertyValue('--nusa-size'));
+    return Number.isFinite(v) && v > 0 ? v : 1;
+  };
+  const cardScale = () => page.evaluate(SCALE_IN_PAGE);
+  const targets = async () => {
+    const k = await cardScale();
+    return page.evaluate(k => [...document.querySelectorAll('#question button, #question textarea, #question input')]
+      .map(b => ({ id: b.id || b.className || b.tagName, text: (b.textContent || '').trim().slice(0, 18), r: b.getBoundingClientRect() }))
+      .filter(t => t.r.width > 0 && t.r.height > 0)
+      .map(t => ({ id: t.id, text: t.text, w: Math.round(t.r.width / k * 10) / 10, h: Math.round(t.r.height / k * 10) / 10 })), k);
+  };
   const small = list => list.filter(t => t.h < MIN_TARGET || t.w < MIN_TARGET).map(t => `${t.id}«${t.text}» ${t.w}x${t.h}`).join('; ');
   const rows = () => page.evaluate(() => [...document.querySelectorAll('#question-options .q-option')].map(b => ({ n: b.dataset.number, checked: b.getAttribute('aria-checked'), role: b.getAttribute('role') })));
 
@@ -171,7 +185,7 @@ const uid = n => `0b3a5c9e-8f27-4d11-9a0e-${String(n).padStart(12, '0')}`;
   await page.waitForTimeout(500);
   await bodyFocus(); await page.keyboard.press('Enter'); await page.waitForTimeout(400);
   ok('chat keyboard (unchanged): Enter on the overview with no question opens the chat', (await view()) === 'chat', await view());
-  await page.evaluate(() => window.__islandSetView('overview', 720, 360)); await page.waitForTimeout(400);
+  await page.evaluate(() => window.__islandSetView('overview', 504, 460)); await page.waitForTimeout(400);
 
   // ---- S2 (abito-avisos-ux): «Recibida» was a tiny word on a faded card with Abito still wearing «?». Now Abito comes forward and
   // nods (confirm pose, held by the island while the outcome shows), the badge goes away and the word is the content.
@@ -228,18 +242,24 @@ const uid = n => `0b3a5c9e-8f27-4d11-9a0e-${String(n).padStart(12, '0')}`;
   await page.evaluate(() => window.__islandSetState('overview'));
   await page.waitForTimeout(6500); // past the 5.2 s «terminó» lane: the plain overview with its Avisos band
   const strip = await page.evaluate(() => {
-    const r = el => { const b = document.getElementById(el).getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height) }; };
+    const v = parseFloat(getComputedStyle(document.getElementById('capsule')).getPropertyValue('--nusa-size'));
+    const k = Number.isFinite(v) && v > 0 ? v : 1;
+    const r = el => { const b = document.getElementById(el).getBoundingClientRect(); return { x: Math.round(b.left), y: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height),
+      cw: Math.round(b.width / k), ch: Math.round(b.height / k) }; };
     const isl = r('island'), pill = r('notice-pill'), band = r('engine-band');
-    return { isl, pill, band, engineShown: getComputedStyle(document.getElementById('engine-band')).display !== 'none',
+    return { k, isl, pill, band, engineShown: getComputedStyle(document.getElementById('engine-band')).display !== 'none',
+      panel: r('nusa-panel'), dots: r('nusa-dots'), body: r('nusa-body'),
       title: document.getElementById('notice-title').textContent, strip: document.getElementById('capsule').dataset.noticeStrip || '' };
   });
-  // HU-057 (odd/tasks/isla-nusa.md): the overview card is the 150px Nusa notch (was a 184px card), bands start at its bottom - 6 = y 144. The old loose
-  // «>= 170» becomes an exact window: the strip starts between 144 and 160 px under the island top, i.e. at/below the notch body's lower edge zone, is
-  // 700x32, and never overlaps the Agentes/sessions body (pill top >= notch bottom - 6, band is outside the content area).
+  // K3-15 T10b (S15): the card IS the approved canvas (504x460; the old 150 px Nusa notch is gone) and the band stack sits at its BOTTOM, in
+  // the «Sin cuenta» slot: the card body ends above the strip (#nusa-body's own bottom is the strip's top), the strip is the CANVAS'
+  // CENTRE COLUMN less the 12 px air each side — K3-15 T5a put the rails in the card, so the strip is 360 - 12 - 12 = 336 wide, not the
+  // whole card's 484, and it still fits inside the card and never overlaps the body content (sessions column). Sizes are converted to the
+  // card's own space (cw/ch) because the page may have scaled the whole card (--nusa-size, see cardScale above).
   const gap = strip.pill.y - strip.isl.y;
-  ok('S1 avisos: the strip sits UNDER the 150px notch, in the «Sin cuenta» slot (not over the sessions column)', strip.strip === 'on' && strip.isl.w === 720 && strip.isl.h >= 150 && gap >= 144 && gap <= 160, JSON.stringify(strip));
-  ok('S1 avisos: the strip is 700x32 and does not overlap the notch body content', strip.pill.w === 700 && strip.pill.h === 32 && strip.pill.y >= strip.isl.y + 144 && strip.pill.y + strip.pill.h <= strip.isl.y + strip.isl.h + 1, JSON.stringify(strip));
-  ok('S1 avisos: compact — at most 32px tall and as wide as the bottom band', strip.pill.h <= 32 && strip.pill.w >= 600, JSON.stringify(strip.pill));
+  ok('S1 avisos: the strip sits UNDER the card body, in the «Sin cuenta» slot (not over the sessions column)', strip.strip === 'on' && strip.isl.cw === 504 && strip.isl.ch === 460 && strip.pill.y >= strip.body.y + strip.body.h - 1 && gap / strip.k <= 420, JSON.stringify([strip.isl, strip.pill, strip.body]));
+  ok('S1 avisos: the strip is 336x32 (the 360 centre less the 12 px air each side) and does not overlap the card body content', strip.pill.cw === 336 && strip.pill.ch === 32 && strip.pill.y >= strip.body.y + strip.body.h - 1 && strip.pill.y + strip.pill.h <= strip.isl.y + strip.isl.h + 1, JSON.stringify(strip));
+  ok('S1 avisos: compact — at most 32px tall and as wide as the bottom band (the centre column)', strip.pill.ch <= 32 && strip.pill.cw === 336, JSON.stringify(strip.pill));
   ok('S1 avisos: it still says how many there are', /2/.test(strip.title), strip.title);
   ok('S1 avisos: a notice outranks «Sin cuenta» in the shared slot (never two bands on top of each other)', !strip.engineShown, JSON.stringify(strip));
   await page.evaluate(() => window.__desktop({ state: 'expanded', revision: 10, notices: [], card: null }));

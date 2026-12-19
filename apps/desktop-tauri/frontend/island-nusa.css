@@ -1,21 +1,22 @@
 /* HU-057 T1/T2 «Notch Nusa» (design/hu-057-isla-koda/01-notch-nusa-puro.html, blocks "faithful" + "más baja"), reshaped by
-   isla-cualquier-lado S1/S5 (human: «El nocth ya no será anclado como sale en la release 0.2»; design/isla-cualquier-lado/02-tarjeta-flotante.html):
-   the expanded island is a FLOATING CARD, black in both themes, r26 on all four corners (island.js sets the radius), no concave ears,
+   isla-cualquier-lado S1/S5 (human: «El nocth ya no será anclado como sale en la release 0.2»; design/isla-cualquier-lado/02-tarjeta-flotante.html)
+   and by K3-15 T10b (S15: the island IS the approved canvas — 504x460, r20, no 150px notch left):
+   the expanded island is a FLOATING CARD, black in both themes, r20 on all four corners (island.js sets the radius), no concave ears,
    a .1 hairline and a centred drop shadow, a colour veil per state washing from the edge the card is anchored on (data-edge), and the
    Nusa header / arrows / dots. Visible only in the idle expanded overview. */
 /* the island is black in both themes, so its hairline is the dark --win-line (design/system.md) in both */
 #capsule { --win-line: rgba(255,255,255,.1); }
-#nusa { position: absolute; top: 0; left: 0; right: 0; height: 150px; z-index: 3; display: none; color: #fff; font-size: 12px; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+#nusa { position: absolute; top: 0; left: 0; right: 0; height: var(--card-h, 460px); z-index: 3; display: none; color: #fff; font-size: 12px; font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --ink: #fff; --muted: rgba(255,255,255,.62); --nusa-spring: cubic-bezier(.34,1.56,.64,1); }
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa { display: block; }
-#capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #island { background: #000; border-radius: 26px; }
+#capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #island { background: #000; border-radius: 20px; }
 /* the legacy overview steps aside in that state only */
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) :is(#overview-view, #blobs, #minibots) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 
 /* veil: colour by state, washing from the edge the card is anchored on (artboard 02 [data-grow]): a card in the upper half of its
    screen hangs from its top edge and the colour rises from the bottom; in the lower half it stands on its bottom edge and the colour
    falls from the top (data-edge comes from geometry::growth_edge through __islandSetState) */
-#nusa-veil { position: absolute; inset: 0; border-radius: 26px; pointer-events: none; opacity: 0; transition: opacity .4s;
+#nusa-veil { position: absolute; inset: 0; border-radius: 20px; pointer-events: none; opacity: 0; transition: opacity .4s;
   background: linear-gradient(to top, var(--veil, transparent) 0%, transparent 85%); }
 #capsule[data-edge="bottom"] #nusa-veil { background: linear-gradient(to bottom, var(--veil, transparent) 0%, transparent 85%); }
 /* S13: --veil is set inline by island-nusa-mount.js from the model (focused agent colour; --sun / --red-11 keep their role) */
@@ -136,22 +137,36 @@ html[data-motion="reduce"] #nusa-apps .sb, html[data-motion="reduce"] #nusa-apps
   content: ""; position: absolute; left: 0; right: 0; top: 50%; min-height: 24px; transform: translateY(-50%);
 }
 
-/* HU-057 L4/L5: the expanded island is 150 high, so the 32px bands under it start at 150 - 6 = 144 (was 178 under the 184 overview). */
+/* K3-15 T10b (S15): the card is the canvas (504x460) and the bottom band shares it with the pager row. The pager keeps the last 2px of
+the card (it is the notch's own bottom affordance), so a 32px band rides ABOVE it: 460 - 2 - 16 (pager) - 8 (air) - 32 = 402.
+   R4-001: those are the CANVAS's numbers, not the card's — the host shortens the card to as little as 240 (geometry::clamp_card_height)
+   on a short work area, and a 402 band would then be drawn under its edge. So the numbers are DERIVED: --card-h is the height the page
+   actually draws (island.js publishes it once per change, with data-card-h), and 460 is the fallback, so in the canvas they resolve to
+   exactly 460 and 402 and every canvas pin stays as it was. The same holds for #nusa's own height below: the body, the dots, the arrows
+   and the house disc are all positioned inside it, so they shorten with the card and never hang past it. */
 html #capsule[data-phase="expanded"][data-notice-view="notices"] #notices[data-scroll],
 html #capsule #engine-band,
 html #capsule[data-phase="expanded"][data-notice-band="true"]:not([data-notice-view="notices"]):not([data-question="pending"]):not([data-card]) #notices,
-html #capsule[data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: 144px; } /* the extra `html` / `#capsule` outrank the vendor rules whatever the stylesheet order */
+html #capsule[data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: calc(var(--card-h, 460px) - 58px); } /* 460 - 58 = 402: the band's top IS the card's height minus the pager row, its air and the 32px band. The extra `html` / `#capsule` outrank the vendor rules whatever the stylesheet order */
 /* isla-cualquier-lado S1: the band sits on the side of the card that faces the screen centre. A card anchored on its bottom edge
-   (data-edge="bottom", lower half of the screen) carries it on TOP: the 186 island mirrors the 144..176 band to 10..42 and its
-   150 body moves down by the 36 the band adds (FINISHED_BAND_H). Only the two bands that grow the overview (engine and Avisos strip). */
+   (data-edge="bottom", lower half of the screen) carries it on its TOP edge (2..34); the Nusa body and the header move down by the 36
+   it adds (below). */
 html #capsule[data-edge="bottom"][data-phase="expanded"][data-view="overview"] #engine-band,
-html #capsule[data-edge="bottom"][data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: 10px; }
+html #capsule[data-edge="bottom"][data-view="overview"][data-notice-strip="on"] #notices[data-grouped="true"] { top: 2px; }
+/* …and at the bottom edge the body ends above the band, so the two never share a pixel (!important: the apps/flex variants below size
+   #nusa-body with a longer selector, and the band's air must win over all of them) */
+html #capsule[data-edge="top"][data-view="overview"][data-notice-strip="on"] #nusa-body,
+html #capsule[data-edge="top"][data-view="overview"][data-engine-band="hidden"] #nusa-body { bottom: 58px !important; }
 #capsule[data-edge="bottom"][data-phase="expanded"][data-view="overview"]:is([data-engine-band="on"], [data-notice-strip="on"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) :is(#nusa, #island-header) { margin-top: 36px; }
+/* R4-001, the same mirror from below: the layer is pushed down by the 36 the top band adds, so it must GIVE UP 36 of its own height or
+   its box — and the pager row hanging in its last 20px — ends 36px under the card's bottom edge (measured: 496 in a 460 card, 276 in a
+   240 one). Derived from the drawn height like the band's top, with the canvas 460 as the fallback. */
+html #capsule[data-edge="bottom"][data-phase="expanded"][data-view="overview"]:is([data-engine-band="on"], [data-notice-strip="on"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa { height: calc(var(--card-h, 460px) - 36px); }
 
 /* ── HU-057 T5 (S7/S8): Pregunta · Permiso · Terminó · Error take the notch look. The legacy cards (#question, #permission, the
    finished #notices band) stay the body with their DOM and handlers; only their chrome changes. data-takeover is set by island-nusa-mount.js
    from N.takeoverState. An engine/account band alone (view overview) keeps the Nusa body and only recolours the veil. */
-#capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #island { background: #000; border-radius: 26px; }
+#capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #island { background: #000; border-radius: 20px; }
 /* the Nusa layer is only veil + header strip here: behind the card, never in the way of a click */
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #nusa { display: block; bottom: 0; height: auto; z-index: 0; pointer-events: none; }
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #nusa :is(#nusa-panel, #nusa-state, #nusa-dots, #nusa-prev, #nusa-next, #nusa-bars, #nusa-apps, #nusa-card) { display: none; } /* K2-09: a take-over owns the island, so the icon row and the app's card step aside with the rest of the Nusa body */
@@ -206,12 +221,28 @@ html #capsule:is([data-phase="compact"], [data-compact-disc="true"]) #island::af
 }
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"], [data-takeover="finished"], [data-takeover="error"][data-view="notices"]) #question .q-approval-btn.q-approve { color: #000; } /* white face (--ink above), black text in both themes */
 
+/* ── K3-15 T10b (S15): the approved canvas. The vendor sizes Coucou's cards for its own 860 px shell (`left: calc(50% - 350px);
+   width: 700px`), which in a 504 px card paints 98 px outside it. In the canvas every one of them IS the card body: 10 px of air on
+   each side (504 - 20), never an offset outside it. */
+html #capsule[data-phase="expanded"] :is(#question, #permission, #engine-band, #overview-view, #notices) { left: 10px; right: 10px; width: auto; }
+/* K3-15 T10b: a take-over card is the card body — it spans the canvas from under the header to the 10px air, and its own grid decides how
+   the slack is spent (the question's options row grows, the outcome centres). The vendor's fixed 132px box would hang past the card. */
+html #capsule[data-phase="expanded"] :is(#question, #permission) { top: 42px; bottom: 10px; height: auto; }
+/* the notices band has its own 700 px variants (style.css and the vendor pin them per state, with more attributes than the rule above):
+   every one of them is the canvas body too. */
+html #capsule[data-phase="expanded"] #island :is(#notices[data-grouped="true"], #notices[data-list="open"], #notices[data-scroll], #notices[data-notice-band]) { left: 10px; right: 10px; width: auto; }
+/* …and a card SHORTER than its content (the host shortens it to as little as 240, geometry::clamp_card_height) scrolls its body
+   instead of clipping it: every control stays reachable. */
+#capsule[data-phase="expanded"] #question { overflow-y: auto; overflow-x: hidden; }
+/* the notices' «i» control carries Coucou's -10px margin (its band was wider than the card); on the canvas edge that margin cuts it */
+html #capsule[data-phase="expanded"] #notices #notice-info { margin-right: 0; }
+
 /* ── Scope extension of HU-057/HU-063 (human, 28-oct): Pregunta (simple · varias · cuestionario) and the «Sin motor» band in the notch.
    CSS only: the card keeps its DOM, handlers and keys. Type 13/12/11, compact rows (28px) so every option, the free-text row and the nav fit
    the frozen 340 window. Koda sits in the RIGHT mascot column like every take-over card (the takeover block above). If a question is still taller than the card, the OPTIONS
    scroll inside it (visible bar), never cut: the card itself never scrolls (notify.js sets its overflow inline, hence !important). */
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) {
-  padding: 0 16px 8px 112px; row-gap: 4px; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; overflow: hidden !important;
+  padding: 0 16px 8px 112px; row-gap: 4px; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; overflow-y: auto !important; overflow-x: hidden !important;
 }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-asker { min-height: 0; height: 44px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-skip { min-height: 44px; height: 44px; min-width: 44px; padding: 0 8px; }
@@ -232,6 +263,43 @@ html #capsule:is([data-phase="compact"], [data-compact-disc="true"]) #island::af
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-options::-webkit-scrollbar { width: 6px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-options::-webkit-scrollbar-track { background: rgba(255,255,255,.12); border-radius: 3px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-options::-webkit-scrollbar-thumb { background: rgba(255,255,255,.6); border-radius: 3px; }
+
+/* ── K3-15 T3b (S5, design 03): the question is a LIST, as the human asked («las preguntas que sea en formato lista con todo el
+   texto»). One full-width row per option: a 19px number tile, the bold label with its description under it, and the state mark at
+   the right; the «Otra» row keeps its inline field and reads as an outline, not a filled row. The header carries the asking CLI's own
+   mark (k3-15 L6: Claude is Claude orange) and «Ver en la terminal». Type stays on the notch's closed scale (13 / 12 / 11, see
+   island-nusa-questions-check) and every control keeps its 40px target; no colour comes from the data — only these tokens do. */
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-asker { gap: 7px; padding: 0 6px; width: fit-content; border-radius: 9px; background: rgba(255,255,255,.12); }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-asker[data-cli="on"] .dot { display: none; } /* the CLI's own mark replaces the plain dot */
+#question-cli { display: inline-flex; align-items: center; flex: none; }
+/* R3-001: the slot's own `display` is author CSS, so `hidden` needs a rule of its own (the UA `[hidden]` alone is not enough). */
+#question-cli[hidden] { display: none; }
+#question-cli[data-agent="claude-code"] { color: var(--agent-claude); }
+#question-cli[data-agent="codex"] { color: var(--pink); }
+#question-cli[data-agent="pi"] { color: var(--dot-mint-2); }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-terminal { margin-left: 4px; flex: none; height: 40px; min-width: 44px; padding: 0 10px; border: 0; border-radius: 9px;
+  background: rgba(255,255,255,.12); color: var(--ink-2); font: 500 11px/1 var(--font); white-space: nowrap; cursor: pointer; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-terminal:hover:not(:disabled) { background: rgba(255,255,255,.2); }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-terminal:disabled { opacity: .5; cursor: default; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-terminal[hidden] { display: none; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-option { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-key { flex: none; display: inline-grid; place-items: center; width: 19px; height: 19px; padding: 0; border: 0; border-radius: 6px;
+  background: rgba(255,255,255,.14); font-size: 11px; line-height: 1; font-weight: 600; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-desc { flex: none; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question :is(.q-box, .q-dot) { flex: none; margin-left: auto; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-box { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.45); }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-dot { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.45); }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-option[data-selected="true"] .q-box { background: var(--go); box-shadow: none; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-option[data-selected="true"] .q-box::after { content: "✓"; display: block; font-size: 11px; line-height: 16px; text-align: center; color: #000; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-option[data-selected="true"] .q-dot { background: #fff; box-shadow: none; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-option[role="checkbox"][data-selected="true"]::after { background: color-mix(in srgb, var(--go) 16%, transparent); }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-option[role="radio"][data-selected="true"]::after { background: transparent; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.6); }
+/* the LAST row: «Otra», transparent with a thin outline, and its own field under it */
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question .q-other::after { background: transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); }
+/* the island's ONE ring, drawn inside the row (style.css's global ring is lime and would double it) */
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-options .q-option:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question-text::placeholder { color: rgba(255,255,255,.55); opacity: 1; }
 
 /* «Sin motor» / «Sin cuenta» band: the notch black, not the legacy card surface (which turned beige in the light theme); notch type 12 */
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #engine-band { background: rgba(255,255,255,.12); border-color: transparent; font-size: 12px; }
@@ -356,11 +424,12 @@ html #capsule[data-phase="expanded"] #engine-band #engine-band-link { background
    which pushed it ~440px out of the island. It flows in #nusa-right in every view, not only in take-overs. */
 .koda-sprite[data-koda-slot="nusa"] { left: auto !important; top: auto !important; }
 
-/* HU-057 (human defect): the «Avisos · N» list lives INSIDE the 150px notch. The island keeps its height; the list box runs from 36px (under the
-   header strip) to 138px (12px bottom padding) and ONLY the rows area scrolls, with the same visible 6px scrollbar as #question-options.
+/* HU-057 (human defect), re-measured by K3-15 T10b (S15): the «Avisos · N» list lives INSIDE the card. The vendor's 132px band would leave
+   the rows outside the scrollport (unreadable and unclickable in the 504x460 canvas), so the list box is the whole card body: from 36px (under
+   the header strip) to the 10px bottom air, and ONLY the rows area scrolls, with the same visible 6px scrollbar as #question-options.
    Rows keep the vendor 44px hit height. The list is above #nusa (z-index) and the notch's own dots / arrows / clock are hidden while it is open. */
 html #capsule[data-phase="expanded"][data-view="overview"][data-notice-list="open"] #notices[data-list="open"] {
-  top: 36px; bottom: auto; height: 102px; padding: 0 8px; box-sizing: border-box; overflow: hidden; z-index: 5; display: flex; flex-direction: column;
+  top: 36px; bottom: 10px; height: auto; padding: 0 8px; box-sizing: border-box; overflow: hidden; z-index: 5; display: flex; flex-direction: column;
   --ink: #fff; --island-ink: #fff; --muted: rgba(255,255,255,.78); --island-muted: rgba(255,255,255,.78); --dim-3: rgba(255,255,255,.78); --dim-4: #fff; --text: #fff;
 }
 html #capsule[data-notice-list="open"] #nusa :is(#nusa-dots, #nusa-prev, #nusa-next, #nusa-clock) { display: none !important; }
@@ -419,8 +488,8 @@ html #capsule[data-notice-list="open"] #nusa :is(#nusa-dots, #nusa-prev, #nusa-n
    body right of Koda's 112px gutter, Koda painted (no opaque layer), the header says the word. */
 #capsule[data-phase="expanded"][data-takeover="waiting"]:is([data-question="outcome"], [data-question="expired"]):not([data-card]) #question[data-look]:not([data-look="approval"]),
 #capsule[data-phase="expanded"][data-takeover="waiting"][data-question="outcome"]:not([data-card]) #question {
-  width: 700px; padding: 0 6px 0 102px; row-gap: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto;
-  align-content: center; justify-items: center; text-align: center; overflow: hidden !important;
+  width: auto; padding: 0 6px 0 102px; row-gap: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: auto;
+  align-content: center; justify-items: center; text-align: center; overflow-y: auto !important; overflow-x: hidden !important;
 }
 #capsule[data-phase="expanded"][data-takeover="waiting"][data-question="outcome"]:not([data-card]) #question > :not(#question-head, #question-state-note, #question-live) { display: none !important; }
 #capsule[data-phase="expanded"][data-takeover="waiting"][data-question="outcome"]:not([data-card]) #question-head { display: flex; flex-direction: column; justify-content: center; align-items: center; padding: 0; min-height: 0; grid-area: auto; }
@@ -445,6 +514,145 @@ html #capsule[data-notice-list="open"] #nusa :is(#nusa-dots, #nusa-prev, #nusa-n
 html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-body, #question-approval, #question-options) { animation: none; transform: none; }
 @media (prefers-reduced-motion: reduce) { #question[data-enter] :is(#question-asker, #question-body, #question-approval, #question-options) { animation: none; transform: none; } }
 
+/* ── K3-15 T1 (S1 · S3) «Isla Consola»: the island's rails ───────────────────────────────────────────────────────────────
+   The expanded island is three columns (Abitobots · centro · cola) and the two side ones are minimizable. The state is TWO
+   attributes of the island root — data-left and data-right, open|min (island-rails-mount.js) — so the whole look of a folded
+   rail is decided here, and nothing else decides it. The strip paints only in the one state whose columns the rails own; that
+   state is ONE attribute too — data-rails="on", published by island.js from the same flags it sizes the card with, so the
+   columns and the card can never disagree.
+   K3-15 T5a (S1 · S15/L19, human 10-dic «Minikodas debajo de Koda»): each rail is a REAL column of the canvas — 72 at its
+   minimum, 200 open (--rail-left / --rail-right, island-rails.js) — with its toggle in its own header and the fold in the
+   queue's foot, like the design's action cluster. The LEFT one lists the Abitobots (one item per bot of the model: face, name
+   and the S3 badge on the icon's corner) and at 72 it keeps icon + label with the label under the icon, truncated.
+   Both toggles and the fold are 24px, drawn from the header's CLOSED icon registry (one chevron, turned by CSS: no second icon
+   set, no sprite), and S11's «no decorative copy» is kept: their words live in aria-label and in the island's own tooltip. */
+#island-rails { position: absolute; inset: 0; z-index: 6; pointer-events: none; display: none; color: #fff; }
+#capsule[data-rails="on"] #island-rails { display: block; }
+#island-rails .island-rail { position: absolute; top: 0; bottom: 0; box-sizing: border-box; display: flex; flex-direction: column; gap: 2px;
+  padding: 8px 8px 10px; pointer-events: auto; }
+#abitobots-rail { left: 0; width: var(--rail-left, 72px); border-right: 1px solid rgba(255,255,255,.08); background: linear-gradient(180deg, rgba(255,255,255,.04), transparent 40%); }
+#queue-rail { right: 0; width: var(--rail-right, 72px); border-left: 1px solid rgba(255,255,255,.08); background: linear-gradient(180deg, rgba(255,255,255,.04), transparent 40%); }
+#island-rails .rail-top { flex: none; height: 32px; display: flex; align-items: center; justify-content: flex-end; }
+#queue-rail .rail-top { justify-content: flex-start; }
+#island-rails .rail-foot { flex: none; margin-top: auto; height: 32px; display: flex; align-items: center; justify-content: flex-start; }
+#island-rails .rail-list { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 2px; align-items: stretch; overflow-x: hidden; overflow-y: auto; }
+#island-rails .rail-btn { position: relative; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%; background: rgba(255,255,255,.2); color: #fff;
+  display: grid; place-items: center; cursor: pointer; pointer-events: auto; transition: background .15s, transform .15s; }
+#island-rails .rail-btn:hover { background: rgba(255,255,255,.4); }
+#island-rails .rail-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#island-rails .rail-btn::after { content: ""; position: absolute; inset: -6px; } /* a 36px hit box inside the rail's own 8px padding */
+#island-rails .rail-btn:active { transform: scale(.94); }
+#island-rails .rail-btn .ico { display: grid; place-items: center; transition: transform .25s var(--nusa-spring, ease); }
+#rail-left .ico, #capsule[data-right="min"] #rail-right .ico { transform: rotate(-90deg); }
+#rail-right .ico, #capsule[data-left="min"] #rail-left .ico { transform: rotate(90deg); }
+#capsule[data-fold="on"] #rail-fold .ico { transform: rotate(180deg); }
+/* S3: the counter rides the icon's top-right corner; 0 draws NOTHING (the mount hides it too) and the accessible name keeps the
+   number, so the badge is a picture of a count the name already says. 15px, tabular digits, never a growing pill. */
+#island-rails .rail-bdg { position: absolute; right: -5px; top: -5px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; text-align: center; }
+#island-rails .rail-bdg[hidden] { display: none; }
+/* the Abitobots items: the model's face, its name and its count (S3). At the 200 open track the name sits beside the icon; at the
+   72 minimum it sits UNDER it (S3's «icono con su texto» inside the canvas' own column, truncated, never wrapped). */
+#island-rails :is(.ab-item, .ab-more, .ab-new) { position: relative; flex: none; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 40px; padding: 0 6px;
+  border: 0; border-radius: 12px; background: transparent; color: #fff; text-align: left; cursor: pointer; }
+#island-rails :is(.ab-item, .ab-more, .ab-new):hover { background: rgba(255,255,255,.08); }
+#island-rails .ab-item[aria-pressed="true"] { background: rgba(255,255,255,.12); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+#island-rails :is(.ab-item, .ab-more, .ab-new):focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#island-rails .ab-ico { position: relative; flex: none; width: 32px; height: 32px; display: grid; place-items: center; }
+#island-rails .ab-disc { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.14);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); font: 700 12px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+#island-rails .ab-disc[data-ring="working"] { box-shadow: inset 0 0 0 1.5px var(--island-live); }
+#island-rails .ab-disc[data-ring="waiting"] { box-shadow: inset 0 0 0 1.5px var(--sun); }
+#island-rails .ab-disc[data-ring="done"] { box-shadow: inset 0 0 0 1.5px var(--go); }
+#island-rails .ab-disc[data-ring="error"] { box-shadow: inset 0 0 0 1.5px var(--red-11); }
+#island-rails .ab-name { min-width: 0; font-size: 12px; font-weight: 600; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#island-rails .ab-badge { position: absolute; right: -5px; top: -5px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: #fff; color: #000;
+  box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
+#island-rails .ab-badge[hidden] { display: none; }
+#capsule[data-left="min"] #abitobots-rail .rail-list { align-items: center; }
+#capsule[data-left="min"] #island-rails :is(.ab-item, .ab-more, .ab-new) { flex-direction: column; justify-content: center; gap: 1px; height: 50px; padding: 0 2px; border-radius: 14px; }
+#capsule[data-left="min"] #island-rails .ab-name { width: 100%; font-size: 9.5px; line-height: 11px; text-align: center; }
+html[data-motion="reduce"] #island-rails .rail-btn, html[data-motion="reduce"] #island-rails .rail-btn .ico { transition: none; }
+@media (prefers-reduced-motion: reduce) { #island-rails .rail-btn, #island-rails .rail-btn .ico { transition: none; } }
+
+/* ── K3-15 T5b (S2) «la lista no entra»: four rows, a faded clipped edge, «+N más» and the search list ─────────────────────────
+   The human's own limit is four («que pasa si tengo mas de 4 abitobot? es importante que me muestre eso»), so the rail's
+   column keeps FOUR rows and the list scrolls under them — the card never grows (the rail is a column of the 460/540 canvas).
+   island-rails.js decides the count and the words (overflow()); this stylesheet only draws them: the scroll box is clamped with
+   the row height of each track (50 at the 72 minimum, 40 at the 200 open), the clipped edge is faded with a gradient that
+   only exists while something is hidden, the control reads «+N» at 72 (icon only) and «+N más» at 200, and «Nuevo» is pinned
+   at the foot with margin-top:auto — it can never scroll away because it is not inside the scrolling list. */
+#abitobots-rail { --ab-row: 50px; }
+#capsule[data-left="open"] #abitobots-rail { --ab-row: 40px; }
+/* T5c (the T5b review's first advisory): the clamp is computed from the MODEL's own limit — the mount publishes RAIL_VISIBLE
+   as --ab-visible on the rail — so the number of rows the column keeps is decided in one place, never re-typed here.
+   R2-001 (native review of 952ed44): the 2px gaps are derived from that SAME number too (n rows hold n-1 gaps), never a
+   hard-coded 3 that only happened to be right for four rows. */
+#abitobots-rail .rail-scroll { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column;
+  max-height: calc(var(--ab-visible, 4) * var(--ab-row) + (var(--ab-visible, 4) - 1) * 2px); }
+#abitobots-rail .rail-scroll::after { content: ""; position: absolute; left: -2px; right: -2px; bottom: 0; height: 42px; display: none;
+  pointer-events: none; z-index: 2; background: linear-gradient(to bottom, rgba(0,0,0,0), #000 92%); }
+/* T5c (the T5b review's second advisory): a fade only where rows really are hidden. The rail publishes its scroll position as
+   data-scroll-end (island-rails-mount.js), so at the end of the list the last row is drawn whole, never under the gradient. */
+#abitobots-rail[data-overflow="true"]:not([data-scroll-end="true"]) .rail-scroll::after { display: block; }
+#island-rails .ab-more { margin-top: 4px; }
+#island-rails .ab-new { margin-top: auto; }
+#island-rails :is(.ab-more, .ab-new) .ab-disc { background: none; box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.28);
+  font: 700 11px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+#island-rails .ab-new .ab-disc .ico { display: grid; place-items: center; }
+#capsule[data-left="min"] #island-rails .ab-more .ab-name { display: none; } /* 72: icon only, «+N»; the aria-label says «+N más» */
+#abitobots-rail .ab-more[hidden], #abitobots-rail .ab-new[hidden] { display: none; }
+/* the search list: a panel INSIDE the card, beside the rail. 238 wide from the rail's edge + 6 lands inside the centre's 360 in
+   every canvas (78..316 in the 504 rest card) and never reaches the queue rail's controls. Its list scrolls in a short box. */
+#abitobots-rail .ab-search { position: absolute; left: calc(100% + 6px); top: 54px; z-index: 8; width: 238px; pointer-events: auto;
+  max-height: calc(100% - 66px); display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 16px; background: #141518;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), 0 18px 40px rgba(0,0,0,.55); }
+#abitobots-rail .ab-search[hidden] { display: none; }
+#abitobots-rail .ab-find-in { flex: none; height: 30px; padding: 0 8px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08);
+  color: #fff; font: 500 12px/30px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+#abitobots-rail .ab-find-in:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#abitobots-rail .ab-found { flex: 1 1 auto; min-height: 0; max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+#abitobots-rail .ab-found[hidden] { display: none; }
+#abitobots-rail .ab-opt { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0 6px;
+  border: 0; border-radius: 10px; background: transparent; color: #fff; text-align: left; cursor: pointer; }
+#abitobots-rail .ab-opt:hover { background: rgba(255,255,255,.08); }
+#abitobots-rail .ab-opt[aria-selected="true"] { background: rgba(255,255,255,.12); box-shadow: inset 0 0 0 1px rgba(255,255,255,.18); }
+#abitobots-rail .ab-opt:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+#abitobots-rail .ab-opt-ico { position: relative; flex: none; width: 24px; height: 24px; display: grid; place-items: center; }
+#abitobots-rail .ab-opt-ico .ab-disc { width: 24px; height: 24px; font-size: 10px; }
+#abitobots-rail .ab-opt-name { min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#abitobots-rail .ab-none { margin: 0; padding: 6px 4px; font-size: 12px; color: rgba(255,255,255,.62); }
+#abitobots-rail .ab-none[hidden] { display: none; }
+
+/* ── K3-15 T5a (S1 · S15/L19, human 10-dic): the centre column and its re-flow ────────────────────────────────────────
+   With the rails drawn the island IS three columns: --rail-left | 360 | --rail-right (72|200 tracks, island-rails.js). The
+   centre keeps its canvas 360 in every rail state, and everything that belongs to the centre — the Nusa layer, the island
+   header, Hoy and an Abitobot's page — is inset to it, so nothing of the centre is ever drawn under a rail. Inside, the centre
+   takes the boards' own 16px of air (the design's `.vm` padding 10px 16px 16px) instead of the notch's 44px gutters. */
+#capsule[data-rails="on"] :is(#nusa, #island-header) { left: var(--rail-left, 72px); right: var(--rail-right, 72px); }
+#capsule[data-rails="on"] #nusa-body { left: 16px; right: 16px; }
+/* Hoy: the feed takes the centre's own air and never the 148 that used to leave room for the 92px Koda column of a 504 notch;
+   the Koda column keeps its 92 + 12 gap inside the centre, so the feed is 360 - 16 - 104 - 16 = 224 (the human's ~240). */
+#capsule[data-rails="on"][data-phase="expanded"][data-view="overview"][data-hoy="open"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #hoy {
+  left: calc(var(--rail-left, 72px) + 16px); right: calc(var(--rail-right, 72px) + 120px); }
+/* an Abitobot's page is drawn in the centre too (the rail keeps listing the bots beside it, as the design's page does) */
+#capsule[data-rails="on"][data-finanzas="open"][data-phase="expanded"][data-view="overview"] #finanzas-page {
+  left: calc(var(--rail-left, 72px) + 16px); right: calc(var(--rail-right, 72px) + 16px); }
+/* the page owns its card: the rails stay drawn (with their bots) at their minimum and their toggles step aside, so the page can
+   never be dragged out of its 504x540 canvas by a rail (L19) */
+#capsule[data-finanzas="open"] #island-rails .rail-btn { display: none; }
+/* the two bottom bands (the notice strip and the engine band) are CENTRE furniture too: the strip's own actions used to sit at the card's
+   right end, which is now the queue rail's column — with the rails drawn both bands take the centre's 12px inset like #nusa and the header.
+   The `html` + `#capsule[data-phase]` + `#island` home matches line 233's idiom, so this wins on the cascade by coming later. */
+html #capsule[data-phase="expanded"][data-rails="on"] #island :is(#notices, #engine-band) { left: calc(var(--rail-left, 72px) + 12px); right: calc(var(--rail-right, 72px) + 12px); width: auto; }
+/* the 360 centre's top band (L19): the tab's title and the clock sit at the LEFT — a clock centred on the card would be drawn under the
+   header's own action cluster (144 of the 340, at the right end), and the head is 184 wide once that room is reserved — and the activity
+   bars are not drawn there: #nusa-veil already says «working» and the rails' own counter says what waits. The clock keeps the ring and the
+   time; the day is the one part that does not fit, and it is the part the Hoy panel shows anyway. */
+#capsule[data-rails="on"] #nusa-head { left: 10px; right: calc(10px + 148px); grid-template-columns: auto auto 1fr; gap: 8px; }
+#capsule[data-rails="on"] #nusa-date, #capsule[data-rails="on"] #nusa-bars { display: none; }
+
 /* ── K2-13 T6b-1 «Hoy» (design/k2-13-minikodas/02-hoy-todo-en-la-isla.html, the human's choice L38) ─────────────────────
    The island's day: three tabs (Propuestas · Resultados · Errores) over the daemon's stored items. The notch grows to 300
    — the height the chat already reaches (geometry::CHAT_MAX_H), so no new measure is invented — and the Hoy panel takes
@@ -452,13 +660,8 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
    fills .06/.12/.2 (N:88, N:51, N:109), --go/--sun/--red-11/--island-live (S:11-16), radii 10/99 (N:88, S:28-29), type
    13/12/11 (N:67), the notch font (N:4). No token is invented and nothing here is themed: the island is black in both. */
 #hoy { display: none; }
-/* #island's box is written inline by island.js every frame, so the grown box can only win with !important. It goes back to
-   the 150 notch the moment data-hoy is gone (one attribute is the whole state). */
-#capsule[data-hoy="open"][data-phase="expanded"][data-view="overview"] #island { height: 300px !important; }
-#capsule[data-hoy="open"][data-phase="expanded"][data-view="overview"] #nusa { height: 300px; }
-/* an empty day needs no room: Hoy stays the 150 notch and only says that nothing waits (the artboard's fifth frame) */
-#capsule[data-hoy="open"][data-hoy-empty="true"][data-phase="expanded"][data-view="overview"] #island { height: 150px !important; }
-#capsule[data-hoy="open"][data-hoy-empty="true"][data-phase="expanded"][data-view="overview"] #nusa { height: 150px; }
+/* K3-15 T10b (S15): Hoy is ONE more canvas state — the same 504x460 card as the rest (the old 300 growth, and the 150 for an empty day,
+   are gone: the table has no per-state heights any more). The page writes #island's box inline and #nusa fills it, so both follow the card. */
 /* the Inicio body would otherwise show through the row gaps: it goes invisible but KEEPS ITS GRID CELL, so the right column
    (Koda + state chip) stays where it is instead of collapsing into the Hoy panel's place */
 #capsule[data-hoy="open"] #nusa-panel { visibility: hidden; }
@@ -483,22 +686,54 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
 #capsule:not([data-phase="expanded"]) #island-header #open-hoy, #capsule[data-view="chat"] #island-header #open-hoy { display: none; }
 
 #hoy-head { flex: none; display: flex; align-items: center; gap: 8px; height: 20px; min-width: 0; font-size: 12px; color: rgba(255,255,255,.62); white-space: nowrap; }
-#hoy-summary { overflow: hidden; text-overflow: ellipsis; }
-#hoy-problem { margin-left: auto; font-size: 11px; color: var(--sun); overflow: hidden; text-overflow: ellipsis; }
+#hoy-summary { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+/* K3-15 T7 (S9, L7): the visible mark of the closed test set — a pill in Hoy's own header, above the data it marks */
+#hoy-demo { flex: none; margin: 0 0 0 auto; padding: 1px 8px; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff;
+  font-size: 12px; font-weight: 600; line-height: 16px; }
+#hoy-problem { margin-left: 8px; font-size: 12px; color: var(--sun); overflow: hidden; text-overflow: ellipsis; }
 
-/* the tabs: the artboard's pills (20 visible, 24 with the hit ring), selected by FILL and by weight, never by colour alone */
-#hoy-tabs { flex: none; display: flex; gap: 2px; height: 22px; }
-#hoy-tabs [role="tab"] { position: relative; height: 20px; padding: 0 8px; border: 0; border-radius: 99px; background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; color: rgba(255,255,255,.78);
-  font: inherit; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-#hoy-tabs [role="tab"]::after { content: ""; position: absolute; inset: -2px 0; }
-#hoy-tabs [role="tab"]:hover { background: rgba(255,255,255,.12); color: #fff; }
-#hoy-tabs [role="tab"][aria-selected="true"] { background: #fff; color: #000; font-weight: 600; }
-#hoy-tabs [role="tab"]:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
-#hoy-tabs .hoy-n { font-variant-numeric: tabular-nums; min-width: 8px; text-align: center; }
+/* the filter: the artboard's pills, selected by FILL and by weight, never by colour alone. K3-15 T7: the tab is a 44px hit
+   box (the island's own target) and the visible 22px pill is drawn on the ::after layer inside it; each tab keeps its colour
+   dot (shape + word too), so the three roles are told apart without reading. */
+#hoy-tabs { flex: none; display: flex; align-items: center; gap: 2px; height: 44px; }
+#hoy-tabs [role="tab"] { position: relative; z-index: 0; height: 44px; padding: 0 8px; border: 0; border-radius: 0; background: transparent; color: rgba(255,255,255,.78);
+  font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+#hoy-tabs [role="tab"]::after { content: ""; position: absolute; inset: 11px 0; z-index: -1; border-radius: 99px; background: rgba(255,255,255,.06); }
+#hoy-tabs [role="tab"]::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--sun); }
+#hoy-tabs [role="tab"][data-tab="resultados"]::before { background: var(--go); }
+#hoy-tabs [role="tab"][data-tab="errores"]::before { background: var(--red-11); }
+#hoy-tabs [role="tab"]:hover::after { background: rgba(255,255,255,.12); }
+#hoy-tabs [role="tab"]:hover { color: #fff; }
+#hoy-tabs [role="tab"][aria-selected="true"]::after { background: #fff; }
+#hoy-tabs [role="tab"][aria-selected="true"] { color: #000; font-weight: 600; }
+#hoy-tabs [role="tab"]:focus-visible { outline: 2px solid #fff; outline-offset: -9px; border-radius: 99px; }
+/* K3-15 T1 (S3): a pager counter is a badge, not an inline numeral: the count rides the tab's top-right corner (the pill is that
+   counter's own icon box, so its corner is where the design puts it) and at 0 nothing is drawn — the tab's accessible name keeps
+   the number either way. The 24px header discs (#open-hoy) keep the recorded decision: count in the name, no badge on a disc. */
+#hoy-tabs .hoy-n, #hoy-secondary-title .hoy-n { position: absolute; right: -5px; top: 2px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 10px/15px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums; text-align: center; }
+#hoy-tabs [role="tab"][aria-selected="true"] .hoy-n { background: #000; color: #fff; box-shadow: 0 0 0 2px #fff; }
+#hoy-tabs .hoy-n[hidden], #hoy-secondary-title .hoy-n[hidden] { display: none; }
 
 #hoy-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
-#hoy-list { list-style: none; margin: 0; padding: 0; flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+#hoy-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 44px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
   scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.4) transparent; }
+/* K3-15 T7 (S9): proposals are SECONDARY — their own section under the feed, with the day's own heading and badge. TV-001:
+   it is a BOUNDED flex child of the fixed-height panel: it shrinks (2px gap + heading + two 52px rows = 124 at most) and the
+   list keeps the rest (>=44: one result row), so the section can neither push the feed out nor overflow the island. */
+#hoy-secondary { flex: 0 0 auto; display: flex; flex-direction: column; gap: 2px; min-height: 70px; max-height: 60%; overflow: hidden; } /* K3-15 T10b (R2-001): ONE minimum, and it is derived: the 16px heading + its 2px gap + the 52px slot #hoy-props keeps = 70, so the heading and one whole row are always drawn. The section grows with its rows up to 60% of the panel; more proposals scroll inside it. (The 176 it declared twice was the pre-canvas measurement — two 73px rows — and the later 70 won anyway.) Its box never moves when a row settles: that is the row's own 89px floor below, not this minimum. */
+#hoy-secondary-title { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; line-height: 16px; color: rgba(255,255,255,.78); }
+#hoy-secondary-title .hoy-n { position: relative; right: auto; top: auto; }
+/* two 52px rows + the 2px gap fit WHOLE (no scroll); it never shrinks below ONE whole row, and more proposals scroll inside
+   this box, never past it */
+#hoy-props { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 52px; max-height: none; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; scrollbar-width: thin; } /* K3-15 T10b: the 106px cap was the 300 card's; the section grows with its rows (its parent caps it) so a whole row — and its Aprobar — is never clipped */
+/* a settled row keeps the height its pair gave it, so the sibling below does not slide up by the buttons' worth (R1-001). K3-15 T10b: in the
+   canvas a proposal row is up to 89 tall (two lines + the pair, or the settled word), so EVERY row of the section reserves that height from the
+   start — settling one changes no pixel of the section, and the bottom-anchored section therefore never moves a neighbour. */
+#hoy-props .hoy-row { min-height: 89px; }
+/* S9/S10: the honest note of the two error actions while this story wires neither */
+#hoy-fix-note { flex: none; margin: 0; font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); }
 /* a row: 32 for two lines, 44 when a result carries its summary. Opaque .06 over the black island, so the veil never runs under the text. */
 .hoy-row { flex: none; display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 4px 10px; border-radius: 10px;
   background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; min-width: 0; }
@@ -513,32 +748,61 @@ html[data-motion="reduce"] #question[data-enter] :is(#question-asker, #question-
 .hoy-row[data-kind="error"] .hoy-glyph { color: var(--red-11); }
 .hoy-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .hoy-tt { font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* S9/S10: a news row's figures, as text (never a drawn chart, never an invented number) */
+.hoy-metric { display: flex; gap: 6px; align-items: baseline; font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); font-variant-numeric: tabular-nums; }
+.hoy-metric b { color: #fff; font-weight: 600; }
+/* S10: THE CAUSE, on its own line under «what failed», in the island's loud ink so the error reads first */
+.hoy-cause { font-size: 12px; line-height: 16px; color: rgba(255,255,255,.78); white-space: normal; overflow-wrap: anywhere; }
 /* B3: a proposal's title is its TARGET (what the buy / sell / send is about, and to whom a send goes). It is never cut:
    the row grows over as many lines as the daemon's 200 characters need, and the list scrolls. */
 .hoy-row[data-kind="proposal"] .hoy-tt { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
-.hoy-sub { font-size: 11px; line-height: 14px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hoy-sub { font-size: 12px; line-height: 16px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hoy-row[data-kind="result"] .hoy-sub, .hoy-row[data-kind="error"] .hoy-sub { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.hoy-chip { align-self: flex-start; margin-top: 1px; font-size: 11px; line-height: 14px; padding: 0 6px; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff; white-space: nowrap; }
+.hoy-chip { align-self: flex-start; margin-top: 1px; font-size: 12px; line-height: 16px; padding: 0 6px; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff; white-space: nowrap; }
 /* what was decided, in words: approved keeps its row and says when it ran; rejected is struck through and says nothing ran */
 .hoy-row[data-state="approved"] .hoy-tt { color: var(--go); }
 .hoy-row[data-state="rejected"] .hoy-tt { color: rgba(255,255,255,.62); text-decoration: line-through; }
-.hoy-state { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.hoy-state { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .hoy-state svg { width: 11px; height: 11px; }
 .hoy-row[data-state="approved"] .hoy-state { color: var(--go); }
 .hoy-row[data-state="rejected"] .hoy-state { color: rgba(255,255,255,.62); }
-/* Aprobar / Rechazar: 24 visible (the artboard) inside a 28 hit ring; Aprobar is the white face, never the default focus */
-.hoy-acts { flex: none; display: flex; gap: 4px; }
-.hoy-btn { position: relative; height: 24px; padding: 0 10px; border: 0; border-radius: 99px; background: rgba(255,255,255,.12); color: #fff;
-  font: 600 11.5px/24px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; cursor: pointer; white-space: nowrap; }
-.hoy-btn::after { content: ""; position: absolute; inset: -2px; }
-.hoy-btn:hover:not(:disabled) { background: rgba(255,255,255,.2); }
+/* K3-15 T7/S4: the island's ONE yes/no pair on Hoy too — deny LEFT in --red-11, allow RIGHT in --go, dark ink on both role
+   faces, the board's 14px face inside the island's 44px hit ring, never the default focus. (old: a 24px white Aprobar beside a
+   grey Rechazar, the allow before the deny.) */
+.hoy-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.hoy-btn { position: relative; z-index: 0; display: inline-flex; align-items: center; justify-content: center; height: 44px; min-width: 72px;
+  padding: 0 12px; border: 0; background: transparent; color: #000; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.hoy-btn::after { content: ""; position: absolute; inset: 8px 0; z-index: -1; border-radius: 14px; background: rgba(255,255,255,.12); }
 .hoy-btn:disabled { opacity: .4; cursor: default; }
-.hoy-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
-.hoy-approve { background: #fff; color: #000; }
-.hoy-approve:hover:not(:disabled) { background: #e6e6e6; }
+.hoy-btn:focus-visible { outline: 2px solid #fff; outline-offset: -8px; border-radius: 14px; }
+/* the two role faces carry their token and nothing else: like the permission card's pair, a hover never repaints a decision */
+.hoy-reject::after { background: var(--red-11); }
+.hoy-approve::after { background: var(--go); }
+/* K3-15 T7/S9: «Reintentar» + «Ver en la terminal» on an error, on their own line under the cause. This story wires NEITHER,
+   so both are inert and honest: aria-disabled (focusable, still announced), the island's 44px hit ring, and no hover that
+   would promise a click. */
+.hoy-row[data-kind="error"] { flex-wrap: wrap; align-items: flex-start; }
+.hoy-row[data-kind="error"] .hoy-glyph { margin-top: 2px; }
+.hoy-fix { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; }
+.hoy-fix-btn { position: relative; z-index: 0; display: inline-flex; align-items: center; justify-content: center; height: 44px;
+  padding: 0 12px; border: 0; background: transparent; color: #fff; font: inherit; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.hoy-fix-btn::after { content: ""; position: absolute; inset: 8px 0; z-index: -1; border-radius: 14px; background: rgba(255,255,255,.12); }
+.hoy-fix-btn[aria-disabled="true"] { cursor: default; }
+.hoy-fix-btn:focus-visible { outline: 2px solid #fff; outline-offset: -8px; border-radius: 14px; }
+/* K3-15 T5a (S4 · S15/L19, measured 10-dic): the Hoy panel IS the 360 centre inset, so its row is 224 wide — and the pair does not fit
+   beside the text there: it took 158 of the 224 and left the body 12px, so the target wrapped to 352 and the row (377 tall) could not be
+   scrolled WHOLE inside its 187 list (island-hoy-visual-check: a row below the fold must be reached by the list that scrolls it). A
+   proposal row wraps its pair under the text, the same idiom as an error's two actions above: S4's «pegado a lo que va a decidir» is
+   the line directly under the target, and the row is a couple of lines tall again.
+   R1-001: the pair's line is 44 (the island's hit ring) and the settled word takes that SAME line — 44 tall, wrapping inside it — so a
+   pending row and a decided one are the same height for any target length and the section's slots never move. */
+.hoy-row[data-kind="proposal"] { flex-wrap: wrap; align-items: flex-start; }
+.hoy-row[data-kind="proposal"] .hoy-glyph { margin-top: 2px; }
+.hoy-row[data-kind="proposal"] :is(.hoy-acts, .hoy-state) { flex: 1 1 100%; min-height: 44px; }
+.hoy-row[data-kind="proposal"] .hoy-state { white-space: normal; }
 #hoy-empty { flex: none; margin: 0; padding: 10px; border-radius: 10px; background: linear-gradient(rgba(255,255,255,.06), rgba(255,255,255,.06)) #000; font-size: 12px; color: rgba(255,255,255,.62); text-align: center; }
-#hoy-foot { flex: none; margin: 0; min-height: 14px; font-size: 11px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#hoy-foot[hidden], #hoy-empty[hidden], #hoy-problem[hidden] { display: none; }
+#hoy-foot { flex: none; margin: 0; min-height: 14px; font-size: 12px; color: rgba(255,255,255,.62); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hoy-foot[hidden], #hoy-empty[hidden], #hoy-problem[hidden], #hoy-demo[hidden], #hoy-secondary[hidden], #hoy-fix-note[hidden] { display: none; }
 html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule #nusa { transition: none; }
 @media (prefers-reduced-motion: reduce) { #capsule #island, #capsule #nusa { transition: none; } }
 
@@ -565,27 +829,27 @@ html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule
 /* welcome-minikodas (odd/tasks/welcome-minikodas.md S1-S3, S6; design/koda-bienvenida/10-koda-botones-a-los-lados.html, comment m8eankv9): with apps the plain Inicio is
    three columns. LEFT the three actions, CENTRE Koda with its state text, RIGHT the apps/minikodas as a wrap of at most 5 discs per row, every row centred.
    Same scope as the welcome rules above (no take-over, Hoy closed, no focused app) AND the same exclusions as plainInicio() in island-shortcuts-mount.js: no card and no question waiting, expired or answered (a question/approval must keep its own controls). #nusa-panel and .nusa-home dissolve (display: contents) so the dock
-   and the state text become grid items of #nusa-body; #nusa-apps stays a child of #nusa and is laid over the right column. The «Hablar con Koda» ring is
-   not drawn here: the Chat action on the left is the same door. */
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-body { left: 44px; right: 44px; top: 30px; bottom: 6px; display: grid; grid-template-columns: 1fr auto 1fr; grid-template-rows: 64px auto; align-content: center; align-items: center; justify-items: center; column-gap: 0; }
+   and the state text become grid items of #nusa-body; #nusa-apps stays a child of #nusa and is laid under Koda. The «Hablar con Koda» ring is
+   not drawn here: the Chat action on the left is the same door.
+   K3-15 T10b (S15) + T5a (human 10-dic «Minikodas debajo de Koda»): the card is the 504 canvas and the centre is its 360, so the Inicio is ONE
+   row of dock + Koda and the minikodas wrap into their own CENTRED rows UNDER Koda (the room right of Koda inside a 360 centre is 57px, i.e.
+   one disc of five). The row still holds 5 discs per row inside the centre's 328 of air (5 cells of 40 = 200, each cell 36px disc + its label
+   under it, 50px tall, so three rows 5+5+4 are 154 and fit under Koda in the 460 card). Nothing overflows the card and no row touches Koda. */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-body { left: 16px; right: 16px; top: 30px; bottom: 6px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); grid-template-rows: 64px auto; align-content: center; align-items: center; justify-items: center; column-gap: 0; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) :is(#nusa-panel, .nusa-home) { display: contents; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-right { grid-column: 2; grid-row: 1; height: 64px; justify-content: center; align-self: center; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-state { display: none; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-sub { grid-column: 2; grid-row: 2; text-align: center; white-space: nowrap; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-dock { grid-column: 1; grid-row: 1 / span 2; justify-self: end; margin: 0 40px 0 0; gap: 14px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps { left: auto; right: 44px; top: 30px; bottom: 6px; height: auto; width: 250px; transform: none; flex-wrap: wrap; justify-content: center; align-content: center; gap: 6px 0; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb { width: 50px; height: 58px; place-items: start center; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::before { left: 5px; top: 0; width: 40px; height: 40px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb svg { width: 18px; height: 18px; margin-top: 11px; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::after { content: attr(data-tip); position: absolute; left: 0; right: 0; top: 44px; width: auto; height: auto; background: none; border-radius: 0; font-size: 10.5px; line-height: 12px; font-weight: 600; color: rgba(255,255,255,.62); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .bdg { left: 32px; top: -3px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) .nusa-dock { grid-column: 1; grid-row: 1; justify-self: center; align-self: center; margin: 0; gap: 10px; } /* centred in the left column: the 128 of three 36px pills is 11 wider than the column the sub text leaves, so it takes the centre's own air on both sides instead of pushing Koda off the card's centre, and keeps 11px of air to Koda */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps { left: 50%; right: auto; top: calc(50% + 57px); bottom: auto; height: auto; width: 204px; transform: translateX(-50%); flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 2px 0; } /* centred under Koda (Koda ends at 50% + 30, its state line under it): 5 cells of 40 = 200 inside the 204, the rows grow DOWN from there */
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb { width: 40px; height: 50px; place-items: start center; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::before { left: 2px; top: 0; width: 36px; height: 36px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb svg { width: 16px; height: 16px; margin-top: 10px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb::after { content: attr(data-tip); position: absolute; left: 0; right: 0; top: 36px; width: auto; height: auto; background: none; border-radius: 0; font-size: 10.5px; line-height: 12px; font-weight: 600; color: rgba(255,255,255,.62); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .bdg { left: 25px; top: -2px; }
 #capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.talk { display: none; }
-#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.more { color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; line-height: 40px; cursor: default; opacity: 1; }
-/* the island grows by 70 per extra row of apps: island.js writes the box inline every frame, so the grown box can only win with !important (same as Hoy) */
-#capsule[data-app-rows="2"][data-phase="expanded"][data-view="overview"] #island { height: 220px !important; }
-#capsule[data-app-rows="2"][data-phase="expanded"][data-view="overview"] #nusa { height: 220px; }
-#capsule[data-app-rows="3"][data-phase="expanded"][data-view="overview"] #island { height: 290px !important; }
-#capsule[data-app-rows="3"][data-phase="expanded"][data-view="overview"] #nusa { height: 290px; }
+#capsule:not([data-hoy="open"]):not([data-takeover="waiting"]):not([data-takeover="finished"]):not([data-takeover="error"][data-view="notices"]):not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #nusa[data-tab="inicio"][data-apps="true"]:not([data-app]) #nusa-apps .sb.more { color: #fff; font-family: inherit; font-size: 12px; font-weight: 700; line-height: 36px; cursor: default; opacity: 1; }
+/* K3-15 T10b (S15): a row of apps no longer grows the island — the canvas card holds them and scrolls if it must (the old 220/290 are gone). */
 
 /* welcome-minikodas T3: the read-only card of a minikoda (island-minikodas.js): plain text, no control in it */
 .mk-card { padding: 4px 12px; color: #fff; }
@@ -600,3 +864,29 @@ html[data-motion="reduce"] #capsule #island, html[data-motion="reduce"] #capsule
 #nusa-home:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 #nusa[data-home="on"] #nusa-dots { right: calc(50% + 22px); justify-content: flex-end; }
 @media (prefers-reduced-motion: reduce) { #nusa-home { transition: none; } }
+
+/* ── K3-15 S4 (human, 6-dic, verbatim: «esto me gustaria que sea mas un boton real de aprobar o denegar y que sea rojo y
+   verde», «como he dicho antes de como tienen que ser entre permitir y denegar en todas las pantallas», «el denegar y
+   aprobar que estes arriba mas pegado a lo que va a denegar y aprobar», «esto que no sea un cuadro tan grande»).
+   ONE idiom wherever the island asks a yes/no — the permission card (#permission #allow/#deny) and the approval look of a
+   question (#question[data-look="approval"] .q-approve/.q-reject): the negative control on the LEFT in --red-11, the positive
+   one on the RIGHT in --go, dark ink on both role faces, the board's 14px radius on the visible fill instead of a big pill
+   (a row, never a square), and the pair right under the command/question it decides. Colours, radius and the air between the
+   pair and what it decides, only: DOM order, handlers, the Y/N keys (aria-keyshortcuts), the expiry, the fold chevron and the
+   queue depth are untouched, and the 44px hit area plus each surface's pinned visible fill (40px question, 30px card) stay
+   exactly as their own checks define them. Written at the end so it wins over the vendor/legacy layers.
+   (island-controls-check keeps its style.css/vendor reading-order assertions: this layer never edits those declarations.) */
+#capsule[data-phase="expanded"] :is(#permission #allow, #permission #deny, #question .q-approval-btn)::after { border-radius: 14px; }
+#capsule[data-phase="expanded"] #permission #allow::after { background: var(--go); }
+#capsule[data-phase="expanded"] #permission #deny::after { background: var(--red-11); }
+#capsule[data-phase="expanded"] #question .q-approval-btn.q-approve::after { background: var(--go); }
+#capsule[data-phase="expanded"] #question .q-approval-btn.q-reject::after { background: var(--red-11); }
+#capsule[data-phase="expanded"] :is(#permission #allow, #permission #deny, #question .q-approval-btn.q-approve, #question .q-approval-btn.q-reject) { color: #000; }
+/* WCAG AA (island-nusa-contrast-check): the «N»/«Y» chip is 10.5px text painted at the vendor's 55% opacity, and a black hint
+   at 55% over --red-11 composites to 3.35:1 (< 4.5:1). On the role faces the hint carries FULL-STRENGTH ink on a dark chip
+   border instead: 7.07:1 on --red-11 and 17.4:1 on --go, and the chip still reads as a chip. Nothing here changes a size, a
+   hit area or a role colour. The chip edge is mixed from #000 (an accepted notch token) so this file keeps the closed
+   colour set island-hoy-check pins — no new raw colour enters the stylesheet. */
+#capsule[data-phase="expanded"] :is(#permission #allow, #permission #deny, #question .q-approval-btn) :is(.kbd, .q-kbd) { opacity: 1; color: #000; border-color: color-mix(in srgb, #000 55%, transparent); }
+/* «el denegar y aprobar que estes arriba mas pegado a lo que va a denegar y aprobar»: 8px of air under the command box (was 12) */
+#capsule[data-phase="expanded"][data-takeover="waiting"] #permission #card-actions { margin-top: 4px; }

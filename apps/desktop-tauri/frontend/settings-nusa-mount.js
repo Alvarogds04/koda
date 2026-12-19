@@ -21,14 +21,17 @@
   st.backgroundImage = `url(${sheet.file})`;
   st.backgroundSize = `${sheet.w * lay.k}px ${sheet.h * lay.k}px`;
 
-  let mood = 'respirar', t0 = now(), agent = { name: '', hex: '' }, page = null;
-  const setMood = id => { if (CATALOG[id] && id !== mood) { mood = id; t0 = now(); } };
+  let mood = 'respirar', t0 = now(), agent = { name: '', hex: '' }, page = null, lastPos = '', driver = null;
+  const setMood = id => { if (CATALOG[id] && id !== mood) { mood = id; t0 = now(); lastPos = ''; } }; // a new animation always repaints
   function paintVeil() { block.style.setProperty('--nusa-veil', M.agentVeil(agent.name, agent.hex)); }
 
   function apply(id) {
     const v = M.pageVoice(id);
     page = id; voice.textContent = v.phrase; setMood(v.mood);
     block.dataset.page = typeof id === 'string' ? id : '';
+    // the hub's page change is a class change, not one of the data-* the driver watches: ask it to repaint now (a still frame when the
+    // human runs with reduced motion, where there is no timer to pick it up on its own)
+    if (driver) driver.invalidate();
   }
   function activePage() {
     const on = doc.querySelector('#hub .hub-side .hub-item.on');
@@ -51,12 +54,14 @@
     paintVeil();
   });
 
-  function frame() {
-    requestAnimationFrame(frame);
-    const el = now() - t0;
-    if (!CATALOG[mood].loop && KL.isDone(mood, el)) setMood('respirar');
+  // K3-15 T2 (S12): the shared koda-driver.js runs one ~90 ms timer for this window (never a 60 Hz rAF), stays quiet while the window is
+  // hidden and shows a still frame with reduced motion; the cell is written only when it really changes.
+  function paint() {
+    if (!CATALOG[mood].loop && KL.isDone(mood, now() - t0)) setMood('respirar');
     const f = KL.frameAt(mood, now() - t0, reduced());
-    st.backgroundPosition = `${-f * px}px ${-CATALOG[mood].row * px}px`;
+    const pos = `${-f * px}px ${-CATALOG[mood].row * px}px`;
+    if (pos === lastPos) return;
+    lastPos = pos; st.backgroundPosition = pos;
   }
 
   // human comment 6 (29-oct): the install button reads «Instalar», no ellipsis. The label is vendor-produced (hub/agents.js «Install…»),
@@ -79,5 +84,7 @@
   if (hub) new MutationObserver(sync).observe(hub, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
   sync();
   const img = new Image(); img.src = sheet.file;
-  requestAnimationFrame(frame);
+  driver = window.KodaDriver ? window.KodaDriver.create({ paint }) : null;
+  if (!driver) console.warn('[koda] koda-driver.js is not loaded: the sidebar Koda is not animated');
+  window.__settingsNusaDriver = driver;
 })();

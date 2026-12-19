@@ -25,7 +25,7 @@ test('the Hoy view is a real section of the island, next to the notch (not insid
   assert.ok(html.indexOf('<section id="hoy"') > html.indexOf('<div id="island">'));
   assert.ok(html.indexOf('<section id="hoy"') > html.indexOf('<section id="nusa"'), 'after the notch');
   assert.ok(html.indexOf('<section id="hoy"') > html.indexOf('</section>', html.indexOf('<section id="nusa"')), 'never nested in #nusa (its tablist is the pager dots)');
-  for (const id of ['hoy-head', 'hoy-summary', 'hoy-problem', 'hoy-tabs', 'hoy-panel', 'hoy-list', 'hoy-empty', 'hoy-foot', 'hoy-live'])
+  for (const id of ['hoy-head', 'hoy-summary', 'hoy-problem', 'hoy-demo', 'hoy-tabs', 'hoy-panel', 'hoy-list', 'hoy-empty', 'hoy-secondary', 'hoy-secondary-title', 'hoy-props', 'hoy-fix-note', 'hoy-foot', 'hoy-live'])
     assert.ok(hoy.includes(`id="${id}"`), id);
 });
 
@@ -65,7 +65,31 @@ test('the three tabs are a tablist with one selection and a roving tabindex', ()
 
 test('nothing that executes is reachable from the markup: rows and their buttons are built at runtime', () => {
   assert.ok(!/Aprobar|Rechazar/.test(hoy), 'no Aprobar / Rechazar in the HTML: they only exist for a real pending row');
+  // K3-15 T7: the error actions are a picture the mount draws from the model, never static markup a keyboard can land on
+  // before the feed exists; and the test-data pill ships as an EMPTY container the mount fills (and hides) per paint.
+  assert.ok(!/Reintentar|Ver en la terminal/.test(hoy), 'no Reintentar / Ver en la terminal in the HTML either');
+  assert.match(hoy, /<p id="hoy-demo"[^>]*role="note"[^>]*hidden/, 'the marker starts empty and hidden');
+  assert.match(hoy, /<p id="hoy-fix-note"[^>]*hidden/, 'the honest note too');
   assert.ok(!/autofocus/.test(html), 'Aprobar is never the default focus');
+});
+
+test('K3-15 T7 (S9/S10, L7/L9): the test-data pill and the two honest error actions come from the model', () => {
+  // the WORDS live in one place (island-nusa.js) and the mount writes them with textContent: no literal in the markup, no
+  // second copy to drift, and the note is the exact sentence the story names.
+  const nusa = read('island-nusa.js');
+  assert.match(nusa, /HOY_DEMO_MARKER = 'Datos de prueba'/);
+  assert.match(nusa, /HOY_DEMO_NOTE = 'Disponible cuando Hoy esté conectado'/);
+  assert.match(nusa, /const HOY_DEMO = Object\.freeze\(\[/, 'the test set is one frozen list');
+  assert.match(hoyMount, /N\.HOY_DEMO_MARKER/, 'the marker is the model\'s word');
+  assert.match(hoyMount, /N\.HOY_DEMO_NOTE/, 'and so is the note');
+  // an action with no wiring this story is aria-disabled (focusable, announced), never `disabled`: nothing is invented
+  assert.match(hoyMount, /aria-disabled/, 'aria-disabled, not disabled');
+  assert.match(hoyMount, /setAttribute\('aria-describedby', 'hoy-fix-note'\)/, 'every inert action points at the note');
+  const fixes = hoyMount.match(/function fixActions[\s\S]*?return wrap;/);
+  assert.ok(fixes, 'the actions are built in one place');
+  assert.ok(!/call\(|invoke\(/.test(fixes[0]), 'and they ask the host nothing at all');
+  assert.match(hoyMount, /Reintentar/, 'the retry word');
+  assert.match(hoyMount, /Ver en la terminal/, 'and the terminal door');
 });
 
 test('the mount wires only the closed verbs, every action needs a trusted event, and nothing carries a PIN', () => {
@@ -100,18 +124,23 @@ test('a decision is read back from the daemon, never assumed from the click', ()
   assert.match(read('island-nusa.js'), /last_error/, 'the code comes from the state the client already publishes');
 });
 
-test('the island reports its own 300 box, or the lower half of Hoy would take no clicks', () => {
-  assert.match(hoyMount, /island_shape/, 'the page reports the grown box to the host');
-  assert.match(hoyMount, /HOY_GROWN = 300/, 'true at 300 (the chat\'s own maximum)');
-  assert.match(hoyMount, /NOTCH_FLAT = 150/, 'false back to the 150 notch');
-  assert.match(hoyMount, /open && !flatDay\(\) \? HOY_GROWN : NOTCH_FLAT/, 'the report follows the open attribute and an empty day gives the room back');
-  assert.match(hoyMount, /settled/, 'destination and settled box, like island.js');
+test('the island reports the card it draws, and Hoy is one more canvas state (K3-15 T10b)', () => {
+  assert.match(hoyMount, /island_shape/, 'the page reports the card it draws to the host');
+  assert.match(hoyMount, /const HOY_CARD = \{ w: 504, h: 460 \}/, 'the canvas, not a 300 grow');
+  assert.doesNotMatch(hoyMount, /HOY_GROWN|NOTCH_FLAT/, 'no grown box and no 150 to give back');
+  // T10b correction: the DESTINATION is the card the page DRAWs, and its height is the one island.js publishes on #capsule
+  // (`data-card-h`: the canvas 460, or the shorter card the host's 240 floor leaves) — a fixed 460 lied in a shortened card.
+  assert.match(hoyMount, /shape\(false, destination\(\)\)/, 'the destination is the card the page draws');
+  assert.doesNotMatch(hoyMount, /shape\(false, HOY_CARD\)/, 'never a fixed 460: in a 240 card that report is 220 px too tall');
+  assert.match(hoyMount, /capsule\.dataset\.cardH/, 'the drawn height comes from island.js\' own publication');
+  assert.match(hoyMount, /const cardH = \(\) =>/, 'through one reader, used by the destination and by the settle');
+  assert.match(hoyMount, /settle/, 'and the settled box follows, like island.js');
 });
 
-test('css: the notch and the island grow to 300 and come back, and the body gives way', () => {
+test('css: Hoy no longer grows the island — it is the canvas and the body gives way', () => {
   assert.ok(hoyCss, 'the Hoy block is in island-nusa.css (no new stylesheet to package)');
-  assert.match(hoyCss, /\[data-hoy="open"\][^{]*#island \{[^}]*height: 300px !important/, '#island is sized inline by island.js: the Hoy box wins only with !important');
-  assert.match(hoyCss, /\[data-hoy="open"\][^{]*#nusa \{[^}]*height: 300px/);
+  assert.doesNotMatch(hoyCss, /#island \{[^}]*height: 300px !important/, 'the 300px Hoy box is gone: the card is the canvas, sized by island.js');
+  assert.doesNotMatch(hoyCss, /#nusa \{[^}]*height: 300px/, 'and so is the 300px Nusa body');
   assert.match(hoyCss, /\[data-hoy="open"\] #nusa-panel \{[^}]*visibility: hidden/, 'the Inicio body yields but keeps its grid cell (Koda never moves)');
   assert.match(hoyCss, /#hoy \{ display: none; \}/, 'closed by default');
   assert.match(hoyCss, /#island-header #open-hoy \{[^}]*width: 36px/, 'the entry is a 36x44 zone like the other header discs');
@@ -126,8 +155,13 @@ test('css: tokens only for colour, and the artboard\'s sizes', () => {
   const allowed = new Set(['#000', '#fff', '#e6e6e6', 'rgba(255,255,255,.06)', 'rgba(255,255,255,.12)', 'rgba(255,255,255,.2)', 'rgba(255,255,255,.62)', 'rgba(255,255,255,.78)', 'rgba(255,255,255,.4)', 'rgba(255,255,255,.08)']);
   for (const c of colours) assert.ok(allowed.has(c), `${c} is not a token of design/system.md nor of the shipped notch`);
   for (const t of ['--go', '--sun', '--island-live', '--red-11']) assert.ok(hoyCss.includes(t), t);
-  assert.match(hoyCss, /\.hoy-btn \{[^}]*height: 24px/, 'Aprobar / Rechazar are 24 high (the artboard)');
-  assert.match(hoyCss, /\.hoy-btn::after \{[^}]*inset: -2px/, 'and keep a >= 24 hit area');
+  assert.match(hoyCss, /\.hoy-btn \{[^}]*height: 44px/, 'K3-15 T7/S4: Aprobar / Rechazar keep the island\'s 44px hit ring (old: a 24px pill with a 28px ring)');
+  assert.match(hoyCss, /\.hoy-btn::after \{[^}]*inset: 8px 0/, 'the visible face is the ::after layer, compact inside that ring');
+  assert.match(hoyCss, /\.hoy-btn::after \{[^}]*border-radius: 14px/, 'and it wears the board\'s 14px radius, like the permission card');
+  // K3-15 T7 (S4): the role colours are the app's own tokens on the FACE, the negative on the left, the positive on the right
+  assert.match(hoyCss, /\.hoy-reject::after \{[^}]*background: var\(--red-11\)/);
+  assert.match(hoyCss, /\.hoy-approve::after \{[^}]*background: var\(--go\)/);
+  assert.match(hoyCss, /\.hoy-btn \{[^}]*color: #000/, 'dark ink on both role faces');
   assert.match(hoyCss, /\.hoy-row \{[^}]*min-height: 32px/, 'a proposal row is two lines (32)');
   assert.match(hoyCss, /\.hoy-row\[data-kind="result"\] \{[^}]*min-height: 44px/, 'a result with its summary is 44');
   assert.match(hoyCss, /border-radius: 10px/, 'row radius 10 (the notch\'s own rows)');

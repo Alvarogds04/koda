@@ -80,12 +80,25 @@ test('S6: notices list is one line each with a bounded text; mark-all is offered
   assert.equal(v.lines[0].text, 'Pi terminó'); assert.equal(v.lines[1].tone, 'sun');
   assert.deepEqual(N.noticeLines([], 0), { lines: [], markAll: false });
 });
-test('S9: size setting S/M/L/Auto scales the notch, bigger on wide monitors, never beyond the work area', () => {
+test('S9/S15: size S/M/L/Auto scales the card, bigger on wide monitors, never beyond the window it is drawn in (BOTH axes)', () => {
   assert.deepEqual(N.SIZES.map(s => s.id), ['s', 'm', 'l', 'auto']);
-  assert.equal(N.sizeScale('m', 1920, 1920), 1); assert.equal(N.sizeScale('s', 1920, 1920), 0.85); assert.equal(N.sizeScale('l', 2560, 2560), 1.25);
-  assert.equal(N.sizeScale('auto', 1366, 1366), 1); assert.equal(N.sizeScale('auto', 2560, 2560), 1.25); assert.equal(N.sizeScale('auto', 1920, 1920), 1.1);
-  assert.equal(N.sizeScale('l', 800, 800), 800 / 752, 'bounded by the work area');
+  assert.equal(N.sizeScale('m', 1920, 1920), 1); assert.equal(N.sizeScale('s', 1920, 1920), 0.85);
+  assert.equal(N.sizeScale('auto', 1366, 1366), 1);
+  // K3-15 T10b correction (S15): the ONE window is 792x580 and `--nusa-size` scales the WHOLE card in whatever state it shows, so the
+  // ceiling is min(792/504, 580/540) = 580/540 (~1.074) — the tallest canvas state (an Abitobot's page, 540) fits the 580 window.
+  // Before it the height was ignored: on a wide work area Auto (1.1) drew that page 540 x 1.1 = 594 and L (1.25) 675, below the edge.
+  const CEILING = 580 / 540;
+  assert.equal(N.sizeScale('l', 2560, 2560), CEILING, 'was 1.25: 540 x 1.25 = 675 > 580');
+  assert.equal(N.sizeScale('auto', 2560, 2560), CEILING, 'was 1.25');
+  assert.equal(N.sizeScale('auto', 1920, 1920), CEILING, 'was 1.1: 540 x 1.1 = 594 > 580');
+  assert.equal(N.sizeScale('l', 800, 800), 800 / 792, 'the work area WIDTH still binds first when it is narrower (1.0101 < the ceiling)');
   assert.ok(N.sizeScale('l', 800, 800) < 1.25);
+  // no setting on any work area can push a canvas state out of the window it is drawn in
+  for (const size of ['s', 'm', 'l', 'auto', 'zzz']) for (const w of [0, 320, 800, 1366, 1800, 1920, 2560, 5120]) {
+    const k = N.sizeScale(size, w, 580);
+    assert.ok(k * 540 <= 580 + 1e-9, `${size}@${w}: the tallest canvas state (540 x ${k}) leaves the 580 window`);
+    assert.ok(k * 504 <= 792 + 1e-9, `${size}@${w}: the card (504 x ${k}) leaves the 792 window`);
+  }
   assert.equal(N.sizeScale('zzz', 1920, 1920), 1, 'unknown setting falls back to M'); assert.equal(N.sizeScale('m', 0, 0), 1);
 });
 test('island-free-drag S3: there is no fitted compact pill any more, and the disc has ONE size declaration', () => {
@@ -101,21 +114,21 @@ const ROWS = [
   { id: 's-0000000b', kindLabel: 'Claude Code', cwd: 'api', state: 'sleeping' },
   { id: 's-0000000c', kindLabel: 'Codex', cwd: 'web', state: 'sleeping' },
 ];
-test('S13: agent colours — Pi #2dffac, Claude #b04dff, Codex #f472b6; unknown falls back to a hex, never a name', () => {
-  assert.equal(N.agentHex('Pi'), '#2dffac'); assert.equal(N.agentHex('Claude Code'), '#b04dff'); assert.equal(N.agentHex('Codex'), '#f472b6');
+test('S13: agent colours — Pi #2dffac, Claude #d97757 (K3-15 L6: Claude orange), Codex #f472b6; unknown falls back to a hex, never a name', () => {
+  assert.equal(N.agentHex('Pi'), '#2dffac'); assert.equal(N.agentHex('Claude Code'), '#d97757'); assert.equal(N.agentHex('Codex'), '#f472b6');
   assert.match(N.agentHex('Otro'), /^#[0-9a-f]{6}$/i);
   assert.equal(N.agentHex('Pi', '#112233'), '#112233', 'a human-chosen hex wins');
   assert.ok(N.agentRows(ROWS).every(r => /^#[0-9a-f]{6}$/i.test(r.hex)));
 });
 test('S13: veilColor — waiting stays sun, error red-11, the rest take the focused agent colour', () => {
-  assert.equal(N.veilColor('waiting', '#b04dff'), 'var(--sun)'); assert.equal(N.veilColor('error', '#b04dff'), 'var(--red-11)');
-  for (const s of ['working', 'idle', 'finished']) assert.equal(N.veilColor(s, '#b04dff'), '#b04dff', s);
+  assert.equal(N.veilColor('waiting', '#d97757'), 'var(--sun)'); assert.equal(N.veilColor('error', '#d97757'), 'var(--red-11)');
+  for (const s of ['working', 'idle', 'finished']) assert.equal(N.veilColor(s, '#d97757'), '#d97757', s);
   assert.equal(N.veilColor('working', null), 'var(--island-live)'); assert.equal(N.veilColor('finished', null), 'var(--go)');
   assert.equal(N.veilColor('working', 'red;x'), 'var(--island-live)', 'only a hex is ever painted');
 });
 test('S13/S4: focusView follows focusId, then a working row; the texts name the FOCUSED agent', () => {
   const a = N.focusView(ROWS, 's-0000000b', {});
-  assert.deepEqual([a.agent, a.name, a.state, a.chip, a.color], ['Claude Code', 'api', 'idle', 'En reposo', '#b04dff']);
+  assert.deepEqual([a.agent, a.name, a.state, a.chip, a.color], ['Claude Code', 'api', 'idle', 'En reposo', '#d97757']);
   assert.ok(a.line.startsWith('Claude Code'), a.line);
   const b = N.focusView(ROWS, null, {});
   assert.deepEqual([b.agent, b.state, b.chip, b.live], ['Pi', 'working', 'Trabaja', 'Edit b.rs']);
@@ -144,9 +157,9 @@ test('S6: noticeLines keeps id/kind for the open action and ages from time or at
 });
 test('HU-063 T4: noticeAgentColor — finished takes the notice agent hex; waiting/error keep their role colour; unknown agent -> default', () => {
   assert.equal(N.noticeAgentColor({ agent: 'pi' }, 'finished'), '#2dffac');
-  assert.equal(N.noticeAgentColor({ agent: 'claude-code' }, 'finished'), '#b04dff');
+  assert.equal(N.noticeAgentColor({ agent: 'claude-code' }, 'finished'), '#d97757');
   assert.equal(N.noticeAgentColor({ agent: 'codex' }, 'finished'), '#f472b6');
-  assert.equal(N.noticeAgentColor({ agent: 'Claude Code' }, 'finished'), '#b04dff', 'label form too');
+  assert.equal(N.noticeAgentColor({ agent: 'Claude Code' }, 'finished'), '#d97757', 'label form too');
   assert.equal(N.noticeAgentColor({ agent: 'otro' }, 'finished'), 'var(--go)');
   assert.equal(N.noticeAgentColor(null, 'finished'), 'var(--go)');
   assert.equal(N.noticeAgentColor({}, 'finished'), 'var(--go)');

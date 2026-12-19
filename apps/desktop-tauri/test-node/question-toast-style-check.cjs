@@ -17,7 +17,7 @@ const HEX = /^#[0-9a-f]{6}$/;
 
 test('agentAccent maps the agent colours; unknown / hostile / non-string slugs fall back to the default blue', () => {
   assert.equal(T.agentAccent('pi'), '#2dffac');
-  assert.equal(T.agentAccent('claude-code'), '#b04dff');
+  assert.equal(T.agentAccent('claude-code'), '#d97757');
   assert.equal(T.agentAccent('codex'), '#f472b6');
   assert.equal(T.agentAccent('gemini'), '#4d9fff');
   for (const bad of ['', 'PI', 'pi; background:red', 'x'.repeat(40), '__proto__', 'constructor', 'toString', 'hasOwnProperty', null, undefined, 7, {}, ['pi']]) {
@@ -27,7 +27,7 @@ test('agentAccent maps the agent colours; unknown / hostile / non-string slugs f
 
 test('toastView carries the asker slug and its accent; a permission is amber, whoever asks', () => {
   const q = T.toastView(snap({ pending: pending({ agent: 'claude-code' }) }), { now: NOW });
-  assert.deepEqual([q.agent, q.role, q.accent], ['claude-code', 'agent', '#b04dff']);
+  assert.deepEqual([q.agent, q.role, q.accent], ['claude-code', 'agent', '#d97757']);
   const pi = T.toastView(snap(), { now: NOW });
   assert.deepEqual([pi.agent, pi.role, pi.accent], ['pi', 'agent', '#2dffac']);
   const p = T.toastView(snap({ pending: pending({ kind: 'approval', agent: 'codex' }) }), { now: NOW });

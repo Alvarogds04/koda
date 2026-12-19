@@ -364,8 +364,8 @@ struct AppState {
     /// Set on the first real character press: startup placement must not
     /// interfere once the human is interacting with the island.
     user_touch: AtomicBool,
-    /// Logical height of the native island window: the fixed 340 unless a long question asked for more
-    /// (island_window_height); Rust clamps it to 70% of the work area and ensure_island_window applies it.
+    /// Logical height of the native island window: the fixed 580 (CANVAS_MAX 760x540 plus its air) unless a long question asked
+    /// for more (island_window_height); Rust clamps it to 70% of the work area and ensure_island_window applies it.
     window_h: AtomicI32,
     /// Where the human dragged the island (window top-left, physical px); None keeps the top-centre default. Loaded from
     /// prefs at launch and replaced only by `island_move_end`.
@@ -1042,7 +1042,7 @@ fn island_shape(app: AppHandle, webview: tauri::Webview, state: State<AppState>,
 }
 
 /// A long question asks the island window to grow (and gives the height back when it closes). Same gate as island_shape: main
-/// window, sender, closed payload `{h}`, rate limit; Rust alone decides the size (>= 340, <= 70% of the work area), keeps the
+/// window, sender, closed payload `{h}`, rate limit; Rust alone decides the size (>= 580, <= 70% of the work area), keeps the
 /// top anchor and width, then the single native funnel applies it. Answers with the granted logical height.
 #[tauri::command]
 fn island_window_height(app: AppHandle, webview: tauri::Webview, state: State<AppState>, payload: Value) -> Result<Value, BridgeError> {
@@ -1185,7 +1185,7 @@ fn island_move_end(app: AppHandle, webview: tauri::Webview, state: State<AppStat
     let reported = islandshape::last_visible_height();
     let (edge, card_h) = {
         let core = state.core.lock().expect("core lock");
-        (core.edge, geometry::visible_card_height(reported, core.chat, core.chat_height()))
+        (core.edge, geometry::visible_card_height(reported, area.h, io.scale()))
     };
     let expanded = state.island_open.load(Ordering::SeqCst);
     let (spot, edge) = geometry::drop_spot(Rect { x: x + shift, y, w, h }, expanded, edge, card_h, area, io.scale());

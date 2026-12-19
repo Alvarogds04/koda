@@ -6,7 +6,7 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
 (async () => {
   let passed = 0, failed = 0;
   const test = async (name, fn) => { try { await fn(); passed++; console.log('PASS ' + name); } catch (e) { failed++; console.error('FAIL ' + name + ': ' + e.message); } };
-  const r = await H.open({ question: 'plain', described: true, manyPi: true, windowCap: 340, quick: true });
+  const r = await H.open({ question: 'plain', described: true, manyPi: true, windowCap: 580, quick: true });
   const styles = sel => r.page.$eval(sel, el => { const s = getComputedStyle(el), a = getComputedStyle(el, '::after'); return { gap: s.gap, rowGap: s.rowGap, padding: s.padding, minHeight: s.minHeight, minWidth: s.minWidth, margin: s.margin, inset: a.inset, background: a.backgroundColor }; });
   try {
     await test('option edges ±1px belong to the correct row (including scrolled rows)', async () => {
@@ -70,7 +70,8 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
       });
       for (const s of results) { assert.notEqual(s.whiteSpace, 'nowrap'); assert.equal(s.wrap, 'anywhere'); assert.notEqual(s.ellipsis, 'ellipsis'); }
       await r.page.waitForTimeout(250); // the mock host re-sends the question after ~1s: measure the long text, not the restored one
-      // HU-057 re-point (A): the Nusa card never scrolls as a whole (overflow hidden !important, island frozen at <= 332); the BODY and the OPTIONS scroll.
+      // HU-057 re-point (A), re-numbered by K3-15 T10b (S15): the card never scrolls as a whole (overflow hidden !important) and it IS the
+      // canvas (504x460 inside the 792x580 window, it was the frozen 332 notch); the BODY and the OPTIONS scroll.
       const b = await r.page.evaluate(() => {
         const R = s => document.querySelector(s).getBoundingClientRect(), q = document.getElementById('question'), body = document.getElementById('question-body'), o = document.getElementById('question-options'), isl = R('#island');
         return { qOverflow: getComputedStyle(q).overflowY, bodyOverflow: getComputedStyle(body).overflowY, bodyH: R('#question-body').height, bodyScroll: body.scrollHeight, optsScroll: o.scrollHeight > o.clientHeight,
@@ -79,8 +80,8 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
       });
       assert.equal(b.bodyOverflow, 'auto'); assert.ok(b.bodyScroll > b.bodyH && b.bodyH <= 52, 'long body scrolls inside 3 lines: ' + JSON.stringify(b));
       assert.equal(b.optsOverflow, 'auto'); assert.ok(b.optsScroll && b.optsH >= 40, 'options scroll and stay visible: ' + JSON.stringify(b));
-      assert.ok(b.sw <= b.w, JSON.stringify(b)); assert.ok(b.qTop >= 42 && b.qBottom <= 332, JSON.stringify(b));
-      assert.ok(b.optsBottom <= b.qBottom && b.skipBottom <= b.qBottom && b.skipTop >= b.qTop && b.islB <= 332.5, 'nothing pushed out of the island: ' + JSON.stringify(b));
+      assert.ok(b.sw <= b.w, JSON.stringify(b)); assert.ok(b.qTop >= 42 && b.qBottom <= 460, JSON.stringify(b));
+      assert.ok(b.optsBottom <= b.qBottom && b.skipBottom <= b.qBottom && b.skipTop >= b.qTop && b.islB <= 460.5, 'nothing pushed out of the island: ' + JSON.stringify(b));
     });
   } finally { await r.close(); }
   {
@@ -97,7 +98,7 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
     } finally { await m.close(); }
   }
   for (const question of ['approvalPi', 'form']) {
-    const a = await H.open({ question, quick: true, windowCap: 340 });
+    const a = await H.open({ question, quick: true, windowCap: 580 });
     try {
       await test(question === 'form' ? 'question nav targets are at least 44px (touch target)' : 'approval targets are non-overlapping, at least 44x96px with 36px visible fill', async () => {
         const s = await a.page.$eval(question === 'form' ? '#question-nav button' : '.q-approval-btn', el => { const s = getComputedStyle(el); return { h: s.minHeight, w: s.minWidth, margin: s.margin, inset: getComputedStyle(el, '::after').inset }; });

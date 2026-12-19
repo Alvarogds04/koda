@@ -44,8 +44,10 @@
   const bound = (t, max) => { const a = Array.from(String(t == null ? '' : t)); return a.length > max ? `${a.slice(0, max - 1).join('')}…` : a.join(''); };
   const projectLabel = name => (typeof name === 'string' && /^sb-second-brain$/i.test(name.trim()) ? 'Koda' : name);
   const STATE_WORD = Object.freeze({ working: 'Trabaja', idle: 'En reposo', waiting: 'Te espera', error: 'Error' });
-  // S13: one hex per agent (design 01-notch-nusa-puro); a human-chosen hex wins, a palette name maps to its hex
-  const AGENT_HEX = Object.freeze({ Pi: '#2dffac', 'Claude Code': '#b04dff', Codex: '#f472b6', Gemini: '#5eead4', OpenCode: '#4d9fff' });
+  // S13: one hex per agent (design 01-notch-nusa-puro); a human-chosen hex wins, a palette name maps to its hex.
+  // K3-15 L6 (human, 6-dic: «igual que claude naranja, si»): Claude is Claude orange #d97757 — not the system purple
+  // --dot-purple-2 and not the Compras orange --dot-orange-2 (#ff8a00). It is Claude's identity, so it is a literal here.
+  const AGENT_HEX = Object.freeze({ Pi: '#2dffac', 'Claude Code': '#d97757', Codex: '#f472b6', Gemini: '#5eead4', OpenCode: '#4d9fff' });
   const PALETTE_HEX = Object.freeze({ green: '#2dffac', blue: '#4d9fff', mint: '#5eead4', orange: '#ff9a3c', purple: '#b04dff' });
   const HEX = /^#[0-9a-fA-F]{6}$/;
   const agentHex = (kindLabel, color) => (HEX.test(color) ? color : AGENT_HEX[kindLabel] || PALETTE_HEX[color] || '#4d9fff');
@@ -180,14 +182,27 @@
 
   // ---- N8: size setting ----
   const SIZES = Object.freeze([{ id: 's', label: 'S' }, { id: 'm', label: 'M' }, { id: 'l', label: 'L' }, { id: 'auto', label: 'Auto' }].map(Object.freeze));
-  const BASE_WINDOW_W = 752; // geometry::ISLAND_WINDOW.0: the notch can never outgrow the window it is drawn in
-  function sizeScale(setting, areaW, _areaH) {
+  const BASE_WINDOW_W = 792; // geometry::ISLAND_WINDOW.0 (K3-15 T10b: 792 = the canvas 760 + its 16px air): a card can never outgrow the window it is drawn in
+  const BASE_WINDOW_H = 580; // geometry::ISLAND_WINDOW.1 (the canvas 540 + its air): the same window's HEIGHT, which the scale must fit too
+  const CANVAS_REST_W = 504; // geometry::CANVAS_REST.0: the card a scale has to fit sideways (the 760 both-rails state is T5)
+  // the tallest canvas state (geometry::CANVAS_PAGE_H): the «+» menu is 520 and Abitobot's page 540, so 540 is what any state may need
+  const TALLEST_CANVAS_H = 540;
+  /** K3-15 T10b (S15): the island's scale, bounded by BOTH axes of the ONE window. The `--nusa-size` scale is applied to the whole card in
+   *  whatever state it shows (island-nusa.css), so the height bound is the TALLEST canvas state, not the state on screen: one number for
+   *  every state, and no state can overflow. k <= min(792/504, 580/540) = 580/540 (~1.074): before this the height was ignored and, on a wide
+   *  work area, Auto (1.1) drew an Abitobot's page 540 x 1.1 = 594 in a 580 window and L (1.25) drew the «+» menu 650 and that page 675.
+   *  K3-15 T5a (S1/L19): a card can also be WIDER than the 504 rest canvas — 632 with one rail open and 760 with both — so the width bound is
+   *  taken over the card actually drawn (`cardW`, the box island.js reports): 760 x 1.074 = 816 would leave the 792 window, so a 760 card is
+   *  capped at 792/760 (~1.042) and the rest canvas keeps the 1.074 it measured with. An absent/foreign cardW is the rest canvas. */
+  function sizeScale(setting, areaW, _areaH, cardW) {
     const fixed = { s: 0.85, m: 1, l: 1.25 };
     let k = 1;
     if (setting === 'auto') k = areaW >= 2400 ? 1.25 : areaW >= 1800 ? 1.1 : 1;
     else if (Object.prototype.hasOwnProperty.call(fixed, setting)) k = fixed[setting];
     if (Number.isFinite(areaW) && areaW > 0 && BASE_WINDOW_W * k > areaW) k = areaW / BASE_WINDOW_W;
-    return k;
+    const widest = Number.isFinite(cardW) && cardW > 0 ? Math.max(CANVAS_REST_W, cardW) : CANVAS_REST_W;
+    const ceiling = Math.min(BASE_WINDOW_W / widest, BASE_WINDOW_H / TALLEST_CANVAS_H);
+    return Math.min(k, ceiling);
   }
 
   // island-free-drag S3: the fitted compact pill (HU-057 S12) is GONE — compact is only the disc, whose box lives in ONE place
@@ -222,6 +237,35 @@
   // S19: where the text of a video result came from. The daemon does not send it yet; the chip appears when it does.
   // S19/F4: the closed list the daemon sends on a result item; unknown values draw no chip
   const HOY_PROVENANCE = Object.freeze({ youtube_subtitles: 'subtítulos de YouTube', local_transcription: 'transcripto en esta PC', remote_transcription: 'transcripto con tu cuenta' });
+  // ---- K3-15 T7 (S9/S10, ODD L7/L9): the Hoy feed and its ONE closed test-data set ----
+  // S9 (human, 6-dic): «me gustaría más que la pantalla hoy sea de noticias y resultados», «¿cómo se muestra los errores?».
+  // Hoy IS the news + results feed: the daemon's own day whenever the page has one, and — while it has none (no daemon, no
+  // answer, K3-14 not wired yet) — this closed set of TEST DATA, so the screen renders with no server at all. It carries no
+  // credential and asks for nothing; the «Datos de prueba» pill is visible whenever this set is what is on screen, and every
+  // row of it is marked too. The real connection, the server response handling and the live proof stay with K3-14.
+  const HOY_DEMO_MARKER = 'Datos de prueba';
+  // the honest reason of an action whose wiring is not this story's: shown once, under the errors, attached to each control
+  const HOY_DEMO_NOTE = 'Disponible cuando Hoy esté conectado';
+  // frozen twice over: nothing at runtime appends to the set or edits one of its rows
+  const HOY_DEMO = Object.freeze([
+    Object.freeze({ id: 'demo-cartera-nvda', kind: 'result', minikoda: 'Cartera', title: 'NVDA +4 % hoy', text: 'la suba más fuerte del mes', metric: Object.freeze(['184 $', '+4 %']), when: '10:38', demo: true }),
+    Object.freeze({ id: 'demo-envios-pdf', kind: 'result', minikoda: 'Envíos', title: 'llegó el PDF de Marta', text: 'quedó en Descargas', metric: Object.freeze(['12 pág.', '1,8 MB']), when: '15:24', demo: true }),
+    Object.freeze({ id: 'demo-api-pruebas', kind: 'result', minikoda: 'api', title: '14 pruebas pasaron', text: 'la suite completa en 3,2 s', metric: Object.freeze(['14/14', '0 fallas']), when: '15:26', demo: true }),
+    Object.freeze({ id: 'demo-compras-filtro', kind: 'proposal', minikoda: 'Compras', status: 'pending', action: 'buy', target: 'un filtro de agua · 22 €', text: 'el precio bajó un 12 % esta semana', when: '15:01', demo: true }),
+    Object.freeze({ id: 'demo-error-api', kind: 'error', minikoda: 'api', text: 'no pudo correr las pruebas. Falta DATABASE_URL en el .env del proyecto.', when: '15:22', demo: true }),
+    Object.freeze({ id: 'demo-error-compras', kind: 'error', minikoda: 'Compras', text: 'no pudo abrir la tienda. La sesión de Amazon caducó; hay que entrar de nuevo.', when: '14:58', demo: true }),
+    Object.freeze({ id: 'demo-error-cartera', kind: 'error', minikoda: 'Cartera', text: 'el precio quedó viejo. La API de cotizaciones respondió 429.', when: '11:07', demo: true }),
+  ]);
+  /**
+   * The items Hoy draws: the daemon's own day as soon as the page HAS one (even an empty one), this closed set until then.
+   * `demo` is what the screen marks; a real day never wears the word, and a real empty day keeps its own empty frame.
+   */
+  function hoyFeed(view) {
+    if (view && Array.isArray(view.items)) return { items: view.items, demo: false, marker: '' };
+    return { items: HOY_DEMO, demo: true, marker: HOY_DEMO_MARKER };
+  }
+  // a test decision cannot claim the real words («se ejecutó»): it says, in the same row, that it is test data
+  const HOY_DEMO_STATE = Object.freeze({ approved: 'Aprobada · datos de prueba', rejected: 'Rechazada · datos de prueba' });
   // a refused approval is read by its CLOSED code (protocol.cjs), never by free text from the daemon
   const HOY_REFUSAL = Object.freeze({
     not_pending: 'Esa propuesta ya no espera tu respuesta.',
@@ -263,11 +307,15 @@
     }
     return c;
   }
-  // Propuestas is the opening tab only while something waits (the artboard); the human's own tab is kept otherwise.
+  // K3-15 T7/S9: Hoy IS the feed, so it opens on Resultados. The proposals that wait ride BELOW the feed in their own
+  // section, one click away in their own tab; a day whose feed is empty still opens on the tab that has something to say.
   function hoyTab(counts, current) {
     const ids = HOY_TABS.map(t => t.id);
     if (typeof current === 'string' && ids.includes(current)) return current;
-    return counts && counts.pending > 0 ? 'propuestas' : 'resultados';
+    const c = counts || {};
+    if ((c.resultados || 0) > 0 || (c.pending || 0) > 0) return 'resultados';
+    if ((c.errores || 0) > 0) return 'errores';
+    return 'resultados';
   }
   function hoyTabKey(e, index) {
     if (!e || e.isTrusted !== true || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return null;
@@ -294,13 +342,14 @@
   function hoyRow(item, now) {
     const tab = HOY_GROUP[item && item.kind];
     if (!tab || typeof item.id !== 'string' || !item.id) return null;
-    const when = hoyTime(item.createdAt, now);
+    // a row of the closed test set carries its own fixed clock (there is no event to date): never today's, never a lie
+    const when = item.demo === true ? hoyClean(item.when, 8) : hoyTime(item.createdAt, now);
     const source = hoyClean(item.minikoda, 40);
     const stamp = [source, when].filter(Boolean).join(' · ');
     const text = hoyClean(item.text, HOY_FULL_MAX);
     const pending = tab === 'propuestas' && item.status === 'pending';
     const action = tab === 'propuestas' && Object.prototype.hasOwnProperty.call(HOY_ACTION, item.action) ? item.action : '';
-    let title = '', sub = '', chip = '', state = '';
+    let title = '', sub = '', chip = '', state = '', cause = '', metric = '';
     if (tab === 'propuestas') {
       const target = hoyClean(item.target, HOY_TARGET_MAX);
       title = action ? `${HOY_ACTION[action]} ${target}` : `${HOY_VERB[item.action] || 'Propuesta'}${target ? `: ${target}` : ''}`;
@@ -308,13 +357,20 @@
       // the artboard's words: «Aprobada · se ejecutó · 09:46» (when it ran) and «Rechazada · no se hizo nada» (no time: nothing ran)
       if (!pending && HOY_STATE[item.status]) state = `${HOY_STATE[item.status]}${item.status === 'approved' && item.decidedAt ? ` · ${hoyTime(item.decidedAt, now)}` : ''}`.trim();
     } else if (tab === 'resultados') {
-      title = stamp || 'Resultado';
+      // S9: a news row may carry its own headline and its figures (the closed test set does). A daemon result has neither,
+      // so the stamp stays its honest head and no number is invented.
+      title = hoyClean(item.title, HOY_TITLE_MAX) || stamp || 'Resultado';
       sub = text;
+      const figures = Array.isArray(item.metric) ? item.metric.slice(0, 2).map(x => hoyClean(x, 24)).filter(Boolean) : [];
+      metric = figures.length ? figures : '';
       chip = Object.prototype.hasOwnProperty.call(HOY_PROVENANCE, item.provenance) ? HOY_PROVENANCE[item.provenance] : '';
     } else {
       const [head, rest] = hoySplit(text);
       title = hoyClean(head, HOY_TITLE_MAX) || 'Un Minikoda falló';
-      sub = [stamp, rest].filter(Boolean).join(' · ');
+      // S10 («aquí que sea más claro cuál es el error»): WHAT FAILED is the head, THE CAUSE is the daemon's own second
+      // sentence on its own line, and `sub` keeps only where and when (old: cause and stamp were glued into one line).
+      sub = stamp;
+      cause = rest;
     }
     if (tab !== 'propuestas') title = hoyClean(title, HOY_TITLE_MAX); // a proposal's title IS its target: shown whole
     sub = hoyClean(sub, HOY_SUB_MAX);
@@ -322,11 +378,15 @@
     // `status` is the CLOSED state the CSS keys on (pending / approved / rejected, and `info` for what is only read):
     // `state` is the sentence a person reads («Aprobada · se ejecutó · 09:46»), never a value selector.
     const status = tab === 'propuestas' ? (item.status === 'approved' || item.status === 'rejected' ? item.status : 'pending') : 'info';
+    // S9/L7: a row of the closed set says so in its own data and in its spoken name; the two honest actions belong to its
+    // errors only (this story wires no retry or terminal verb, and a real error never pretends to have one either).
+    const demo = item.demo === true;
     return {
-      id: item.id, tab, kind: item.kind, action, pending, status, state, title, sub, chip, full, when,
+      id: item.id, tab, kind: item.kind, action, pending, status, state, title, sub, chip, full, when, cause, metric,
+      demo, fix: demo && tab === 'errores',
       approve: `Aprobar: ${title}`, reject: `Rechazar: ${title}`,
       actions: pending,
-      aria: [title, sub, pending ? 'Espera tu sí.' : state].filter(Boolean).join('. '),
+      aria: [demo ? HOY_DEMO_MARKER : '', title, sub, cause, Array.isArray(metric) ? metric.join(' ') : '', pending ? 'Espera tu sí.' : state].filter(Boolean).join('. '),
     };
   }
   function hoyRows(view, now) {
@@ -406,6 +466,6 @@
   const hoyGuardOpen = (movedAt, now) => !(Number.isFinite(movedAt) && movedAt > 0) || !Number.isFinite(now) || now - movedAt >= HOY_CLICK_GUARD_MS;
 
   return { dismissAll, dismissFeedback, TABS, step, arrows, wheelStep, keyStep, VEIL, veilState, agentRows, AGENT_ROWS, AGENT_ROWS_LINKED, moreAgents, STATE_WORD, clockText, noticeLines, agentHex, focusView, veilColor, noticeAgentColor, takeoverState, chatInert, takeoverTitle, sendCheck, requestId, replyLine, DRAFT_MAX, SIZES, sizeScale, shortTitle,
-    HOY_TABS, HOY_ACTION, HOY_STATE, HOY_PROVENANCE, hoyClean, hoyCounts, hoyTab, hoyTabKey, hoyRows, hoySummary, hoyEmpty, hoyRefusal, hoySplit,
+    HOY_TABS, HOY_ACTION, HOY_STATE, HOY_PROVENANCE, HOY_DEMO, HOY_DEMO_MARKER, HOY_DEMO_NOTE, HOY_DEMO_STATE, hoyFeed, hoyClean, hoyCounts, hoyTab, hoyTabKey, hoyRows, hoySummary, hoyEmpty, hoyRefusal, hoySplit,
     HOY_WAIT_MS, HOY_CLICK_GUARD_MS, HOY_TARGET_MAX, motionReduced, hoyErrorN, hoyDecision, hoyReadProblem, hoyOrder, hoyGuardOpen };
 });

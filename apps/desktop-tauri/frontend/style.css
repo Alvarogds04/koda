@@ -12,6 +12,10 @@
   --focus-ring: rgba(255, 255, 255, 0.55); /* the text fields' focus edge: thin and muted, like Coucou's; the lime --go stays for controls */
   --sun: #ffe100;        /* waits for your yes */
   --red-11: #ff5c75;     /* real error */
+  /* K3-15 L6 (human, 6-dic: «igual que claude naranja, si»): the CLAUDE identity colour is Claude orange — never the system
+     purple (--dot-purple-2) and never the Compras orange (--dot-orange-2, #ff8a00). It is an identity, not a state: the JS
+     tables hold the literal, and this ONE token is the CSS source for the only surface CSS paints a Claude identity on. */
+  --agent-claude: #d97757;
   --island-live: #2eb4ff; /* in progress */
   --faint: #6f6d66;      /* off / inert: shapes only, never words */
   /* #384: the Dot's own colour family. These are IDENTITY colours (who the Dot is), not the
@@ -370,7 +374,7 @@ html[data-motion="reduce"] [data-kind="busy"] .ico svg { animation: none; }
 #capsule[data-chat-availability="blocked"] #chat-state .word { color: var(--red-11); }
 /* Spins ONLY while Abito's own motion state is «full» (the blue open arc is the still cue). */
 html[data-motion="full"] #chat-state[data-kind="busy"] .ico svg, html[data-motion="full"] #chat-state[data-kind="checking"] .ico svg { animation: spin 900ms linear infinite; }
-#chat-body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; }
+#chat-body { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overflow-x: hidden; } /* K3-15 T10b: the card body scrolls when the card is shorter than its content (the host may shorten it to 240) */
 #chat-log {
   flex: 1;
   min-height: 0;
@@ -393,12 +397,15 @@ html[data-motion="full"] #chat-state[data-kind="busy"] .ico svg, html[data-motio
 #chat-log li.user { margin-left: 0; padding: 8px 12px; border-radius: 12px 12px 4px 12px; background: var(--bubble); color: var(--island-ink); width: fit-content; max-width: 88%; align-self: flex-end; }
 #chat-log li.assistant { max-width: 100%; color: var(--island-ink); }
 /* K2-05 attachments (Gentle Dot `message-attachments`): the files a message carried, as chips
-   under the user's bubble (right-aligned with it): name + size, text only, never a link. */
+   under the user's bubble (right-aligned with it): name + size, text only, never a link.
+   K3-15 T4a (S7, design 04 «adjuntos»): one padded block holds the card(s) — the type tile, the name over
+   its size — in the same language as the composer's chips. */
 #chat-log li.attachments { align-self: flex-end; max-width: 88%; white-space: normal; }
-#chat-log .message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0; padding: 0; list-style: none; }
-#chat-log .message-attachment { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; min-height: 28px; margin: 0; padding: 0 10px; border-radius: 10px; background: var(--surface); font: 400 var(--fs-caption)/1.2 var(--font-ui); color: var(--island-ink); }
-#chat-log .message-attachment-name { min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#chat-log .message-attachment-size { color: var(--island-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#chat-log .message-attachments { display: flex; flex-direction: column; gap: 5px; margin: 0; padding: 6px; border-radius: 16px; background: rgba(255, 255, 255, .1); list-style: none; }
+#chat-log .message-attachment { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto auto; align-items: center; column-gap: 8px; min-width: 0; max-width: 252px; margin: 0; padding: 0; border-radius: 0; background: none; font: 400 var(--fs-caption)/1.2 var(--font-ui); color: var(--island-ink); }
+#chat-log .message-attachment .att-ic { grid-row: 1 / 3; }
+#chat-log .message-attachment-name { grid-row: 1; grid-column: 2; min-width: 0; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 12px/1.3 var(--font-ui); color: var(--island-ink); }
+#chat-log .message-attachment-size { grid-row: 2; grid-column: 2; color: var(--island-muted); font: 400 10.5px/1.3 var(--font-ui); font-variant-numeric: tabular-nums; white-space: nowrap; }
 #chat-log li.note, #chat-log li.error { display: flex; align-items: center; gap: 6px; font: 600 12px/1.2 var(--font-ui); color: var(--island-muted); white-space: normal; }
 #chat-log li.note .ico svg, #chat-log li.error .ico svg { width: 16px; height: 16px; }
 #chat-log li.error { color: var(--red-11); }
@@ -722,6 +729,11 @@ body { color: var(--ink); -webkit-font-smoothing: antialiased; }
 
 #overview-view { position: absolute; opacity: 0; visibility: hidden; pointer-events: none; }
 #capsule[data-phase="expanded"][data-view="overview"]:not([data-card]):not([data-question="pending"]):not([data-question="expired"]):not([data-question="outcome"]) #overview-view { opacity: 1; visibility: visible; }
+/* K3-15 T5a (human 10-dic): the island's rails ARE the canvas' three columns now (72|360|72 at rest, 632 and 760 with a rail open —
+   island-rails.css in island-nusa.css, island-rails.js owns the tracks), and the legacy A+E overview (#overview-view, .col-status,
+   .col-centre, #blobs) is hidden in every state that draws them (HU-057: opacity 0, visibility hidden). The T1 rules that used to
+   FOLD those legacy columns from data-left / data-right are gone with them: `min` is the canvas' own rest state — an attribute every
+   card state carries — so keying «hidden» on it would have hidden the legacy rows everywhere. */
 .card { overflow: hidden; }
 .card-left { position: absolute; }
 .agentline { position: absolute; display: flex; align-items: center; font-size: 12px; }
@@ -807,6 +819,342 @@ body { color: var(--ink); -webkit-font-smoothing: antialiased; }
 #settings-body { padding-right: 2px; }
 #settings-hint { text-wrap: pretty; }
 html[data-motion="reduce"] #island-header, html[data-motion="reduce"] #island-header button { transition: none; scale: 1; }
+
+/* ══ K3-15 T4a · S6/S7 — Clave 04's composer, «+» menu and attachments ═══════════════════════════════════════════════
+   Reference: design/isla-consola/04-visual-permisos-y-chat.html (D1 composer, D2 «+» menu, «adjuntos»). The human's
+   words: «Mejora el diseño de esto, lo quiero igual que claude», «esto de color verde y muestrame tambien los submenu
+   … que sera, adjuntos, modelo o Abitobot», «esto prefiero un listado de un menu», «Adjuntos que se vea mucho mejor».
+   ONE card: the draft on top, one 30px bar under it («+», spacer, model chip, mic, send). The 44px hit rings and the
+   28px visual discs are the T6.1 pattern the vendored island.css draws and stay as they are — what changes here is the
+   CARD around them and the colour of the two primary discs (green --go, --faint while nothing can be sent).
+   Every rule is scoped under #capsule: island.css loads AFTER this file, so the chat's own look is only reachable with
+   one extra id. Radii, surfaces and type sizes are the artboard's. */
+#capsule #chat-composer {
+  display: flex; flex-direction: column; align-items: stretch; gap: 5px;
+  padding: 8px 8px 7px; border-radius: 18px; margin: 6px 0 0;
+  background: rgba(255, 255, 255, .07); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12);
+  /* the card is its own stacking context (the body raises every child with z-index 1) and the menu it opens is a
+     popover over the chat's header (absolute, z-index 3): the card has to sit above it while the menu is out. */
+  z-index: 5;
+}
+#capsule #chat-composer:focus-within { box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, .55); }
+#capsule #chat-composer #chat-input {
+  flex: none; min-height: 30px; padding: 1px 2px 0; border: 0; border-radius: 0; background: transparent;
+  font: 400 12.5px/1.35 var(--font-ui);
+}
+/* the card's ring IS the field's focus: a second white outline inside it would draw two */
+#capsule #chat-composer #chat-input:focus-visible { outline: none; }
+#capsule #composer-bar { display: flex; align-items: center; gap: 6px; min-height: 30px; margin: 0 0 0 2px; }
+#capsule #composer-bar .composer-spacer { flex: 1; }
+/* the 44px hit boxes hang 7px out of the 30px bar (the same trick island.css uses for #chat-history-controls) */
+#capsule #chat-composer .round { margin: -7px 0; }
+#capsule #chat-composer .round .ico svg { width: 15px; height: 15px; }
+#capsule #chat-composer #chat-plus::after { inset: 7px; border-radius: 50%; border: 0; background: var(--go); }
+#capsule #chat-composer #chat-plus { color: #0b0c0e; }
+#capsule #chat-composer #chat-plus:hover::after,
+#capsule #chat-composer #chat-plus[aria-expanded="true"]::after { background: color-mix(in srgb, var(--go) 82%, #fff); }
+#capsule #chat-composer #chat-plus:active { scale: .94; }
+#capsule #chat-composer #chat-send::after { inset: 7px; border: 0; border-radius: 50%; background: var(--go); opacity: 1; }
+#capsule #chat-composer #chat-send { color: #0b0c0e; }
+#capsule #chat-composer #chat-send:hover:not(:disabled)::after { background: color-mix(in srgb, var(--go) 82%, #fff); }
+#capsule #chat-composer #chat-send:active:not(:disabled) { scale: .94; }
+#capsule #chat-composer #chat-send:disabled::after { background: var(--faint); opacity: 1; }
+#capsule #chat-composer #chat-send:disabled { color: var(--island-muted); }
+/* the microphone is the green glyph alone (artboard: no disc behind it) */
+#capsule #chat-composer #chat-mic { color: var(--go); }
+#capsule #chat-composer #chat-mic::after { inset: 0; background: transparent; }
+/* the engine's read-only model, dressed as the bar's chip: no button, no picker */
+#capsule #chat-model-line {
+  display: inline-flex; align-items: center; flex: none; max-width: 40%; height: 24px; margin: 0; padding: 0 8px;
+  border-radius: 12px; background: rgba(255, 255, 255, .09); color: var(--island-muted);
+  font: 600 10.5px/1 var(--font-ui); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#capsule #chat-model-line[hidden] { display: none; }
+
+/* ── D2: the «+» menu, a LIST above the card (composer-menu.js builds it; nothing here decides a row) ── */
+#capsule #composer-menu {
+  position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 20;
+  display: flex; flex-direction: row; align-items: flex-start; gap: 6px;
+  padding: 6px; border-radius: 14px; background: var(--card-bg);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 18px 40px rgba(0, 0, 0, .6);
+}
+#capsule #composer-menu[hidden] { display: none; }
+#capsule #composer-menu .pm-main { display: flex; flex-direction: column; gap: 1px; width: 150px; flex: none; }
+/* the cascade (design 04 D2): the two columns become their own card panels, 150px + the rest, 6px apart */
+#capsule #composer-menu.pm-cascade { padding: 0; background: none; box-shadow: none; }
+#capsule #composer-menu.pm-cascade .pm-main,
+#capsule #composer-menu .pm-sub {
+  padding: 6px; border-radius: 12px; background: var(--card);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 14px 32px rgba(0, 0, 0, .5);
+}
+#capsule #composer-menu .pm-sub { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 168px; }
+#capsule #composer-menu .pm-empty { margin: 0; padding: 4px 7px; font: 500 10.5px/1.35 var(--font-ui); color: var(--island-muted); white-space: nowrap; }
+/* a row 24 tall: icon, the label column (name over its sub-line), a muted note and the green check */
+#capsule #composer-menu .pm-i {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 24px; padding: 2px 7px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--island-ink);
+  font: 500 11.5px/1.2 var(--font-ui); text-align: left; cursor: pointer;
+}
+#capsule #composer-menu .pm-i:hover,
+#capsule #composer-menu .pm-i[aria-expanded="true"],
+#capsule #composer-menu .pm-i.on { background: rgba(255, 255, 255, .1); }
+#capsule #composer-menu .pm-i:focus-visible { outline: 2px solid var(--go); outline-offset: -2px; }
+#capsule #composer-menu .pm-i .ico svg { width: 14px; height: 14px; }
+#capsule #composer-menu .pm-i .pm-l { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+#capsule #composer-menu .pm-i .pm-l b { font: 600 11.5px/1.2 var(--font-ui); }
+/* a row the descriptor declares disabled: muted and inert, never hidden (it stays focusable, as ARIA menus keep them) */
+#capsule #composer-menu .pm-i.pm-set { color: var(--island-muted); cursor: default; }
+
+/* ── K3-15 T5c (S6) «Abitobot ›»: the bots of the ONE model, and the same list inline ────────────────────────────────────
+   The human's own copy names the entry («Abitobot ›») and asks for the installed bots so the chat can write «@finanzas».
+   A bot row is ONE shape in both places — the model's 18px face on its ring with the S3 badge (hidden at 0), then the name —
+   so the rail, the «+» panel and the inline picker can never draw the same bot two different ways. The panel's list is
+   bounded (the «+» card is the canvas' 520) and the inline picker is the same card anchored where the «+» menu sits. */
+#capsule :is(#composer-menu, #chat-mentions) .pm-face { position: relative; flex: none; width: 18px; height: 18px; display: grid; place-items: center; }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-disc { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(255, 255, 255, .14); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1); font: 700 9px/1 var(--font-ui); }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-disc[data-ring="working"] { box-shadow: inset 0 0 0 1.5px var(--island-live); }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-disc[data-ring="waiting"] { box-shadow: inset 0 0 0 1.5px var(--sun); }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-disc[data-ring="done"] { box-shadow: inset 0 0 0 1.5px var(--go); }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-disc[data-ring="error"] { box-shadow: inset 0 0 0 1.5px var(--red-11); }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-badge { position: absolute; right: -4px; top: -4px; min-width: 12px; height: 12px; padding: 0 2px;
+  border-radius: 6px; background: #fff; color: #000; box-shadow: 0 0 0 2px #000; font: 700 8px/12px var(--font-ui); font-variant-numeric: tabular-nums; text-align: center; }
+#capsule :is(#composer-menu, #chat-mentions) .pm-face .ab-badge[hidden] { display: none; }
+/* the panel of «Abitobot ›»: the field on top, a bounded list under it, and the one line a miss shows. Its width is FIXED and
+   narrow (152) because the composer sits 167px into the 504 card: a wider panel would push the whole menu past the card's own
+   16px gutter. A long bot name is truncated, never a second line. */
+#capsule #composer-menu .pm-pick { flex: none; width: 144px; min-width: 0; }
+#capsule #composer-menu .pm-filter { flex: none; display: flex; }
+#capsule #composer-menu .pm-find { width: 100%; height: 24px; padding: 0 7px; border: 0; border-radius: 8px; background: rgba(255, 255, 255, .08);
+  color: var(--island-ink); font: 500 11.5px/24px var(--font-ui); }
+#capsule #composer-menu .pm-find:focus-visible { outline: 2px solid var(--go); outline-offset: -2px; }
+#capsule #composer-menu .pm-items { display: flex; flex-direction: column; gap: 1px; max-height: 176px; overflow-y: auto; overscroll-behavior: contain; }
+#capsule #composer-menu .pm-items[hidden] { display: none; }
+#capsule #composer-menu .pm-items .pm-i[aria-selected="true"] { background: rgba(255, 255, 255, .1); }
+/* the inline picker: the SAME card, in the place the «+» menu uses, above the composer */
+#capsule #chat-mentions { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 20; display: flex; flex-direction: column; gap: 4px;
+  width: 208px; max-height: 200px; padding: 6px; border-radius: 14px; background: var(--card); overflow-y: auto; overscroll-behavior: contain;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), 0 14px 32px rgba(0, 0, 0, .5); }
+#capsule #chat-mentions[hidden] { display: none; }
+#capsule #chat-mentions #chat-mention-rows { display: flex; flex-direction: column; gap: 1px; }
+#capsule #chat-mentions #chat-mention-rows[hidden] { display: none; }
+#capsule #chat-mentions .pm-i { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 24px; padding: 2px 7px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--island-ink); font: 500 11.5px/1.2 var(--font-ui); text-align: left; cursor: pointer; }
+#capsule #chat-mentions .pm-i:hover, #capsule #chat-mentions .pm-i[aria-selected="true"] { background: rgba(255, 255, 255, .1); }
+#capsule #chat-mentions .pm-i .pm-l { flex: 1; min-width: 0; }
+#capsule #chat-mentions .pm-i .pm-l b { font: 600 11.5px/1.2 var(--font-ui); }
+#capsule #chat-mentions .pm-empty { margin: 0; padding: 4px 7px; font: 500 10.5px/1.35 var(--font-ui); color: var(--island-muted); }
+
+/* ── S7: the staged files above the card, one chip per row: type tile (or the image's thumbnail), name over size, × ── */
+/* the strip is the body's own child above the card now: the flex `order: 11` the old in-form strip carried (it was a
+   wrapped row INSIDE the form) would send it back under the composer */
+#capsule #chat-attachments { order: 0; display: flex; flex-direction: column; flex-wrap: nowrap; gap: 5px; margin: 0 0 6px; max-height: 96px; }
+/* R3-002: the explicit flex above outranks the [hidden] the page sets, so the strip is switched off by name too: with
+   no attachments it must take no box at all (its bottom margin included), never sit there as an empty 6px band. */
+#capsule #chat-attachments[hidden] { display: none; }
+#capsule .att-ic {
+  position: relative; flex: none; display: flex; flex-direction: column; justify-content: flex-end;
+  width: 24px; height: 30px; border-radius: 5px; background: #fff; color: #0b0c0e; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .16);
+}
+/* the two ruled lines of a page, then the extension in its red bar */
+#capsule .att-ic::before {
+  content: ""; display: block; margin: 5px 4px 3px; height: 11px; border-radius: 1.5px;
+  background: repeating-linear-gradient(180deg, rgba(0, 0, 0, .22) 0 1.5px, transparent 1.5px 5.5px);
+}
+#capsule .att-ic b {
+  display: block; padding: 2px 0; text-align: center; background: var(--red-11); color: #0b0c0e;
+  font: 700 7px/1 var(--font-ui); letter-spacing: .04em;
+}
+#capsule .thumb {
+  flex: none; display: block; width: 40px; height: 30px; border-radius: 6px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16);
+}
+#capsule .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+#capsule .chip-att {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) 22px; grid-template-rows: auto auto;
+  align-items: center; column-gap: 8px; row-gap: 1px; width: 100%; min-height: 0; padding: 5px 5px 5px 7px;
+  border-radius: 12px; background: rgba(255, 255, 255, .08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .1);
+}
+#capsule .chip-att .att-ic, #capsule .chip-att .thumb { grid-row: 1 / 3; grid-column: 1; }
+#capsule .chip-att .composer-attachment-name {
+  grid-row: 1; grid-column: 2; min-width: 0; max-width: none;
+  font: 600 11.5px/1.3 var(--font-ui); color: var(--island-ink);
+}
+#capsule .chip-att .chip-att-size {
+  grid-row: 2; grid-column: 2; min-width: 0;
+  font: 400 10.5px/1.3 var(--font-ui); color: var(--island-muted); font-variant-numeric: tabular-nums;
+}
+#capsule .chip-att .composer-attachment-remove { grid-row: 1 / 3; grid-column: 3; background: rgba(255, 255, 255, .12); color: var(--island-ink); }
+#capsule .chip-att .composer-attachment-remove:hover { background: color-mix(in srgb, var(--red-11) 32%, transparent); }
+/* the card of a SENT message: the same tile, one size up (34x42, its label at 8.5px) */
+#chat-log .message-attachment .att-ic { width: 34px; height: 42px; border-radius: 7px; }
+#chat-log .message-attachment .att-ic::before { margin: 7px 6px 4px; height: 16px; }
+#chat-log .message-attachment .att-ic b { padding: 2.5px 0; font: 700 8.5px/1 var(--font-ui); }
+/* the paperclip button is gone from the bar: «Adjuntar archivo» in the «+» menu is the one visible way in (the element
+   itself stays, so the picker, the drop path and the paste path keep their single entry point) */
+#capsule #chat-attach { display: none; }
+
+/* ==========================================================================
+   K3-15 T8 (S10) — el error del motor/la cuenta, con su causa y su «Reintentar»
+   (design/isla-consola/02-visual-isla-y-estados.html, figuras «Sin motor» y
+   «Perdí la conexión»: un título de qué pasó, una línea de causa y la acción
+   al lado). El humano (6-dic): «aqui que sea mas claro cual es el error».
+
+   La nota vive en la conversación (welcome-home) y esta caja le da el orden
+   del tablero: qué falló, por qué, y los dos controles en su propia fila. El
+   «Reintentar» es el botón principal de la isla (--go sobre negro) y el
+   enlace a Ajustes queda al lado, secundario. Con la nota oculta no ocupa
+   nada: sólo se paga cuando hay un error de verdad.
+
+   Va ANTES del bloque de T6 (S8) a propósito: finanzas-page-check
+   recorre el tramo delimitado de aquella página como «tokens sólo» y esta
+   caja no es de esa página.
+
+   TOKENS SOLO: --go/--faint/--red-11/--island-muted, --fs-caption (12px, el
+   piso) y --space-4; el único blanco que no es token es el .08/.2 translúcido
+   que la isla ya usa para el fondo de un control. Ningún literal de color,
+   ningún :root, ninguna caja fija.
+   ========================================================================== */
+#capsule #chat-engine-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) 6px;
+  margin: 0 10px 6px; padding: 8px 10px; border-radius: 10px;
+  background: color-mix(in srgb, var(--red-11) 14%, transparent);
+  color: var(--text, inherit); font-size: var(--fs-caption); }
+#capsule #chat-engine-note[hidden] { display: none; }
+#capsule #chat-engine-note-label { flex: 1 1 auto; min-width: 0; font-weight: 600; line-height: 1.3; }
+/* la causa va en su propio renglón, debajo del título, con la tinta de apoyo: dice el por qué sin competir con él */
+#capsule #chat-engine-note-cause { flex: 1 1 100%; min-width: 0; color: var(--island-muted); line-height: 1.35; }
+#capsule #chat-engine-note-cause[hidden] { display: none; }
+/* los dos controles, en su fila: el reintento es la acción y va primero, en verde */
+#capsule #chat-engine-note-retry,
+#capsule #chat-engine-note-btn {
+  position: relative; flex: none; min-height: 44px; margin-top: var(--space-4); padding: 0 12px;
+  border: 0; border-radius: 11px; background: rgba(255, 255, 255, .08); color: inherit;
+  font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; line-height: 1.2; cursor: pointer;
+  transition: background-color var(--dur-state) var(--ease-out); }
+#capsule #chat-engine-note-retry { background: var(--go); color: #000; }
+#capsule #chat-engine-note-retry:hover { background: var(--go); filter: brightness(1.06); }
+#capsule #chat-engine-note-btn:hover { background: rgba(255, 255, 255, .2); }
+#capsule #chat-engine-note-retry:focus-visible,
+#capsule #chat-engine-note-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* en vuelo: el botón dice que está trabajando y no se ofrece otra vez (aria-disabled, como los rellenos de la isla:
+   sigue enfocable para que el foco no se pierda bajo el teclado) */
+#capsule #chat-engine-note-retry[aria-disabled="true"] { background: var(--faint); color: #fff; cursor: default; filter: none; }
+#capsule #chat-engine-note-retry[hidden],
+#capsule #chat-engine-note-btn[hidden] { display: none; }
+html[data-motion="reduce"] #capsule #chat-engine-note-retry,
+html[data-motion="reduce"] #capsule #chat-engine-note-btn { transition: none; }
+
+/* ==========================================================================
+   K3-15 T6 (S8) — «Finanzas», la página principal de un Abitobot
+   (design/isla-consola/02-visual-isla-y-estados.html, figura «Finanzas · la
+   página del Abitobot»; ODD L7/L9: interfaz con datos de prueba, sin esperar
+   a K3-13). Cabecera con volver, el nombre y el @handle; saldo del mes;
+   gráfico de seis meses; últimos movimientos; tres acciones rápidas; y el
+   compositor con la mención ya puesta.
+
+   Una sola seña manda: `data-finanzas="open"` en #capsule (finanzas-page.js).
+   #island lleva su caja escrita inline por island.js en cada fotograma, así
+   que la caja crecida sólo gana con !important, exactamente como la regla de
+   «Hoy»; con la isla plegada o el chat abierto no se dibuja nada.
+
+   TOKENS SOLO: #000/#fff y los blancos translúcidos que la isla ya usa
+   (.04/.06/.08/.12/.2/.4/.62/.88, como island-nusa.css) para una superficie
+   negra en los dos temas; --go/--faint los papeles; --fs-caption/label/title
+   (12/13/16) y --space-8 la rampa y la escala. Ningún color inventado, ningún
+   font-size en px a mano y ningún :root: la paleta no se toca.
+   ========================================================================== */
+#capsule #finanzas-page { display: none; }
+/* K3-15 T10b (S15): an Abitobot's own page is ONE canvas state of 504x540 (the tallest), so it no longer asks the island for 300px:
+   island.js draws the page's canvas and #finanzas-page fills the card. */
+/* el cuerpo del notch se aparta entero: la página ES la isla mientras está abierta. Invisible, no quitado del árbol de
+   caja: #nusa conserva su celda y koda-skin no muda la mascota a otro sitio por una pantalla que se cierra.
+   R3-001: la condición es la MISMA que la de la página (phase expanded + view overview), no la del atributo a secas: un
+   data-finanzas que sobreviva a un plegado o a un cambio de vista no puede esconder nada. */
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #nusa,
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #hoy { visibility: hidden; }
+#capsule[data-finanzas="open"][data-phase="expanded"][data-view="overview"] #finanzas-page {
+  position: absolute; left: 44px; right: 44px; top: 44px; bottom: 14px; z-index: 4;
+  display: flex; flex-direction: column; gap: var(--space-8); min-width: 0;
+  color: #fff; font-size: var(--fs-caption); }
+
+/* cabecera: volver con 44px de zona (el disco de 24px que usa la cabecera de la isla), el nombre del bot y su @handle.
+   La fila mide los 44px del botón: con la caja de 44 y márgenes negativos, el volver se montaba 10px sobre la cabecera
+   de la isla (que también tiene 44) y un clic en esa esquina no era de nadie. */
+#capsule #finanzas-head { display: flex; align-items: center; gap: 6px; flex: none; min-height: 44px; }
+#capsule #finanzas-back { position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none;
+  margin: 0 0 0 -10px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #fff; cursor: pointer; }
+#capsule #finanzas-back .ico { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
+  background: rgba(255, 255, 255, .12); }
+#capsule #finanzas-back:hover .ico { background: rgba(255, 255, 255, .2); }
+#capsule #finanzas-back:focus-visible { outline: 2px solid #fff; outline-offset: -4px; }
+#capsule #finanzas-title { margin: 0; font-size: var(--fs-label); font-weight: 600; }
+#capsule #finanzas-handle { font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+#capsule .finanzas-spacer { flex: 1 1 auto; min-width: 0; }
+/* la marca de datos de prueba: visible, en la cabecera de la propia página y por encima de lo que marca (L7) */
+#capsule #finanzas-demo { flex: none; margin: 0; padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, .12);
+  color: #fff; font-size: var(--fs-caption); font-weight: 600; letter-spacing: .02em; }
+
+/* el cuerpo scrollea; el compositor se queda abajo, como en el tablero */
+#capsule #finanzas-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column;
+  gap: var(--space-8); padding-right: 2px; scrollbar-width: thin; }
+
+#capsule #finanzas-balance { display: flex; flex-direction: column; gap: 1px; flex: none; padding: 8px 10px; border-radius: 14px;
+  background: rgba(255, 255, 255, .06); }
+#capsule #finanzas-balance-label { font-size: var(--fs-caption); letter-spacing: .06em; text-transform: uppercase;
+  color: rgba(255, 255, 255, .62); }
+#capsule #finanzas-balance-value { font-size: var(--fs-title); font-weight: 700; font-variant-numeric: tabular-nums; }
+#capsule #finanzas-balance-note { font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+
+#capsule #finanzas-chart { position: relative; display: flex; align-items: flex-end; gap: 6px; flex: none; height: 64px;
+  padding: 16px 10px 8px; border-radius: 12px; background: rgba(255, 255, 255, .04); }
+#capsule #finanzas-chart i { flex: 1 1 0; height: var(--h, 10%); border-radius: 3px 3px 0 0; background: rgba(255, 255, 255, .2); }
+#capsule #finanzas-chart i[data-current] { background: var(--go); }
+#capsule .fin-chart-title { position: absolute; top: 4px; left: 10px; font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+
+#capsule #finanzas-movements { display: flex; flex-direction: column; gap: 2px; flex: none; margin: 0; padding: 0; list-style: none; }
+#capsule #finanzas-movements .fin-mov { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 8px;
+  border-radius: 8px; background: rgba(255, 255, 255, .04); font-size: var(--fs-caption); }
+#capsule .fin-mov-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#capsule .fin-mov-amount { flex: none; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: rgba(255, 255, 255, .88); }
+#capsule .fin-mov-amount[data-dir="in"] { color: var(--go); }
+
+/* acciones rápidas: botones reales de 44px, la zona que la isla usa para lo que se pulsa */
+#capsule #finanzas-quick { display: flex; gap: 6px; flex: none; }
+#capsule .fin-action { flex: 1 1 0; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 10px;
+  border: 0; border-radius: 999px; background: rgba(255, 255, 255, .08); color: #fff; cursor: pointer;
+  font-family: var(--font); font-size: var(--fs-caption); font-weight: 600; line-height: 1.2;
+  transition: background-color var(--dur-state) var(--ease-out); }
+#capsule .fin-action:hover { background: rgba(255, 255, 255, .2); }
+#capsule .fin-action:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+/* R2-001: a placeholder looks like one — muted ink, no hover response, no pointer; it stays focusable so the note that
+   explains it is reachable and readable by a screen reader from the group it belongs to. */
+#capsule .fin-action[aria-disabled="true"] { background: rgba(255, 255, 255, .04); color: rgba(255, 255, 255, .62); cursor: default; }
+#capsule .fin-action[aria-disabled="true"]:hover { background: rgba(255, 255, 255, .04); }
+#capsule #finanzas-quick-note { flex: none; margin: 0; font-size: var(--fs-caption); color: rgba(255, 255, 255, .62); }
+
+#capsule #finanzas-composer { display: flex; align-items: flex-end; gap: 6px; flex: none; padding: 6px 6px 6px 10px;
+  border-radius: 16px; background: rgba(255, 255, 255, .06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .08); }
+#capsule #finanzas-input { flex: 1 1 auto; min-width: 0; min-height: 32px; max-height: 64px; padding: 6px 0; border: 0;
+  resize: none; background: transparent; color: #fff; font-family: var(--font); font-size: var(--fs-caption); line-height: 1.35; }
+#capsule #finanzas-input::placeholder { color: rgba(255, 255, 255, .4); }
+#capsule #finanzas-input:focus-visible { outline: 2px solid #fff; outline-offset: 2px; border-radius: 8px; }
+#capsule #finanzas-send { position: relative; display: grid; place-items: center; width: 44px; height: 44px; flex: none;
+  padding: 0; border: 0; border-radius: 50%; background: transparent; color: #fff; }
+#capsule #finanzas-send .ico { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
+  background: var(--go); color: #000; }
+#capsule #finanzas-send[disabled] { cursor: default; }
+#capsule #finanzas-send[disabled] .ico { background: var(--faint); color: #fff; }
+#capsule #finanzas-page .ico svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round; }
+
+/* movimiento reducido: la preferencia del sistema Y la propia de la app (html[data-motion]), como el resto de la isla */
+html[data-motion="reduce"] #capsule #finanzas-page *,
+html[data-motion="reduce"] #capsule #finanzas-page *::before,
+html[data-motion="reduce"] #capsule #finanzas-page *::after {
+  transition: none !important; animation: none !important; }
 
 /* ===================================================================
    Visual correction V1 (TaskView #328, VISUAL-AUDIT.md). Native geometry stays
@@ -974,6 +1322,13 @@ html[data-motion="reduce"] #overview-view { transition: none !important; }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(1) { stop-color: var(--dot-purple-1); }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(2) { stop-color: var(--dot-purple-2); }
 .island-agent-clay[data-color="purple"] radialGradient[id$="skin"] stop:nth-child(3) { stop-color: var(--dot-purple-3); }
+/* K3-15 S4/L6: Claude's mascot is Claude orange, not the Compras palette orange its default pill colour resolves to
+   (sessions-ticker.js tags a Claude row with data-agent="claude" ONLY when orange is the agent's own default; an explicit
+   saved palette choice — orange included — is untagged and keeps its standard gradient; the three tones keep the same
+   light/mid/dark ramp as every other skin). It also requires data-color="orange", so a human choice of purple / blue / … wins. */
+.island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(1) { stop-color: color-mix(in oklab, var(--agent-claude) 64%, #fff); }
+.island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(2) { stop-color: var(--agent-claude); }
+.island-agent-clay[data-agent="claude"][data-color="orange"] radialGradient[id$="skin"] stop:nth-child(3) { stop-color: color-mix(in oklab, var(--agent-claude) 72%, #000); }
 
 /* ---- #346 F033: per-pill palette override — closed data-color set (avatar-colors.js PALETTE);
    the identity colours are NEVER themed, so both #380 palettes paint the same name. Only an
@@ -1011,9 +1366,8 @@ html[data-motion="reduce"] #capsule #island-header { transition: none; }
    keyboard-reachable «Cargar anteriores» control (44px hit, plain text). */
 #chat-history-controls { display: flex; flex: 0 0 auto; justify-content: flex-end; gap: 6px; min-height: 44px; }
 #chat-history-warning { margin: 0 10px 6px; color: var(--muted); font-size: var(--fs-caption); }
-#chat-engine-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 10px 6px; padding: 6px 10px; border-radius: 10px; background: color-mix(in srgb, var(--red-9, #e5484d) 14%, transparent); color: var(--text, inherit); font-size: var(--fs-caption); }
-#chat-engine-note[hidden] { display: none; }
-#chat-engine-note button { min-height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+/* K3-15 T8 (S10): #chat-engine-note and its controls are styled in the #capsule-scoped block above (title, cause line,
+   green «Reintentar» and the Ajustes link); this file keeps ONE owner for that box, so no rule is repeated here. */
 #chat-load-earlier { min-height: 44px; padding: 0 12px; color: var(--island-muted); background: transparent; border: 0; border-radius: 11px; font: inherit; font-size: var(--fs-caption); cursor: pointer; }
 #chat-load-earlier:hover, #chat-load-earlier:focus-visible { color: var(--island-ink); background: rgba(255, 255, 255, .07); }
 #chat-load-earlier:disabled { opacity: .5; cursor: default; }

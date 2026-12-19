@@ -57,6 +57,8 @@
   const queueEl = $('question-queue');
   const stepEl = $('question-step'), stepHeader = $('question-step-header'), summaryEl = $('question-summary');
   const navEl = $('question-nav'), prevEl = $('question-prev'), primaryEl = $('question-primary');
+  // S5 (K3-15 T3b): the CLI that asks (its own closed glyph, in the agent's colour) and the way to its terminal.
+  const cliEl = $('question-cli'), terminalEl = $('question-terminal');
   // structured answers: the wizard state for a questionnaire, the draft for a multi-select (both die with the question)
   let wizard = null, multiDraft = N.newDraft();
 
@@ -147,6 +149,54 @@
 
   const say = text => { if (text) { live.textContent = ''; requestAnimationFrame(() => { live.textContent = text; }); } };
   const el = (tag, className, text) => { const n = document.createElement(tag); if (className) n.className = className; if (text) n.textContent = text; return n; };
+
+  // ---- S5 (K3-15 T3b): the asking CLI, and «Ver en la terminal» -------------------------------------------------------------------
+  // The glyph comes from island-header.js's closed registry (ICON_NAMES: cliClaude / cliCodex / cliPi), so nothing here is drawn
+  // from data. An unknown agent — or a page without that registry, or a DOM without SVG — paints NO glyph instead of a generic one.
+  const SVGNS = 'http://www.w3.org/2000/svg';
+  function paintCli(agent) {
+    if (!cliEl) return;
+    const chip = $('question-asker');
+    const H = window.AbitoIslandHeader;
+    const name = H && typeof H.cliIconFor === 'function' ? H.cliIconFor(agent) : null;
+    const glyph = name && H.CLI_PATHS ? H.CLI_PATHS[name] : null;
+    if (chip) chip.dataset.cli = glyph ? 'on' : 'off'; // the chip's own dot steps aside for the CLI mark
+    if (!glyph || typeof document.createElementNS !== 'function' || typeof cliEl.replaceChildren !== 'function') {
+      // R3-001: an agent this app does not draw clears the slot (mark AND its data-agent), so the PREVIOUS asker's glyph never
+      // stays beside a new one. `hidden` alone is not enough: the slot's own `display` is author CSS, so island-nusa.css pins
+      // `#question-cli[hidden] { display: none }` too.
+      if (typeof cliEl.replaceChildren === 'function') cliEl.replaceChildren();
+      else cliEl.textContent = '';
+      cliEl.dataset.agent = '';
+      cliEl.hidden = true; return;
+    }
+    const svg = document.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('width', '14'); svg.setAttribute('height', '14'); svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVGNS, 'path');
+    path.setAttribute('d', glyph); path.setAttribute('fill', 'none'); path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', String((H.STROKE && H.STROKE[name]) || 1.6));
+    path.setAttribute('stroke-linecap', 'round'); path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    cliEl.replaceChildren(svg);
+    cliEl.dataset.agent = typeof agent === 'string' ? agent : '';
+    cliEl.hidden = false;
+  }
+  // The finished notice card's own closed host verb and payload shape (island.js `focus_host {target, origin, id}`), with the
+  // host's `pending` origin for a question: no new command, no new capability. The request is the view-model's, so an ask with no
+  // terminal origin (the chat lane) gets no request and therefore no button.
+  function paintTerminal(n, enabled) {
+    if (!terminalEl) return;
+    const req = n ? N.terminalRequest(n) : null;
+    terminalEl.hidden = !req;
+    terminalEl.disabled = !req || !enabled;
+  }
+  if (terminalEl) terminalEl.addEventListener('click', event => {
+    if (event.isTrusted !== true || !invoke) return;
+    const n = snapshot && N.fromPending(snapshot.pending);
+    const req = n && n.id === renderedId ? N.terminalRequest(n) : null;
+    if (!req) return;
+    invoke('focus_host', { payload: req }).then(() => {}, error => say((error && error.message) || 'No se pudo abrir la terminal.'));
+  });
 
   // D1 (human ruling): a finished question outcome is a CONFIRMATION, not a state. It shows for
   // OUTCOME_MS (3 s; 4 s for the problem outcomes the host marks persistent) and then the island
@@ -252,11 +302,16 @@
     // radio (the chosen option showed only the hover highlight before; it only appeared in the final summary)
     const inStep = r.control === 'row' && !!(snapshot && N.fromPending(snapshot.pending) && (N.fromPending(snapshot.pending).form || N.fromPending(snapshot.pending).multiSelect));
     b.dataset.selected = r.checked ? 'true' : 'false';
+    // S5: [number tile] [label over its description] [the mark at the right]. The row stays ONE full-width button, so the whole
+    // row is the control and the keyboard/pointer path is unchanged; the mark only says what state it is in.
+    b.append(el('span', 'q-key', String(r.number)));
+    const text = el('span', 'q-text');
+    text.append(el('span', 'q-label', r.label));
+    if (r.description) text.append(el('span', 'q-desc', r.description));
+    b.append(text);
     if (r.control === 'checkbox') { b.setAttribute('role', 'checkbox'); b.setAttribute('aria-checked', r.checked ? 'true' : 'false'); b.append(el('span', 'q-box')); }
     else if (inStep && r.kind === 'option') { b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', r.checked ? 'true' : 'false'); b.append(el('span', 'q-dot')); }
     else if (r.kind === 'other') b.setAttribute('aria-expanded', r.checked ? 'true' : 'false');
-    b.append(el('span', 'q-key', `${r.number}.`), el('span', 'q-label', r.label));
-    if (r.description) b.append(el('span', 'q-desc', r.description));
     b.setAttribute('aria-label', r.description ? `${r.number}. ${r.label}. ${r.description}` : `${r.number}. ${r.label}`);
     b.setAttribute('aria-keyshortcuts', String(r.number));
     b.title = r.label;
@@ -488,6 +543,8 @@
         say(headSay(n));
       }
       body.textContent = n.text;
+      paintCli(n.agent); // S5: who asks, in the CLI's own mark (no glyph for an agent this app does not draw)
+      paintTerminal(n, view.controlsEnabled);
       renderOptions(n, view.controlsEnabled); // keyed: rebuilt only when what it shows changes
       // S4: a head that FIRST becomes visible (a swap, the first after an empty state, or coming back on screen) arms the guard
       if (showing && visibleId !== n.id) { visibleId = n.id; headChangedAt = tick(); }
@@ -508,6 +565,7 @@
     } else {
       answered = null; focusedId = null; visibleId = null; refused = null; delete root.dataset.enter;
       renderedId = null; rowsKey = ''; rowsFor = null; approvalFor = null; body.textContent = ''; if (askerName) askerName.textContent = ''; if (queueEl) { queueEl.textContent = ''; queueEl.hidden = true; } optionsEl.textContent = ''; freeform.hidden = true; expiryEl.hidden = true; skipEl.disabled = true;
+      paintCli(null); paintTerminal(null, false);
     }
     paintCard(n, view);
     skipEl.hidden = !n; // no pending notification: nothing to skip (outcome states show only icon + word)
@@ -556,6 +614,20 @@
     // always tell the island, even the first time: a stale larger height must never survive a question that closed
     if (islandH !== sentIslandH) { sentIslandH = islandH; document.dispatchEvent(new CustomEvent('abito:question-size', { detail: { islandH } })); }
   }
+  // K3-15 T10b (S15): the take-over is drawn INSIDE the card the page has on screen, so it takes THAT height (island.js publishes it on
+  // #capsule as `data-card-h`, with the `abito:card-size` event when it changes) and never the tall canvas when the work area shortened
+  // the card. Past that body the question scrolls; nothing falls under the island's edge. The canvas is the ceiling and, before the first
+  // publish (a page that never rendered an expanded card), it is the only answer.
+  function drawnCardH() {
+    const h = parseInt(capsule.dataset.cardH || '', 10);
+    return Number.isFinite(h) && h > 0 ? h : N.QUESTION_MAX_ISLAND_H;
+  }
+  document.addEventListener('abito:card-size', () => {
+    const state = capsule.dataset.question;
+    if (state !== 'pending' && state !== 'expired') return; // a closed/outcome card is not sized by the card around it
+    sizedKey = ''; // the body the page now draws is a different one: measure and fit again
+    fitCard();
+  });
   function fitCard() {
     const state = capsule.dataset.question;
     // HU-075: «Recibida» keeps the height the pending question had (no 255 -> 224 -> 150); the close below publishes the closed size once
@@ -569,7 +641,7 @@
     }
     root.style.height = 'auto'; root.style.overflowY = 'hidden';
     const content = root.offsetHeight;
-    const layout = N.questionLayout(content, maxIslandH);
+    const layout = N.questionLayout(content, Math.min(maxIslandH, drawnCardH()));
     root.style.height = `${layout.cardH}px`; root.style.overflowY = layout.scroll ? 'auto' : 'hidden';
     const key = `${layout.cardH}:${layout.scroll}`;
     if (key !== sizedKey) { sizedKey = key; publishSize(N.sizeSync({ question: state, islandH: layout.islandH }).islandH); }

@@ -1,11 +1,17 @@
 'use strict';
 /* Accessibility (human rule: 44px touch targets): every control of the Nusa question card has a REAL box (getBoundingClientRect, not an ::after)
    >= 40px wide and tall, is not covered, and Omitir + the nav row stay visible inside the island without scrolling. Only the options may scroll
-   (inside #question-options). Island <= 332 (frozen QUESTION_MAX_ISLAND_H: 340 window minus 8 air; not 324); Koda overlaps no control. Approval look keeps >= 40 too. */
+   (inside #question-options). Island <= the question model's own cap (K3-15 T10b: QUESTION_MAX_ISLAND_H, derived from the ONE 580 window
+   and bounded by the 460 canvas — no longer the old 340 window's 332); Koda overlaps no control. Approval look keeps >= 40 too. */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
+const N = require('../frontend/notify-view.js');
 if (!H.findPlaywright()) { console.log('SKIPPED island-nusa-targets-check: no playwright — NOT a pass'); process.exit(0); }
 const MIN = 40;
+// K3-15 T10b correction: the cap is the LITERAL canvas (504x460, ODD S15/L19), never a number read back from the module under test —
+// a ceiling taken from `notify-view.js` agrees with whatever that module says, so it can never catch a wrong one. The module's own
+// constant is pinned to the same 460 separately, below.
+const CANVAS_H = 460, WINDOW_H = 580; // geometry::ISLAND_WINDOW.1 — the fixed window the card lives in
 
 function measure(page) {
   return page.evaluate(() => {
@@ -31,13 +37,14 @@ function verify(name, m) {
     if (!c.inOpts) { assert.ok(c.inside, `${name}: «${c.name}» not inside the island`); assert.ok(!c.covered, `${name}: «${c.name}» covered`); }
     assert.ok(!c.koda, `${name}: Koda overlaps «${c.name}»`);
   }
-  assert.ok(m.islH <= 332.5, `${name}: island ${m.islH} > 332 (QUESTION_MAX_ISLAND_H = 340 window - 8 air, frozen in notify-view)`);
+  assert.ok(m.islH <= CANVAS_H + 0.5, `${name}: island ${m.islH} > ${CANVAS_H} (the canvas, geometry::CANVAS_REST)`);
+  assert.equal(N.QUESTION_MAX_ISLAND_H, CANVAS_H, 'the page\'s own cap IS the canvas height, not something else it happens to honour');
   assert.ok(m.optsCh >= 2 * 40 - 1 || m.optsSh <= m.optsCh + 1, `${name}: options area ${m.optsCh} shows < 2 rows`);
 }
 (async () => {
   const cases = [['plain', 'plain'], ['multi', 'multi'], ['form', 'form'], ['long', 'plain']];
   for (const [label, kind] of cases) {
-    const r = await H.open({ question: kind, windowCap: 340 });
+    const r = await H.open({ question: kind, windowCap: WINDOW_H });
     try {
       await r.page.waitForTimeout(500);
       if (label === 'long') {
@@ -55,7 +62,7 @@ function verify(name, m) {
       }
     } finally { await r.close(); }
   }
-  { const r = await H.open({ question: 'approval', windowCap: 340 });
+  { const r = await H.open({ question: 'approval', windowCap: WINDOW_H });
     try { await r.page.waitForTimeout(500); const m = await measure(r.page); verify('approval', m); } finally { await r.close(); } }
   console.log('island-nusa-targets-check: ok');
 })().catch(e => { console.error('FAIL', e.message); process.exit(1); });

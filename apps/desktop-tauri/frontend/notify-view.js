@@ -502,21 +502,23 @@
   }
 
   // ---- auto-size (human: «cuando son largas, abito se ajusta al tamaño») ---------------------------------------------
-  // The native window is fixed at 340 high (geometry::ISLAND_WINDOW); the island is drawn inside it. The question card is 148 at
-  // minimum (Coucou) and sits 52px below the top of the island (42 offset + 10 breathing room), so the island grows with the
-  // card up to the window minus a margin, and a longer card scrolls inside itself instead of pushing the buttons out.
-  const QUESTION_MIN_CARD_H = 148, QUESTION_CARD_OFFSET = 52, QUESTION_MAX_ISLAND_H = 332;
-  // `maxIslandH` is what the host granted (Rust: the window grows on demand up to 70% of the work area); the default is the
-  // fixed window. A nonsense cap falls back to the default, and never below the minimum card.
+  // K3-15 T10b (S15): the question card IS the approved canvas (504x460, geometry::CANVAS_REST), and inside it the card BODY runs from under
+  // the 42px header strip to the 10px bottom air (52px), like every other take-over. Nothing grows with the content: a longer question scrolls
+  // inside that body (island-nusa.css) instead of pushing the buttons out.
+  const CANVAS_H = 460, QUESTION_CARD_OFFSET = 52; // the header strip + the card's own bottom air
+  const QUESTION_MIN_CARD_H = 148; // Coucou's short question: the body's own floor
+  const QUESTION_MAX_ISLAND_H = CANVAS_H;
+  // `maxIslandH` is what the host granted (Rust: the window grows on demand up to 70% of the work area); the default is the canvas.
+  // A nonsense cap falls back to the default, and the body is never taller than the canvas leaves it.
   function questionLayout(contentH, maxIslandH) {
     const h = Number.isFinite(contentH) && contentH > 0 ? Math.ceil(contentH) : 0;
-    const cap = Number.isFinite(maxIslandH) && maxIslandH > 0 ? Math.floor(maxIslandH) : QUESTION_MAX_ISLAND_H;
-    const max = Math.max(QUESTION_MIN_CARD_H, cap - QUESTION_CARD_OFFSET);
-    const cardH = Math.min(max, Math.max(QUESTION_MIN_CARD_H, h));
-    return { cardH, islandH: cardH + QUESTION_CARD_OFFSET, scroll: h > max };
+    const cap = Number.isFinite(maxIslandH) && maxIslandH > 0 ? Math.floor(maxIslandH) : CANVAS_H;
+    const cardH = Math.max(QUESTION_MIN_CARD_H, Math.min(CANVAS_H, cap) - QUESTION_CARD_OFFSET);
+    return { cardH, islandH: cardH + QUESTION_CARD_OFFSET, scroll: h > cardH };
   }
-  // The native window is the island plus 8px of air; a closed question (0) gives the fixed 340 back (Rust clamps up to it).
-  const WINDOW_AIR = 8, WINDOW_FIXED_H = 340;
+  // The native window is the island plus 8px of air (K3-15 T10b: the one window is 792x580, geometry::ISLAND_WINDOW); a closed
+  // question (0) gives that window back (Rust clamps up to it).
+  const WINDOW_AIR = 8, WINDOW_FIXED_H = 580;
   const windowHeightFor = islandH => (Number.isFinite(islandH) && islandH > 0 ? Math.max(WINDOW_FIXED_H, Math.ceil(islandH) + WINDOW_AIR) : WINDOW_FIXED_H);
   const TEXTAREA_MIN_H = 44, TEXTAREA_MAX_H = 120;
   function textareaHeight(scrollH) {
@@ -547,8 +549,8 @@
     const t = typeof text === 'string' ? text : '';
     return { picked: !item.multiSelect && t.trim() ? [] : draft.picked, text: t, other: draft.other || t.trim().length > 0 };
   }
-  const OTHER_LABEL = 'Otra cosa…';
-  // The vertical list the card draws: «1. label» (description below, smaller), then «N. Otra cosa…» last when free text is allowed.
+  const OTHER_LABEL = 'Otra'; // K3-15 T3b (S5): the last row, in the human's own word («una «Otra» free-text row»)
+  // The vertical list the card draws: a number tile + «label» (description below, smaller), then «N. Otra» last when free text is allowed.
   function optionRows(item, draft) {
     const control = item.multiSelect ? 'checkbox' : 'row';
     const rows = item.options.map((o, i) => ({ kind: 'option', index: o.index, number: i + 1, label: o.label, description: o.description || '',
@@ -556,6 +558,15 @@
     if (item.allowFreeText) rows.push({ kind: 'other', index: -1, number: rows.length + 1, label: OTHER_LABEL, description: '', checked: draft.other, control });
     return { rows, showText: !!item.allowFreeText && draft.other };
   }
+  // ---- S5 (K3-15 T3b): «Ver en la terminal» ---------------------------------------------------------------
+  // The finished-notice card already shows the agent's terminal through the closed host verb `focus_host` ({target:'terminal',
+  // origin:'notice', id}). A question reuses that SAME verb and payload shape with the host's own `origin:'pending'` selector
+  // and the question's id (focushost.rs OriginKind::Pending → transport.origin_for): no new command, no new capability, and no
+  // process identity ever leaves the page. The host admits exactly its own 36-char id grammar there (focushost.rs origin_uuid),
+  // and an island-agent ask (the chat lane) has no terminal origin at all — so there is no request and the page draws no button.
+  const HOST_ORIGIN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  const terminalRequest = n => (n && typeof n.id === 'string' && !chatSourced(n) && HOST_ORIGIN_ID.test(n.id)
+    ? { target: 'terminal', origin: 'pending', id: n.id } : null);
   const singleItem = n => ({ header: '', text: n.text, options: n.options, multiSelect: false, allowFreeText: n.allowFreeText });
   const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
   const textFits = (text, max) => typeof text === 'string' && text.trim().length > 0 && !CONTROL.test(text) && Array.from(text).length <= max;
@@ -661,7 +672,7 @@
   // L5: a click on the blobs column while «Recibida» (the question outcome) shows ends the outcome early; nothing else is dismissible this way.
   const outcomeDismissible = d => !!d && d.question === 'outcome';
 
-  return { projectLabel, outcomeDismissible, sizeSync, optionRows, singleItem, toggleOther, OTHER_LABEL, newDraft, toggleOption, setDraftText, textFits, draftAnswered, itemPayload, multiView, manyPayload, formStart, formReduce, formView, formPayload, keyIntent, windowHeightFor, questionLayout, textareaHeight, QUESTION_MAX_ISLAND_H, QUESTION_MIN_CARD_H, replyIsCurrent, regressesToSent, MAX_OPTIONS, SOUND_ENABLED_DEFAULT, fromPending, askedBy, askerName, askerLine, queueLabel, whoSays, headAnnouncement, nextAnnouncement, hiddenExpired, hiddenExpiredAnnouncement, agentLabel, trusted, openPayload, onScreen, optionForKey, expired, expiryWord, fraction,
+  return { projectLabel, terminalRequest, HOST_ORIGIN_ID, outcomeDismissible, sizeSync, optionRows, singleItem, toggleOther, OTHER_LABEL, newDraft, toggleOption, setDraftText, textFits, draftAnswered, itemPayload, multiView, manyPayload, formStart, formReduce, formView, formPayload, keyIntent, windowHeightFor, questionLayout, textareaHeight, QUESTION_MAX_ISLAND_H, QUESTION_MIN_CARD_H, replyIsCurrent, regressesToSent, MAX_OPTIONS, SOUND_ENABLED_DEFAULT, fromPending, askedBy, askerName, askerLine, queueLabel, whoSays, headAnnouncement, nextAnnouncement, hiddenExpired, hiddenExpiredAnnouncement, agentLabel, trusted, openPayload, onScreen, optionForKey, expired, expiryWord, fraction,
     SAFE_ID, CHAT_ASK_MS, CHAT_MAX_OPTIONS, CHAT_MAX_PICKS, CHAT_ANSWER_UNITS, CHAT_ANSWER_TOO_LONG, chatAskPending, createChatChannel,
     answeredChatAsks, chatReply, chatReplyProblem, pickedLabels,
     outcomeView, phase, soundFor, outcomeEvent, createCueLimiter, createRevealGate, createFinishedCycle, FINISHED_MS, revealAction, NOTICE_SEEN_MAX, utf8Bytes, textWord, canSendText };

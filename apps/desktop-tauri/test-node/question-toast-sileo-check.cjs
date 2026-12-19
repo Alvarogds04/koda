@@ -162,11 +162,15 @@ async function layout() {
       if (c.rows) {
         assert.equal(decide.length, 2, `${tag}: two numbered rows`);
         const byName = Object.fromEntries(decide.map(b => [/approve/.test(b.cls) ? 'approve' : 'reject', b]));
-        assert.equal(byName.approve.ord, '1.', `${tag}: «1.» on Aprobar`); assert.equal(byName.reject.ord, '2.', `${tag}: «2.» on Rechazar`);
+        // K3-15 T3b (S4, human 6-dic: «de como tienen que ser entre permitir y denegar en todas las pantallas»): the toast now
+        // shows the same pair as every other surface — Rechazar LEFT, Aprobar RIGHT — so the decorative ordinals follow the
+        // READING order («1.» on the left control). The toast has no digit shortcut (Q1), so no key contract moves with them.
+        assert.equal(byName.reject.ord, '1.', `${tag}: «1.» on Rechazar (left)`); assert.equal(byName.approve.ord, '2.', `${tag}: «2.» on Aprobar (right)`);
         for (const b of decide) { assert.equal(b.ordHidden, 'true', `${tag}: ordinal decorative (aria-hidden)`); assert.ok(b.ordBox.left >= b.box.left && b.ordBox.right <= b.box.right, `${tag}: the ordinal sits inside its row`); assert.ok(!/^\d\./.test(b.name), `${tag}: the button label is untouched by the ordinal`); }
         assert.deepEqual([byName.approve.name, byName.reject.name], ['Aprobar', 'Rechazar']);
-        assert.ok(byName.approve.box.left < byName.reject.box.left, `${tag}: 1. then 2. in reading order`);
-        assert.ok(byName.approve.box.right <= byName.reject.box.left + 0.5 || byName.approve.box.bottom <= byName.reject.box.top + 0.5, `${tag}: rows do not overlap`);
+        assert.ok(byName.reject.box.left < byName.approve.box.left, `${tag}: Rechazar, then Aprobar, in reading order`);
+        const [first, second] = [byName.reject.box, byName.approve.box].sort((x, y) => x.left - y.left);
+        assert.ok(first.right <= second.left + 0.5 || first.bottom <= second.top + 0.5, `${tag}: the two rows never overlap`);
       } else assert.equal(decide.length, 0, `${tag}: no decision rows`);
       if (c.viewAll) assert.equal(m.btns.filter(b => /viewall/.test(b.cls)).length, 1, `${tag}: single «Ver todo»`);
       if (mode !== 'motion') { if (c.name === 'plain' || c.name === 'permission-short' || c.name === 'permission-long') assert.equal(m.btns.length, c.rows ? 2 : c.viewAll ? 1 : 0, `${tag}: buttons`); }
