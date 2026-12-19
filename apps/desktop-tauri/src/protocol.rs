@@ -65,6 +65,18 @@ pub const RATE_WINDOW_MS: u64 = 60_000;
 /// transport.cjs line 81: the exact handshake answer, newline included
 /// (adapter.cjs compares the bytes literally and closes on any deviation).
 pub const READY_LINE: &[u8] = b"{\"v\":1,\"type\":\"ready\"}\n";
+/// AVISOS-03 T7: the ready answer for a `hello` that asked for the `cwd` capability (`"cwd":1`); a plain hello keeps READY_LINE.
+pub const READY_CWD_LINE: &[u8] = b"{\"v\":1,\"type\":\"ready\",\"cwd\":true}\n";
+
+/// AVISOS-03 T7: exact `"cwd":1` capability request (same shape as `structured`); anything else is refused.
+fn cwd_capability(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Number(n)) if n.as_i64() == Some(1))
+}
+
+/// Whether a decoded `hello` asked for the optional `cwd` capability (the caller answers READY_CWD_LINE).
+pub fn hello_requests_cwd(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).ok().is_some_and(|v| cwd_capability(v.get("cwd")))
+}
 
 // --- identity helpers (core.cjs lines 4-7) ---------------------------------
 
@@ -260,6 +272,11 @@ pub fn decode(
     // (core.cjs line 16: keys.length must equal Object.keys().length).
     let kind = object.get("type").and_then(Value::as_str);
     let mut keys: Vec<&str> = vec!["v", "type", "project", "sessionId", "at"];
+    // AVISOS-03 T7: a hello may opt in to the `cwd` capability; an old frame without it stays valid.
+    if kind == Some("hello") && object.contains_key("cwd") {
+        if !cwd_capability(object.get("cwd")) { return Err(DecodeError::InvalidSchemaOrScope); }
+        keys.push("cwd");
+    }
     if kind == Some("settled") || kind == Some(KIND_ATTENTION) {
         keys.push("id");
         // S4/T2: an attention notice carries its own one-line display text.

@@ -7,7 +7,8 @@ const path = require('node:path');
 const net = require('node:net');
 const { EventEmitter } = require('node:events');
 
-async function fakeReceiver(t, { refuseQuestions = false, rejectCwd = false } = {}) {
+async function fakeReceiver(t, { refuseQuestions = false, cwdCapability = true } = {}) {
+  const grantsCwd = frame => cwdCapability && frame.cwd === 1;
   const runtime = fs.mkdtempSync(path.join(path.resolve(__dirname, '..'), '.test-'));
   fs.chmodSync(runtime, 0o700);
   const directory = fs.mkdtempSync(path.join(runtime, 'p-'));
@@ -26,12 +27,13 @@ async function fakeReceiver(t, { refuseQuestions = false, rejectCwd = false } = 
         const raw = bytes.slice(0, end); rawFrames.push(raw + '\n');
         bytes = bytes.slice(end + 1);
         const frame = JSON.parse(raw);
-        if (rejectCwd && typeof frame.cwd === 'string' && (rejectCwd === true || rejectCwd === frame.type)) return socket.destroy();
+        // A baseline (pre-T7) receiver refuses any frame carrying the unknown `cwd` key and closes the socket.
+        if (!cwdCapability && Object.hasOwn(frame, 'cwd')) return socket.destroy();
         frames.push(frame); events.emit('frame', frame);
-        if (frame.type === 'hello') socket.write('{"v":1,"type":"ready"}\n');
+        if (frame.type === 'hello') socket.write(grantsCwd(frame) ? '{"v":1,"type":"ready","cwd":true}\n' : '{"v":1,"type":"ready"}\n');
         if (frame.type === 'questions_hello') {
           if (refuseQuestions) { socket.destroy(); return; }
-          socket.write(JSON.stringify({ v: 1, type: 'questions_ready', questionVersion: 1 }) + '\n');
+          socket.write(JSON.stringify({ v: 1, type: 'questions_ready', questionVersion: 1, ...(grantsCwd(frame) ? { cwd: true } : {}) }) + '\n');
         }
       }
     });

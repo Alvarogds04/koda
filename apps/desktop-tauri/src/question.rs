@@ -31,14 +31,18 @@ pub const STRUCTURED_FRAME_BYTES: usize = 16384;
 /// Most questions in one questionnaire frame; it occupies ONE queue slot.
 pub const MAX_FORM_ITEMS: usize = 4;
 /// The `questions_ready` line for the capabilities the receiver grants. Legacy combinations are the
-/// exact constants above; key order is `busyReason` then `structured`.
-pub fn questions_ready_line(busy_reason: bool, structured: bool) -> Vec<u8> {
-    match (busy_reason, structured) {
-        (false, false) => QUESTIONS_READY_LINE.to_vec(),
-        (true, false) => QUESTIONS_BUSY_REASON_READY_LINE.to_vec(),
-        (false, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"structured\":1}\n".to_vec(),
-        (true, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1}\n".to_vec(),
-    }
+/// exact constants above; key order is `busyReason`, `structured` then the opt-in `cwd` (AVISOS-03 T7).
+pub fn questions_ready_line(busy_reason: bool, structured: bool, cwd: bool) -> Vec<u8> {
+    let base: &[u8] = match (busy_reason, structured) {
+        (false, false) => QUESTIONS_READY_LINE,
+        (true, false) => QUESTIONS_BUSY_REASON_READY_LINE,
+        (false, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"structured\":1}\n",
+        (true, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1}\n",
+    };
+    if !cwd { return base.to_vec(); }
+    let mut line = base[..base.len() - 2].to_vec(); // drop `}\n`
+    line.extend_from_slice(b",\"cwd\":true}\n");
+    line
 }
 /// Text limits by negotiated mode (characters; the frame cap bounds bytes on top of these).
 struct Limits { text: usize, label: usize, desc: usize, header: usize, free: usize, frame: usize }
@@ -192,7 +196,7 @@ impl Resolved {
     pub fn status(&self) -> ResolutionStatus { self.status }
 }
 pub enum Inbound {
-    Hello, HelloBusyReason, HelloStructured { busy_reason: bool }, Question(Question), Cancel(Cancel), AnswerRejected(AnswerRejected), Resolved(Resolved),
+    Hello { busy_reason: bool, structured: bool, cwd: bool }, Question(Question), Cancel(Cancel), AnswerRejected(AnswerRejected), Resolved(Resolved),
 }
 
 // No flatten/Value intermediate: serde's struct visitor rejects duplicates,
@@ -209,6 +213,9 @@ enum Wire {
         /// Capability level 1, exact like `busyReason`: absent or the integer 1.
         #[serde(default, deserialize_with = "busy_reason_capability")]
         structured: bool,
+        /// AVISOS-03 T7: accepts the optional `cwd` (exact 1, like `structured`); the reply grants `"cwd":true`.
+        #[serde(default, deserialize_with = "busy_reason_capability")]
+        cwd: bool,
     },
     #[serde(rename = "question")]
     Question {
@@ -274,10 +281,9 @@ pub fn decode_with(body: &[u8], identity: &Identity, now: u64, structured: bool)
     if body.len() > limits(structured).frame { return Err(Error::FrameTooLarge); }
     let wire: Wire = serde_json::from_slice(body).map_err(|_| Error::InvalidFrame)?;
     let (v, version, base, inbound) = match wire {
-        Wire::Hello { v, question_version, project, session_id, at, busy_reason, structured: wants } => {
+        Wire::Hello { v, question_version, project, session_id, at, busy_reason, structured: wants, cwd } => {
             (v, question_version, Base { project, session_id, at },
-             if wants { Inbound::HelloStructured { busy_reason } }
-             else if busy_reason { Inbound::HelloBusyReason } else { Inbound::Hello })
+             Inbound::Hello { busy_reason, structured: wants, cwd })
         }
         Wire::Question { v, question_version, project, session_id, at, id, kind, text,
                          options, allow_free_text, expires_at, agent, project_name, cwd, multi_select, questions } => {

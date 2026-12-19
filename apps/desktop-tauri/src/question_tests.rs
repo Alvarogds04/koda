@@ -50,7 +50,7 @@ fn question_cwd_is_optional_validated_and_never_an_answer_surface() {
 
 #[test]
 fn question_handshake_exact_bytes_and_legacy_unchanged() {
-    assert!(matches!(parse(&base("questions_hello")).unwrap(), Inbound::Hello));
+    assert!(matches!(parse(&base("questions_hello")).unwrap(), Inbound::Hello { busy_reason: false, structured: false, cwd: false }));
     assert_eq!(QUESTIONS_READY_LINE, b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1}\n");
     assert_eq!(crate::protocol::READY_LINE, b"{\"v\":1,\"type\":\"ready\"}\n");
     assert_eq!(crate::protocol::FRAME_BYTES, 512);
@@ -661,17 +661,22 @@ fn answer_body(slot: &QuestionSlot, a: HumanAnswer) -> Result<Value, Error> {
 #[test]
 fn structured_capability_is_exact_and_independent_of_busy_reason() {
     let mut hello = base("questions_hello"); hello["structured"] = json!(1);
-    assert!(matches!(parse(&hello).unwrap(), Inbound::HelloStructured { busy_reason: false }));
+    assert!(matches!(parse(&hello).unwrap(), Inbound::Hello { busy_reason: false, structured: true, cwd: false }));
     hello["busyReason"] = json!(1);
-    assert!(matches!(parse(&hello).unwrap(), Inbound::HelloStructured { busy_reason: true }));
+    assert!(matches!(parse(&hello).unwrap(), Inbound::Hello { busy_reason: true, structured: true, cwd: false }));
+    hello["cwd"] = json!(1);
+    assert!(matches!(parse(&hello).unwrap(), Inbound::Hello { busy_reason: true, structured: true, cwd: true }), "cwd capability granted");
     for bad in [json!(null),json!(0),json!(2),json!(true),json!("1"),json!(1.0),json!(1.5)] {
-        let mut h = base("questions_hello"); h["structured"] = bad; assert!(parse(&h).is_err());
+        let mut h = base("questions_hello"); h["structured"] = bad.clone(); assert!(parse(&h).is_err());
+        let mut h = base("questions_hello"); h["cwd"] = bad.clone(); assert!(parse(&h).is_err(), "cwd {bad} refused");
     }
-    assert!(matches!(parse(&base("questions_hello")).unwrap(), Inbound::Hello), "legacy hello unchanged");
-    assert_eq!(questions_ready_line(false, false), QUESTIONS_READY_LINE.to_vec());
-    assert_eq!(questions_ready_line(true, false), QUESTIONS_BUSY_REASON_READY_LINE.to_vec());
-    assert_eq!(questions_ready_line(false, true), b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"structured\":1}\n".to_vec());
-    assert_eq!(questions_ready_line(true, true), b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1}\n".to_vec());
+    assert!(matches!(parse(&base("questions_hello")).unwrap(), Inbound::Hello { busy_reason: false, structured: false, cwd: false }), "legacy hello unchanged");
+    assert_eq!(questions_ready_line(false, false, false), QUESTIONS_READY_LINE.to_vec());
+    assert_eq!(questions_ready_line(true, false, false), QUESTIONS_BUSY_REASON_READY_LINE.to_vec());
+    assert_eq!(questions_ready_line(false, true, false), b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"structured\":1}\n".to_vec());
+    assert_eq!(questions_ready_line(true, true, false), b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1}\n".to_vec());
+    assert_eq!(questions_ready_line(false, false, true), b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"cwd\":true}\n".to_vec());
+    assert_eq!(questions_ready_line(true, true, true), b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1,\"cwd\":true}\n".to_vec());
 }
 
 #[test]

@@ -62,7 +62,7 @@ class GsProducer {
     this.sessions = new Map();
     this.queue = [];
     this.inflight = null;
-    this.cwdState = { endpoint: null, accepted: true };
+    this.cwdState = { endpoint: null, supported: true }; // R1-002: resolved socket path where cwd was refused
     this.stopped = false;
     this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), handlers: {
       sessionWaiting: entry => this.onSessionWaiting(entry),

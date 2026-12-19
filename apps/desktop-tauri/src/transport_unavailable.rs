@@ -87,7 +87,8 @@ impl Transport {
         match self.never {}
     }
 
-    /// No receiver, so no session folder is ever known (AVISOS-03 T7 host-only lookup).
+    /// No receiver, so no gentle-shell session folder is ever known (AVISOS-03 T7 host-only lookup); the real backend
+    /// resolves one only for a `gentle-shell` question or notice.
     pub fn cwd_for(&self, _request: &crate::focushost::OriginRequest) -> Option<String> {
         match self.never {}
     }
