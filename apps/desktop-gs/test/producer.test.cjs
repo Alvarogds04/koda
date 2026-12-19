@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
@@ -283,6 +284,49 @@ test('unavailable island: a pending question backs off, drops on resolved, reque
   await tick(40);
   assert.equal(fake.pendingMs().includes(1000), false, 'an expired question is never retried');
   assert.equal(receiver.count('question'), 2);
+});
+
+// Island receiver whose `ready` reply is held until release(), so one attention send stays in flight.
+async function heldIsland(t) {
+  const runtime = fs.mkdtempSync(path.join(path.resolve(__dirname, '..'), '.test-')); fs.chmodSync(runtime, 0o700);
+  const dir = fs.mkdtempSync(path.join(runtime, 'p-')); fs.chmodSync(dir, 0o700);
+  const endpoint = path.join(dir, 's'), frames = [], held = [], clients = new Set(); let hold = true;
+  const server = net.createServer(socket => {
+    clients.add(socket); socket.on('error', () => {}); socket.on('close', () => clients.delete(socket));
+    let buf = '';
+    socket.on('data', chunk => { buf += chunk; for (let end; (end = buf.indexOf('\n')) >= 0;) {
+      const frame = JSON.parse(buf.slice(0, end)); buf = buf.slice(end + 1); frames.push(frame);
+      if (frame.type !== 'hello') continue;
+      if (hold) { hold = false; held.push(socket); } else socket.write('{"v":1,"type":"ready"}\n');
+    } });
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(endpoint, resolve); });
+  fs.chmodSync(endpoint, 0o600);
+  t.after(async () => { for (const c of clients) c.destroy(); await new Promise(r => server.close(r)); fs.rmSync(runtime, { recursive: true, force: true }); });
+  return { endpoint, runtime, frames, release: () => { while (held.length) held.shift().write('{"v":1,"type":"ready"}\n'); } };
+}
+test('attention in flight when the session stops waiting or the producer stops: cleared exactly once the send lands', async t => {
+  for (const end of ['idle', 'stop']) {
+    const cwd = cwdFixture(t), gs = await fakeGs(t, { prefix: PREFIX }), island = await heldIsland(t);
+    const producer = new GsProducer({ web: resolveWebConfig({ KODA_GS_WEB_URL: gs.baseUrl }),
+      island: { platform: process.platform, resolve: () => ({ endpoint: island.endpoint, runtime: island.runtime }) },
+      clock: fakeClock().clock });
+    t.after(() => producer.stop());
+    producer.start();
+    await waitFor(() => gs.eventsConnections() === 1);
+    gs.machines(machinesPayload(cwd));
+    await waitFor(() => island.frames.some(frame => frame.type === 'hello'));
+    if (end === 'idle') { gs.machines(machinesPayload(cwd, 'idle')); await waitFor(() => !gs.hasSession(KEY)); } else producer.stop();
+    await tick(40);
+    assert.equal(island.frames.some(frame => frame.type === 'attention_clear'), false, 'no clear before the notice is sent');
+    island.release();
+    await waitFor(() => island.frames.some(frame => frame.type === 'attention_clear'));
+    await tick(60);
+    const clears = island.frames.filter(frame => frame.type === 'attention_clear');
+    assert.equal(clears.length, 1, `exactly one attention_clear after ${end}`);
+    assert.equal(clears[0].sessionId, `this-${SESSION}`);
+    assert.equal(island.frames.filter(frame => frame.type === 'attention').length, 1);
+  }
 });
 
 test('island without the QP/1 question lane: attention still lands, question dropped with a fixed diagnostic', async t => {

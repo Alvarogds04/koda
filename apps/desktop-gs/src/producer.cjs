@@ -107,7 +107,14 @@ class GsProducer {
       sessionId: record.scope.sessionId, title: ATTENTION_TITLE, detail: record.detail, display: record.display })
       .then(result => {
         record.noticePending = false;
-        if (result.status === 'sent') { record.noticeDelivered = true; return; }
+        if (result.status === 'sent') {
+          record.noticeDelivered = true;
+          // Ended (or stop()) while the notice was in flight: the island now holds it, so clear it exactly once.
+          if (!this.sessions.has(key)) sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
+            project: record.scope.project, sessionId: record.scope.sessionId })
+            .then(clear => { if (clear.status === 'unavailable') this.note('island unavailable for notice'); });
+          return;
+        }
         if (result.status !== 'unavailable') return;
         this.note('island unavailable for notice');
         if (this.stopped || this.sessions.get(key) !== record || record.noticeTimer !== undefined) return;
