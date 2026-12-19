@@ -2723,9 +2723,17 @@ the UI sends these asks.
 - **Native enforcement.** Linux calls `gtk.set_size_request` with the 760×460 floor (instead of pinning the requested
   size) and `nativewindow::set_min_size` installs it at setup; other targets call Tauri's `set_min_size` with the
   equivalent physical floor (`cargo check` only, UNVERIFIED at runtime on Windows/macOS).
-- **The funnel keeps the human's size.** The `Resized` handler records the human's logical window size (clamped to
-  the floor) through `geometry::user_window_size`, ignoring the host's own `set_size` echo; while such a size is
-  set, `ensure_island_window` never re-forces the default size or placement. The page and the GDK input region stay
-  centred/anchored in the actual (larger) window.
+- **The funnel only grows (never infers who resized).** There is no `Resized` event classification, no remembered
+  user size and no pending host-request queue: a `Resized` event is only a redraw/sample trigger. On every placement
+  `ensure_island_window` reads the native window's CURRENT size and the size the view NEEDS (default `ISLAND_WINDOW`
+  792×580, or the taller height of a long question) and asks `geometry::grow_only_window_size` for the per-axis
+  maximum, never below the 760×460 floor and never above the work area. It then only `set_size`s when the window is
+  not already that size, and keeps placing/anchoring as before: the page and the GDK input region stay centred (and
+  top-anchored) inside whatever window the OS really gives.
+- **The honest rule about shrinking.** A window the human ENLARGES is kept forever (never shrunk back to 792×580).
+  A window the human SHRINKS below what the resting view needs (792×580, the 760×540 max canvas plus its air) is grown
+  back to that envelope on the next placement; only the native floor (760×460) is below it, so a 760×460 window
+  settles at 792×580 again. Shrinking below the 760×540 canvas is therefore not preserved by the host: while the
+  window is smaller the OS clips the card, which is the human's choice until the next placement grows it back.
 - **UNVERIFIED.** Real Wayland/X11 window drag-resize behaviour, Windows and macOS runtime: no live window was
   touched in this unit; only the pure geometry, source/conf pins and the existing node checks ran.

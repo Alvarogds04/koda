@@ -318,23 +318,17 @@ pub fn island_window_rect_where(monitor: Option<Rect>, area: Rect, reported_scal
         None => island_window_rect_on(monitor?, area, scale, height),
     })
 }
-/// AVISOS-03 T6 (S4): a requested native window size clamped to the floor, so nothing can keep the island below 760x460.
-pub fn clamp_window_size(w: i32, h: i32) -> (i32, i32) {
-    (w.max(MIN_WINDOW.0), h.max(MIN_WINDOW.1))
-}
-/// AVISOS-03 T6 (S4, R3-001): logical sizes the host asked the native window for, bounded; a Resized report matching
-/// one is the host's own echo (consumed, never a human resize), even when the desired size has changed since.
-pub const PENDING_WINDOW_SIZES: usize = 8;
-pub fn record_host_window_size(pending: &mut Vec<(i32, i32)>, asked: (i32, i32)) {
-    if pending.len() == PENDING_WINDOW_SIZES { pending.remove(0); }
-    pending.push(asked);
-}
-pub fn classify_window_resize(pending: &mut Vec<(i32, i32)>, reported: (i32, i32)) -> Option<(i32, i32)> {
-    if let Some(i) = pending.iter().position(|&asked| asked == reported) {
-        pending.remove(i);
-        return None;
-    }
-    Some(clamp_window_size(reported.0, reported.1))
+/// AVISOS-03 T6 (S4): the grow-only window size of the placement funnel. The host never infers who resized the native
+/// window; it hands in the size the window HAS NOW and the size the current view NEEDS (logical px), and gets back the
+/// per-axis maximum, never smaller than the 760x460 floor and never larger than the work area. A size the human made is
+/// therefore never shrunk, while a window smaller than what the view needs is grown only up to that need.
+pub fn grow_only_window_size(current: (i32, i32), needed: (i32, i32), area: Rect, scale: f64) -> (i32, i32) {
+    let scale = valid_scale(scale);
+    let area_w = (f64::from(area.w.max(0)) / scale).floor() as i32;
+    let area_h = (f64::from(area.h.max(0)) / scale).floor() as i32;
+    let w = current.0.max(needed.0).max(MIN_WINDOW.0).min(area_w.max(MIN_WINDOW.0));
+    let h = current.1.max(needed.1).max(MIN_WINDOW.1).min(area_h.max(MIN_WINDOW.1));
+    (w, h)
 }
 /// A long question may grow the native window up to this share of the work-area height (human: «abito se ajusta al tamaño»).
 pub const WINDOW_GROWTH_PERCENT: i32 = 70;
@@ -1263,10 +1257,6 @@ mod tests {
     fn the_native_window_minimum_is_760_by_460_and_the_default_stays_above_it() {
         assert_eq!(MIN_WINDOW, (760, 460), "S4/L10: the native island window never goes below 760x460 logical px");
         assert!(ISLAND_WINDOW.0 >= MIN_WINDOW.0 && ISLAND_WINDOW.1 >= MIN_WINDOW.1, "the default 792x580 window is at least the floor");
-        assert_eq!(clamp_window_size(100, 100), MIN_WINDOW, "a request under the floor is clamped up");
-        assert_eq!(clamp_window_size(760, 460), MIN_WINDOW, "the floor itself is kept");
-        assert_eq!(clamp_window_size(1000, 700), (1000, 700), "a larger size is kept exactly");
-        assert_eq!(clamp_window_size(i32::MIN, i32::MIN), MIN_WINDOW);
         // the drawn sizes do not change with the resizable window (L10)
         assert_eq!(COMPACT_DOT, (40, 32));
         assert_eq!(CANVAS_REST, (504, 460));
@@ -1280,20 +1270,30 @@ mod tests {
     }
 
     #[test]
-    fn a_user_resize_is_kept_and_pending_host_requests_are_not() {
-        let mut pending = Vec::new();
-        record_host_window_size(&mut pending, ISLAND_WINDOW);
-        record_host_window_size(&mut pending, (ISLAND_WINDOW.0, 733));
-        // R3-001: A's event arrives after the desired height moved on to B: still the host's echo, not a human resize
-        assert_eq!(classify_window_resize(&mut pending, ISLAND_WINDOW), None);
-        assert_eq!(classify_window_resize(&mut pending, (ISLAND_WINDOW.0, 733)), None);
-        // any size matching no pending host request is the human's, kept exactly or clamped to the floor
-        assert_eq!(classify_window_resize(&mut pending, (1000, 700)), Some((1000, 700)));
-        assert_eq!(classify_window_resize(&mut pending, (500, 300)), Some(MIN_WINDOW));
-        assert_eq!(classify_window_resize(&mut pending, (760, 460)), Some(MIN_WINDOW));
-        // bounded: stale requests fall out oldest first
-        for h in 0..=PENDING_WINDOW_SIZES as i32 { record_host_window_size(&mut pending, (792, 600 + h)); }
-        assert_eq!(classify_window_resize(&mut pending, (792, 600)), Some((792, 600)));
-        assert_eq!(classify_window_resize(&mut pending, (792, 600 + PENDING_WINDOW_SIZES as i32)), None);
+    fn the_placement_funnel_only_grows_the_window_the_user_made() {
+        let a = area(); // 1920x1048 at scale 1
+        // the default view needs the ISLAND_WINDOW envelope (792x580 = the 760x540 max card plus its air); a window made
+        // smaller than that is grown back to the envelope, never further and never below the current size
+        assert_eq!(grow_only_window_size(MIN_WINDOW, ISLAND_WINDOW, a, 1.0), ISLAND_WINDOW, "a shrunk window is grown to the envelope the card needs");
+        assert_eq!(grow_only_window_size(ISLAND_WINDOW, ISLAND_WINDOW, a, 1.0), ISLAND_WINDOW, "the default window is left alone");
+        assert_eq!(grow_only_window_size((1000, 700), ISLAND_WINDOW, a, 1.0), (1000, 700), "a window the human enlarged is never shrunk back down");
+        // a long question taller than the current window grows only the height, keeping the human's wider window
+        assert_eq!(grow_only_window_size((1000, 580), (792, 760), a, 1.0), (1000, 760));
+        assert_eq!(grow_only_window_size(ISLAND_WINDOW, (792, 733), a, 1.0), (792, 733));
+        // per axis: a taller current window is kept while the width grows to what the view needs
+        assert_eq!(grow_only_window_size((792, 900), ISLAND_WINDOW, a, 1.0), (792, 900));
+        // never below the 760x460 floor
+        assert_eq!(grow_only_window_size((100, 100), (100, 100), a, 1.0), MIN_WINDOW);
+        // clamped to the work area, converted from the logical sizes with the same scale
+        assert_eq!(grow_only_window_size((3000, 2000), (3000, 2000), a, 1.0), (a.w, a.h));
+        let big = Rect { x: 0, y: 0, w: 3840, h: 2160 };
+        assert_eq!(grow_only_window_size((2000, 1400), ISLAND_WINDOW, big, 2.0), (1920, 1080));
+        // a work area smaller than the floor still keeps the floor
+        let tiny = Rect { x: 0, y: 0, w: 600, h: 400 };
+        assert_eq!(grow_only_window_size((100, 100), ISLAND_WINDOW, tiny, 1.0), MIN_WINDOW);
+        // no event classification: repeating the funnel never changes its own answer
+        let once = grow_only_window_size((1000, 580), (792, 760), a, 1.0);
+        assert_eq!(grow_only_window_size(once, (792, 760), a, 1.0), once);
+        assert_eq!(grow_only_window_size(once, ISLAND_WINDOW, a, 1.0), once, "the same window survives every later placement");
     }
 }
