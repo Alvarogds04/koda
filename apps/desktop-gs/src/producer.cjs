@@ -1,0 +1,185 @@
+'use strict';
+// Wires the Gentle Shell read side (GsSource) to the island as QP/1 frames: an `attention` notice per
+// waiting session, one `question` per pending GS dialog (agent slug `gentle-shell`), `question_cancel`
+// when GS resolves/ends it and `attention_clear` when the session stops waiting. T2 is read-only: an
+// island `answer` is handed to onAnswer() only and nothing is ever posted back to Gentle Shell.
+const fs = require('node:fs');
+const { createHash } = require('node:crypto');
+const { GsSource } = require('./gs.cjs');
+const { askQuestion, sendNotice } = require('./island.cjs');
+const { displayFields, sessionToken } = require('../../desktop-harness/src/identity.cjs');
+
+const AGENT = 'gentle-shell';
+const ATTENTION_TITLE = 'Gentle Shell te necesita';
+const DEFAULT_TIMEOUT_MS = 300000, MIN_TIMEOUT_MS = 30000, MAX_TIMEOUT_MS = 900000;
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
+const clean = (value, max) => {
+  const text = String(value ?? '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim();
+  const chars = [...text];
+  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
+};
+// QP/1 project id: sha256 of the real cwd, else of the reported path (remote machine), else of the session key.
+const projectOf = session => {
+  if (typeof session.cwd === 'string' && session.cwd.length > 0) {
+    let real = session.cwd;
+    try { real = fs.realpathSync(session.cwd); } catch { /* remote or gone: hash the reported path */ }
+    return createHash('sha256').update(real).digest('hex');
+  }
+  return createHash('sha256').update(`${session.machine}\u0000${session.session}`).digest('hex');
+};
+const scopeOf = session => ({ project: projectOf(session), sessionId: sessionToken(`${session.machine}-${session.session}`) });
+
+// GS dialog -> QP/1 question request. Values are wire tokens; GS labels/options travel as labels/plain text.
+function islandRequest(question) {
+  const wanted = Number.isSafeInteger(question.timeout) && question.timeout > 0 ? question.timeout : DEFAULT_TIMEOUT_MS;
+  const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, wanted));
+  const title = clean(question.title, 500) || 'Gentle Shell question';
+  if (question.kind === 'confirm') {
+    const text = clean(question.message ? `${question.title}: ${question.message}` : question.title, 500) || title;
+    return { kind: 'question', text, allowFreeText: false, timeoutMs,
+      options: [{ value: 'allow', label: 'Allow', description: 'Allow in Gentle Shell' },
+        { value: 'deny', label: 'Deny', description: 'Refuse in Gentle Shell' }] };
+  }
+  if (question.kind === 'select' || question.kind === 'permission') {
+    if (question.options.length >= 2 && question.options.length <= 4) {
+      return { kind: 'question', text: title, allowFreeText: false, timeoutMs,
+        options: question.options.map((option, index) => ({ value: `opt-${index}`,
+          label: clean(option, 60) || `Option ${index + 1}`, description: '' })) };
+    }
+    const listed = question.options.map((option, index) => `${index + 1}. ${clean(option, 40)}`).join(' ');
+    return { kind: 'question', text: clean(`${title} — ${listed}`, 500) || title, options: [], allowFreeText: true, timeoutMs };
+  }
+  return { kind: 'question', text: title, options: [], allowFreeText: true, timeoutMs };
+}
+
+class GsProducer {
+  constructor({ web, island, clock, log = () => {}, readTimeoutMs } = {}) {
+    Object.assign(this, { web, island, clock, log });
+    this.answerHandlers = [];
+    this.sessions = new Map();
+    this.queue = [];
+    this.inflight = null;
+    this.stopped = false;
+    this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), handlers: {
+      sessionWaiting: entry => this.onSessionWaiting(entry),
+      sessionGone: entry => this.onSessionGone(entry),
+      question: (entry, question) => this.onQuestion(entry, question),
+      questionGone: (entry, id) => this.onQuestionGone(entry, id),
+    } });
+  }
+  // T2 hook: the answer is handed here only; T3 will post it to Gentle Shell.
+  onAnswer(handler) { if (typeof handler === 'function') this.answerHandlers.push(handler); return this; }
+  start() { if (!this.stopped) this.source.start(); }
+  stop() {
+    this.stopped = true;
+    this.source.stop();
+    this.queue = [];
+    if (this.inflight) { const ask = this.inflight; this.inflight = null; ask.state = 'cancelled'; ask.cancel?.('cancelled'); }
+    this.sessions.clear();
+  }
+  note(message) { this.log(message); }
+  displayOf(entry) {
+    return displayFields(typeof entry.cwd === 'string' ? entry.cwd : '', AGENT, entry.projectName ?? 'Gentle Shell');
+  }
+
+  onSessionWaiting(entry) {
+    let record = this.sessions.get(entry.key);
+    if (!record) {
+      record = {
+        info: entry, noticeSent: false, scope: scopeOf(entry), display: this.displayOf(entry), asked: new Map(),
+        detail: clean([entry.machineName ?? entry.machine, entry.projectName ?? entry.title ?? entry.session].filter(Boolean).join(' · '), 200) || 'Gentle Shell',
+      };
+      this.sessions.set(entry.key, record);
+    }
+    record.info = entry;
+    if (record.noticeSent) return;
+    record.noticeSent = true;
+    sendNotice({ ...this.island, clock: this.clock, kind: 'attention', project: record.scope.project,
+      sessionId: record.scope.sessionId, title: ATTENTION_TITLE, detail: record.detail, display: record.display })
+      .then(result => { if (result.status === 'unavailable') this.note('island unavailable for notice'); });
+  }
+
+  onSessionGone(entry) {
+    const record = this.sessions.get(entry.key);
+    if (!record) return;
+    this.sessions.delete(entry.key);
+    this.cancelSession(entry.key);
+    if (!record.noticeSent) return;
+    sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
+      project: record.scope.project, sessionId: record.scope.sessionId })
+      .then(result => { if (result.status === 'unavailable') this.note('island unavailable for notice'); });
+  }
+
+  onQuestion(entry, question) {
+    const record = this.sessions.get(entry.key);
+    if (!record || record.asked.has(question.id)) return; // one question per (session, id)
+    const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
+      request: islandRequest(question), state: 'queued', cancel: undefined };
+    record.asked.set(question.id, ask);
+    this.queue.push(ask);
+    this.pump();
+  }
+
+  onQuestionGone(entry, id) {
+    const ask = this.sessions.get(entry.key)?.asked.get(id);
+    if (!ask) return;
+    this.sessions.get(entry.key).asked.delete(id);
+    if (ask.state === 'queued') { ask.state = 'cancelled'; return; }
+    if (ask.state === 'inflight' && this.inflight === ask) {
+      ask.state = 'cancelled';
+      this.inflight = null;
+      ask.cancel?.('cancelled');
+      this.pump();
+    }
+  }
+
+  cancelSession(key) {
+    this.queue = this.queue.filter(ask => { if (ask.key !== key) return true; ask.state = 'cancelled'; return false; });
+    if (this.inflight && this.inflight.key === key) {
+      const ask = this.inflight;
+      ask.state = 'cancelled';
+      this.inflight = null;
+      ask.cancel?.('cancelled');
+      this.pump();
+    }
+  }
+
+  // The island keeps ONE active question slot: one ask in flight, the rest wait in order (no busy storm).
+  pump() {
+    if (this.stopped || this.inflight) return;
+    let ask;
+    while ((ask = this.queue.shift()) && ask.state !== 'queued') { /* skip cancelled entries */ }
+    if (!ask) return;
+    ask.state = 'inflight';
+    this.inflight = ask;
+    const handle = askQuestion({ ...this.island, clock: this.clock, project: ask.scope.project,
+      sessionId: ask.scope.sessionId, request: ask.request, display: ask.display });
+    ask.cancel = handle.cancel;
+    handle.promise.then(result => this.onAskResult(ask, result));
+  }
+
+  onAskResult(ask, result) {
+    if (this.inflight === ask) this.inflight = null;
+    if (ask.state === 'queued' || ask.state === 'inflight') ask.state = 'done';
+    if (result.status === 'answered') {
+      const payload = this.answerPayload(ask, result.answer);
+      for (const handler of this.answerHandlers) { try { handler(payload); } catch { /* observer only */ } }
+    } else if (['unavailable', 'unsupported_receiver', 'protocol_error', 'busy'].includes(result.status)) {
+      this.note(`question ${result.status}`);
+    }
+    this.pump();
+  }
+
+  answerPayload(ask, answer) {
+    const question = ask.question;
+    const base = { machine: question.machine, session: question.session, id: question.id,
+      kind: question.kind, method: question.method, title: question.title, options: question.options };
+    if (answer.type === 'text') return { ...base, answer: { type: 'text', text: answer.text } };
+    if (question.kind === 'confirm') return { ...base, answer: { type: 'option', value: answer.value, confirmed: answer.value === 'allow' } };
+    const index = Number(answer.value.slice(4));
+    return { ...base, answer: { type: 'option', value: question.options[index], index } };
+  }
+}
+
+module.exports = { GsProducer, islandRequest, scopeOf };

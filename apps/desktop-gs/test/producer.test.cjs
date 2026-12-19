@@ -1,0 +1,230 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { GsProducer } = require('../src/producer.cjs');
+const { resolveWebConfig } = require('../src/config.cjs');
+const { fakeGs } = require('./fake-gs.cjs');
+const { fakeReceiver } = require('./fake-receiver.cjs');
+const { UUID4, sortedKeys, tick, waitFor, fakeClock } = require('./helpers.cjs');
+
+const PREFIX = '0123456789abcdef'.repeat(4);
+const MACHINE_ID = 'this', MACHINE_NAME = 'alvaro-ai', SESSION = '6ccc4a5fe9c9a3d4', KEY = `${MACHINE_ID}/${SESSION}`;
+const Q1 = 'f8a1f976-7e9d-45e2-bbd0-7203027277c6';
+
+function cwdFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'koda-gs-cwd-'));
+  const cwd = path.join(root, 'workspace');
+  fs.mkdirSync(cwd);
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return cwd;
+}
+const sessionPayload = (cwd, state = 'waiting') => ({ id: SESSION, title: 'workspace', cwd, state, since: 1797602619919, error: null, restored: false });
+const machinesPayload = (cwd, state = 'waiting') => [{ id: MACHINE_ID, name: MACHINE_NAME, os: 'linux', host: true, status: 'connected',
+  lastSeen: 1797602619465, sessions: [sessionPayload(cwd, state)] }];
+const dialog = (id, method, extra = {}) => ({ type: 'extension_ui_request', id, method, title: 'T', ...extra });
+
+async function startProducer(t, { forbid = false, refuseQuestions = false } = {}) {
+  const gs = await fakeGs(t, { prefix: PREFIX, forbid });
+  const receiver = await fakeReceiver(t, { refuseQuestions });
+  const fake = fakeClock();
+  const logs = [];
+  const producer = new GsProducer({
+    web: resolveWebConfig({ KODA_GS_WEB_URL: gs.baseUrl }),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) },
+    clock: fake.clock, log: line => logs.push(line),
+  });
+  const answers = [];
+  producer.onAnswer(payload => answers.push(payload));
+  t.after(() => producer.stop());
+  producer.start();
+  await waitFor(() => gs.eventsConnections() === 1);
+  return { gs, receiver, fake, logs, producer, answers };
+}
+
+test('waiting session: exact attention frame, session SSE question, answer hook, resolved, attention_clear; GS only sees GETs', async t => {
+  const cwd = cwdFixture(t);
+  const project = createHash('sha256').update(fs.realpathSync(cwd)).digest('hex');
+  const sessionId = `this-${SESSION}`;
+  const { gs, receiver, answers } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  const attention = await attentionPromise;
+  assert.deepEqual(sortedKeys(attention), ['agent', 'at', 'detail', 'id', 'project', 'projectName', 'sessionId', 'title', 'type', 'v']);
+  assert.equal(attention.v, 1); assert.equal(attention.type, 'attention');
+  assert.equal(attention.project, project); assert.equal(attention.sessionId, sessionId);
+  assert.equal(attention.title, 'Gentle Shell te necesita');
+  assert.equal(attention.detail, 'alvaro-ai · workspace');
+  assert.equal(attention.projectName, 'workspace'); assert.equal(attention.agent, 'gentle-shell');
+  assert.match(attention.id, UUID4);
+  assert.deepEqual(sortedKeys(receiver.frames[0]), ['at', 'project', 'sessionId', 'type', 'v']);
+  assert.equal(receiver.frames[0].type, 'hello'); assert.equal(receiver.frames[0].project, project);
+  assert.equal(receiver.frames[0].sessionId, sessionId);
+
+  const [sessionRequest] = await waitFor(() => gs.sessionRequests().length ? gs.sessionRequests() : null);
+  assert.equal(sessionRequest.url, `/${PREFIX}/api/session?machine=this&session=${SESSION}`);
+  assert.equal(sessionRequest.host, `127.0.0.1:${gs.port}`);
+  assert.match(sessionRequest.accept, /text\/event-stream/);
+  await waitFor(() => gs.hasSession(KEY));
+
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'snapshot', { messages: [{ private: 'never forwarded' }], state: { isStreaming: false },
+    questions: [dialog(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] })] });
+  const question = await questionPromise;
+  assert.deepEqual(sortedKeys(question), ['agent', 'allowFreeText', 'at', 'expiresAt', 'id', 'kind', 'options', 'project',
+    'projectName', 'questionVersion', 'sessionId', 'text', 'type', 'v']);
+  assert.equal(question.v, 1); assert.equal(question.type, 'question'); assert.equal(question.questionVersion, 1);
+  assert.equal(question.project, project); assert.equal(question.sessionId, sessionId);
+  assert.equal(question.kind, 'question'); assert.equal(question.text, 'Choose a color');
+  assert.deepEqual(question.options, [{ value: 'opt-0', label: 'Alpha', description: '' },
+    { value: 'opt-1', label: 'Beta', description: '' }, { value: 'opt-2', label: 'Gamma', description: '' }]);
+  assert.equal(question.allowFreeText, false);
+  assert.equal(question.expiresAt - question.at, 300000);
+  assert.equal(question.projectName, 'workspace'); assert.equal(question.agent, 'gentle-shell');
+  assert.match(question.id, UUID4);
+  assert.deepEqual(receiver.frames.map(frame => frame.type), ['hello', 'attention', 'hello', 'questions_hello', 'question']);
+
+  const resolvedPromise = receiver.next('question_resolved');
+  receiver.answer(question, { type: 'option', value: 'opt-1' });
+  const resolved = await resolvedPromise;
+  assert.deepEqual(sortedKeys(resolved), ['at', 'id', 'project', 'questionVersion', 'sessionId', 'status', 'type', 'v']);
+  assert.equal(resolved.status, 'answered'); assert.equal(resolved.id, question.id);
+  await waitFor(() => answers.length === 1);
+  assert.deepEqual(answers[0], { machine: 'this', session: SESSION, id: Q1, kind: 'select', method: 'select',
+    title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'], answer: { type: 'option', value: 'Beta', index: 1 } });
+
+  const framesBefore = receiver.frames.length;
+  gs.session(MACHINE_ID, SESSION, 'resolved', { id: Q1 });
+  await tick(40);
+  assert.equal(receiver.frames.length, framesBefore, 'nothing more is sent for an already answered question');
+
+  const clearPromise = receiver.next('attention_clear');
+  gs.machines(machinesPayload(cwd, 'idle'));
+  const clear = await clearPromise;
+  assert.deepEqual(sortedKeys(clear), ['at', 'project', 'sessionId', 'type', 'v']);
+  assert.equal(clear.type, 'attention_clear'); assert.equal(clear.project, project); assert.equal(clear.sessionId, sessionId);
+  await waitFor(() => !gs.hasSession(KEY));
+  assert.deepEqual(gs.requests.map(request => request.method), ['GET', 'GET']);
+  assert.equal(gs.requests.every(request => request.host === `127.0.0.1:${gs.port}`), true);
+});
+
+test('records: notify ignored; input/confirm/permission-select mapped; resolved cancels in-flight; ended clears and stays closed', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, answers, logs } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('n1', 'notify', { message: 'hi' }));
+  gs.session(MACHINE_ID, SESSION, 'record', { type: 'message', id: 'm1', role: 'assistant' });
+  await tick(50);
+  assert.equal(receiver.count('question'), 0);
+
+  const inputPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('in-1', 'input', { title: 'Your name' }));
+  const input = await inputPromise;
+  assert.equal(input.text, 'Your name'); assert.deepEqual(input.options, []); assert.equal(input.allowFreeText, true);
+
+  const cancelPromise = receiver.next('question_cancel');
+  gs.session(MACHINE_ID, SESSION, 'resolved', { id: 'in-1' });
+  const cancel = await cancelPromise;
+  assert.deepEqual(sortedKeys(cancel), ['at', 'id', 'project', 'questionVersion', 'reason', 'sessionId', 'type', 'v']);
+  assert.equal(cancel.reason, 'cancelled'); assert.equal(cancel.id, input.id);
+  await waitFor(() => receiver.clients.size === 0);
+
+  const confirmPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('c-1', 'confirm', { title: 'Allow access outside the session worktree?' }));
+  const confirm = await confirmPromise;
+  assert.equal(confirm.text, 'Allow access outside the session worktree?');
+  assert.deepEqual(confirm.options, [{ value: 'allow', label: 'Allow', description: 'Allow in Gentle Shell' },
+    { value: 'deny', label: 'Deny', description: 'Refuse in Gentle Shell' }]);
+  assert.equal(confirm.allowFreeText, false);
+  receiver.answer(confirm, { type: 'option', value: 'allow' });
+  await waitFor(() => answers.length === 1);
+  assert.deepEqual(answers[0], { machine: 'this', session: SESSION, id: 'c-1', kind: 'confirm', method: 'confirm',
+    title: 'Allow access outside the session worktree?', options: [], answer: { type: 'option', value: 'allow', confirmed: true } });
+
+  const permissionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('s-1', 'select', { title: 'Run command?',
+    options: ['Allow once', 'Allow for this session', 'Always allow', 'Deny'] }));
+  const permission = await permissionPromise;
+  assert.deepEqual(permission.options.map(option => option.value), ['opt-0', 'opt-1', 'opt-2', 'opt-3']);
+  assert.deepEqual(permission.options.map(option => option.label), ['Allow once', 'Allow for this session', 'Always allow', 'Deny']);
+  receiver.answer(permission, { type: 'option', value: 'opt-3' });
+  await waitFor(() => answers.length === 2);
+  assert.deepEqual(answers[1], { machine: 'this', session: SESSION, id: 's-1', kind: 'permission', method: 'select', title: 'Run command?',
+    options: ['Allow once', 'Allow for this session', 'Always allow', 'Deny'], answer: { type: 'option', value: 'Deny', index: 3 } });
+
+  const lastQuestionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('in-2', 'input', { title: 'Second' }));
+  const lastQuestion = await lastQuestionPromise;
+  const endedCancelPromise = receiver.next('question_cancel');
+  const clearPromise = receiver.next('attention_clear');
+  gs.session(MACHINE_ID, SESSION, 'ended', { reason: 'closed' });
+  assert.equal((await endedCancelPromise).id, lastQuestion.id);
+  await clearPromise;
+  await waitFor(() => !gs.hasSession(KEY));
+  await waitFor(() => receiver.clients.size === 0);
+  const sessionRequests = gs.sessionRequests().length;
+  await tick(60);
+  assert.equal(gs.sessionRequests().length, sessionRequests, 'no resubscribe after ended');
+  assert.equal(logs.some(line => line.includes(PREFIX)), false);
+});
+
+test('reconnect: one attention and one question per (session, id); a fresh snapshot adds only new questions, queued behind the active one', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, fake } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'snapshot', { questions: [dialog(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] })] });
+  const q1 = await questionPromise;
+
+  gs.closeEvents();
+  gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => fake.pendingMs().filter(ms => ms === 1000).length >= 2);
+  while (fake.fire(1000)) await tick(5);
+  await waitFor(() => gs.eventsConnections() === 2 && gs.sessionRequests().length === 2);
+  await waitFor(() => gs.hasSession(KEY));
+
+  gs.machines(machinesPayload(cwd));
+  await tick(50);
+  assert.equal(receiver.count('attention'), 1, 'no duplicate attention after reconnect');
+
+  gs.session(MACHINE_ID, SESSION, 'snapshot', { questions: [dialog(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] }),
+    dialog('q-2', 'input', { title: 'Second question' })] });
+  await tick(70);
+  assert.equal(receiver.count('question'), 1, 'Q1 is not asked twice and Q2 waits for the single island slot');
+  assert.equal(receiver.frames.find(frame => frame.type === 'question').id, q1.id);
+
+  const cancelPromise = receiver.next('question_cancel');
+  const q2Promise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'resolved', { id: Q1 });
+  assert.equal((await cancelPromise).id, q1.id);
+  const q2 = await q2Promise;
+  assert.equal(q2.text, 'Second question');
+  const ids = receiver.frames.filter(frame => frame.type === 'question').map(frame => frame.id);
+  assert.equal(ids.length, 2); assert.equal(new Set(ids).size, 2);
+  assert.equal(gs.requests.every(request => request.method === 'GET'), true);
+});
+
+test('island without the QP/1 question lane: attention still lands, question dropped with a fixed diagnostic', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver, logs, answers } = await startProducer(t, { refuseQuestions: true });
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attentionPromise;
+  await waitFor(() => gs.hasSession(KEY));
+  gs.session(MACHINE_ID, SESSION, 'record', dialog('in-1', 'input', { title: 'Name' }));
+  await waitFor(() => logs.some(line => /question unsupported_receiver/.test(line)));
+  assert.equal(answers.length, 0);
+  assert.equal(receiver.count('question'), 0);
+  assert.equal(gs.requests.every(request => request.method === 'GET'), true);
+  assert.equal(logs.some(line => line.includes(PREFIX)), false);
+});
