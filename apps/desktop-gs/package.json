@@ -1,0 +1,9 @@
+{
+  "name": "koda-desktop-gs",
+  "version": "0.2.2",
+  "private": true,
+  "description": "Gentle Shell local source producer for the Koda island; no runtime dependencies",
+  "scripts": {
+    "test": "node --test test/*.test.cjs"
+  }
+}
