@@ -582,6 +582,18 @@ mod round_trip {
         }
     }
 
+    /// The fake daemon forwards every line it read on its own thread: an instant `try_iter` after the view folded can
+    /// run before that thread forwarded what the client already wrote. Wait (bounded) until the wanted lines arrive.
+    fn lines_until(rx: &std::sync::mpsc::Receiver<String>, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut lines: Vec<String> = Vec::new();
+        loop {
+            lines.extend(rx.try_iter());
+            if done(&lines) || Instant::now() >= deadline { return lines; }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// A fake daemon: reads LF frames, answers the scripted sequence, and records
     /// every line it received so the test can assert what actually traveled.
     fn fake_daemon(listener: UnixListener, received: std::sync::mpsc::Sender<String>) {
@@ -738,7 +750,9 @@ mod round_trip {
         // the agent status the `ready` frame carried folded as well
         assert_eq!(v["agent"]["status"], json!("ready"));
         // connect requested the newest history AND the agent status
-        let lines: Vec<String> = rx.try_iter().collect();
+        let lines = lines_until(&rx, |ls| {
+            ls.iter().any(|l| l.contains("\"type\":\"get_history\"")) && ls.iter().any(|l| l.contains("\"type\":\"status\""))
+        });
         assert!(lines.iter().any(|l| l.contains("\"type\":\"get_history\"")), "{lines:?}");
         assert!(lines.iter().any(|l| l.contains("\"type\":\"status\"")), "status is requested on connect: {lines:?}");
         conn.close();
