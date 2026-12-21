@@ -2,11 +2,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const http = require('node:http');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { GsAnswerer, buildRequest, POST_TIMEOUT_MS } = require('../src/answer.cjs');
 const { GsProducer } = require('../src/producer.cjs');
-const { resolveWebConfig } = require('../src/config.cjs');
+const { resolveWebConfig, refreshWeb } = require('../src/config.cjs');
 const { fakeGs } = require('./fake-gs.cjs');
 const { fakeReceiver } = require('./fake-receiver.cjs');
 const { fakeClock, waitFor, tick } = require('./helpers.cjs');
@@ -190,6 +192,87 @@ test('deadline: an answer handed over after the dialog timeout is not posted at 
   assert.match(logs[0], /after the dialog expired/);
 });
 
+test('deadline: an answer that expires while the refresh is awaited is never posted', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), web = webOf(gs);
+  let now = 1000;
+  const clock = { now: () => now, setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: id => clearTimeout(id) };
+  const refresh = async () => { await tick(20); now = 9000; return web; };
+  const outcome = await new GsAnswerer({ web, clock, refresh }).handle(payload(), { deadline: 5000 });
+  assert.deepEqual(outcome, { status: 'expired' });
+  assert.equal(gs.requests.length, 0, 'no POST or GET after the dialog expired during the refresh');
+});
+
+test('indeterminate POST + failed probe: recovery snapshot GET before any new POST, retry limit holds', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), web = webOf(gs);
+  gs.setQuestions(MACHINE_ID, SESSION, [selectDialog()]);
+  gs.script(ANSWER, [1, 2, 3].map(() => ({ status: 502, apply: false })));
+  let probes = 0;
+  const done = new GsAnswerer({ web, clock: fake.clock, refresh: () => (++probes === 2 ? null : web) }).handle(payload());
+  await waitFor(() => fake.pending().length === 1); fake.fire(1000);
+  await waitFor(() => gs.sessionRequests().length === 1 && fake.pending().length === 1);
+  assert.equal(gs.posts.length, 1, 'recovery GET before any new POST');
+  for (const delay of [1000, 2000]) { await waitFor(() => fake.pending().length === 1); fake.fire(delay); }
+  assert.deepEqual(await done, { status: 'unknown' });
+  assert.equal(gs.posts.length, 3); assert.equal(gs.sessionRequests().length, 3);
+});
+
+async function imposterOn(t, port) {
+  const seen = [];
+  const server = http.createServer((req, res) => { seen.push(req.url); res.writeHead(404); res.end(); });
+  await new Promise(r => server.listen(port, '127.0.0.1', r));
+  t.after(() => new Promise(r => server.close(r)));
+  return seen;
+}
+
+test('refresh before every request: an imposter never gets the prefix, GET or retry POST; a restarted GS gets nothing', async t => {
+  const gs1 = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), logs = [];
+  const web = webOf(gs1); let calls = 0, back = false, target = gs1;
+  const refresh = () => { calls += 1; if (calls > 1 && !back) return null; Object.assign(web, webOf(target)); return web; };
+  gs1.setQuestions(MACHINE_ID, SESSION, [selectDialog()]);
+  gs1.script(ANSWER, [{ status: 502, body: { error: 'the machine did not answer' }, apply: false }]);
+  const done = new GsAnswerer({ web, clock: fake.clock, log: line => logs.push(line), refresh }).handle(payload());
+  await waitFor(() => gs1.posts.length === 1);
+  await gs1.stop(); const seen = await imposterOn(t, gs1.port);
+  await waitFor(() => fake.pendingMs().includes(1000));
+  fake.fire(1000); await waitFor(() => fake.pendingMs().includes(2000));
+  assert.equal(gs1.sessionRequests().length, 0, 'no recovery GET while the probe fails');
+  const gs2 = await fakeGs(t, { prefix: PREFIX }); target = gs2; back = true;
+  fake.fire(2000);
+  assert.deepEqual(await done, { status: 'refused' });
+  assert.equal(gs1.posts.length, 1, 'the retry POST never went to the old port');
+  assert.equal(gs2.requests.length, 0, 'a pending answer is never sent to a restarted Gentle Shell');
+  assert.deepEqual(seen, [], 'the imposter never received the prefix or the answer body');
+  assert.match(logs.at(-1), /new server instance/);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('transient probe failure: nothing is sent while the probe fails, the answer is delivered, not dropped', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), fake = fakeClock(), logs = [];
+  const web = webOf(gs); let probes = 0;
+  const refresh = () => (++probes < 3 ? null : web);
+  const done = new GsAnswerer({ web, clock: fake.clock, log: line => logs.push(line), refresh }).handle(payload());
+  await waitFor(() => fake.pendingMs().includes(1000));
+  assert.equal(gs.posts.length, 0, 'no POST while the probe fails');
+  fake.fire(1000); await waitFor(() => fake.pendingMs().includes(2000));
+  assert.equal(gs.posts.length, 0);
+  fake.fire(2000);
+  assert.deepEqual(await done, { status: 'applied' });
+  assert.equal(gs.posts.length, 1);
+  assert.match(logs[0], /not running; not sent yet/);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('probe failures stop at the dialog deadline: expired, nothing sent', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), logs = [], timers = []; let now = 0;
+  const clock = { now: () => now, setTimer: (fn, ms) => timers.push({ fn, ms }), clearTimer: () => {} };
+  const done = new GsAnswerer({ web: webOf(gs), clock, log: line => logs.push(line), refresh: () => null }).handle(payload(), { deadline: 2500 });
+  await waitFor(() => timers.length === 1); now = 1000; timers.shift().fn();
+  await waitFor(() => timers.length === 1); now = 2500; timers.shift().fn();
+  assert.deepEqual(await done, { status: 'expired' });
+  assert.equal(gs.posts.length, 0);
+  assert.match(logs.at(-1), /expired/);
+});
+
 function cwdFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'koda-gs-answer-cwd-'));
   const cwd = path.join(root, 'workspace');
@@ -218,6 +301,168 @@ async function wire(t, { questions, script }) {
   await attentionPromise;
   return { gs, receiver, fake, logs, cwd };
 }
+
+async function stateDirFor(t, port) {
+  const base = fs.existsSync('/run/user/1000') ? '/run/user/1000' : os.tmpdir();
+  const root = fs.mkdtempSync(path.join(base, 'koda-gs-answer-state-'));
+  const dir = path.join(root, 'gentle-shell-server'), sock = path.join(dir, 'server.sock');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'web-prefix'), PREFIX + '\n'); fs.chmodSync(path.join(dir, 'web-prefix'), 0o600);
+  const state = { root, write: next => fs.writeFileSync(path.join(dir, 'web.json'), JSON.stringify({ enabled: true, port: next })),
+    listen: async () => { state.server = net.createServer(s => s.destroy()); await new Promise(r => state.server.listen(sock, r)); },
+    unlisten: async () => { const server = state.server; state.server = undefined; if (server) await new Promise(r => server.close(r)); } };
+  state.write(port); await state.listen();
+  t.after(async () => { await state.unlisten(); fs.rmSync(root, { recursive: true, force: true }); });
+  return state;
+}
+
+test('state dir: a record on an old draining session stream keeps that stream identity; answer refused, replacement gets nothing', async t => {
+  const gs1 = await fakeGs(t, { prefix: PREFIX }), receiver = await fakeReceiver(t), fake = fakeClock(), logs = [];
+  const state = await stateDirFor(t, gs1.port), env = { XDG_STATE_HOME: state.root };
+  const web = resolveWebConfig(env), refresh = () => refreshWeb(web, env);
+  const cwd = cwdFixture(t), key = `${MACHINE_ID}/${SESSION}`;
+  const producer = new GsProducer({ web, refresh, clock: fake.clock, log: line => logs.push(line),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) } });
+  const answerer = new GsAnswerer({ web, refresh, clock: fake.clock, log: line => logs.push(line) });
+  producer.onAnswer((p, meta) => answerer.handle(p, meta));
+  t.after(() => producer.stop());
+  producer.start();
+  await waitFor(() => gs1.hasEvents());
+  const attention = receiver.next('attention');
+  gs1.machines(machinesPayload(cwd));
+  await attention;
+  await waitFor(() => gs1.hasSession(key));
+  // A replacement server publishes its state while the old session SSE is still draining.
+  const gs2 = await fakeGs(t, { prefix: PREFIX });
+  await state.unlisten(); state.write(gs2.port); await state.listen();
+  gs1.closeEvents();
+  await waitFor(() => fake.pendingMs().includes(1000)); assert.equal(fake.fire(1000), true);
+  await waitFor(() => gs2.eventsConnections() === 1);
+  const question = receiver.next('question');
+  gs1.session(MACHINE_ID, SESSION, 'record', dialogOf('in-old', 'input', { title: 'Old stream' }));
+  const asked = await question;
+  receiver.answer(asked, { type: 'text', text: 'old-secret' });
+  await waitFor(() => logs.some(line => /refused/.test(line)));
+  await tick(60);
+  assert.equal(gs2.posts.length, 0, 'the replacement server never receives the old dialog answer');
+  assert.equal(gs1.posts.length, 0);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+  assert.equal(logs.join('\n').includes('old-secret'), false);
+});
+
+async function stateWire(t, gs) {
+  const receiver = await fakeReceiver(t), fake = fakeClock(), logs = [], cwd = cwdFixture(t), key = `${MACHINE_ID}/${SESSION}`;
+  const state = await stateDirFor(t, gs.port), env = { XDG_STATE_HOME: state.root };
+  const web = resolveWebConfig(env), refresh = () => refreshWeb(web, env);
+  const producer = new GsProducer({ web, refresh, clock: fake.clock, log: line => logs.push(line),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) } });
+  const answerer = new GsAnswerer({ web, refresh, clock: fake.clock, log: line => logs.push(line) });
+  producer.onAnswer((p, meta) => answerer.handle(p, meta));
+  t.after(() => producer.stop());
+  producer.start();
+  await waitFor(() => gs.hasEvents());
+  const attention = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  await attention;
+  await waitFor(() => gs.hasSession(key));
+  return { state, receiver, fake, logs };
+}
+
+test('state dir: a transiently dropped session stream does not refuse an answer while the same server identity is live', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), { receiver, fake, logs } = await stateWire(t, gs);
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  // The session SSE drops transiently while Gentle Shell stays up on the same state-dir identity.
+  gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => fake.pendingMs().includes(1000));
+  receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => gs.posts.length === 1);
+  assert.deepEqual(gs.posts[0].body, { machine: MACHINE_ID, session: SESSION, id: Q1, value: 'Beta' });
+  assert.equal(logs.some(line => /refused/.test(line)), false);
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('state dir: a dropped session stream never delivers to a restarted Gentle Shell (new identity)', async t => {
+  const gs1 = await fakeGs(t, { prefix: PREFIX }), { state, receiver, fake, logs } = await stateWire(t, gs1);
+  const questionPromise = receiver.next('question');
+  gs1.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  gs1.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => fake.pendingMs().includes(1000));
+  // Gentle Shell restarts and publishes a new state-dir identity (new port).
+  await gs1.stop();
+  const gs2 = await fakeGs(t, { prefix: PREFIX });
+  state.write(gs2.port);
+  receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => logs.some(line => /new server instance/.test(line)));
+  await tick(60);
+  assert.equal(gs1.posts.length, 0);
+  assert.equal(gs2.posts.length, 0, 'the restarted server receives no POST, GET or retry');
+  assert.equal(logs.join('\n').includes(PREFIX), false);
+});
+
+test('explicit URL: a dropped session stream refuses the answer (stream liveness is the only instance proof)', async t => {
+  const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
+  await waitFor(() => w.gs.hasSession(key));
+  const questionPromise = w.receiver.next('question');
+  w.gs.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  w.gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => w.fake.pendingMs().includes(1000));
+  w.receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => w.logs.some(line => /refused/.test(line)));
+  await tick(60);
+  assert.equal(w.gs.posts.length, 0, 'the answer is not sent once the stream that carried the dialog is gone');
+  assert.match(w.logs.join('\n'), /session stream that carried the dialog dropped or reconnected/);
+  assert.equal(w.logs.join('\n').includes(PREFIX), false);
+});
+
+test('explicit URL: GS exits with an open input dialog and an imposter takes the port -> answer refused, imposter receives nothing', async t => {
+  const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
+  await waitFor(() => w.gs.hasSession(key));
+  const questionPromise = w.receiver.next('question');
+  w.gs.session(MACHINE_ID, SESSION, 'record', dialogOf('in-e', 'input', { title: 'Your name' }));
+  const question = await questionPromise;
+  await w.gs.stop();
+  const seen = await imposterOn(t, w.gs.port);
+  await waitFor(() => w.fake.pendingMs().filter(ms => ms === 1000).length >= 2);
+  w.receiver.answer(question, { type: 'text', text: 'port-secret' });
+  await waitFor(() => w.logs.some(line => /refused/.test(line)));
+  await tick(60);
+  assert.deepEqual(seen, [], 'the process that took the port received nothing');
+  assert.equal(w.logs.join('\n').includes(PREFIX), false);
+  assert.equal(w.logs.join('\n').includes('port-secret'), false);
+});
+
+test('stream reconnects to the same live server: the dialog seen again under the new epoch can be answered', async t => {
+  const w = await wire(t, {}), key = `${MACHINE_ID}/${SESSION}`;
+  await waitFor(() => w.gs.hasSession(key));
+  w.gs.setQuestions(MACHINE_ID, SESSION, [selectDialog()]);
+  const questionPromise = w.receiver.next('question');
+  w.gs.session(MACHINE_ID, SESSION, 'record', selectDialog());
+  const question = await questionPromise;
+  w.gs.closeSession(MACHINE_ID, SESSION);
+  await waitFor(() => w.fake.pendingMs().includes(1000)); assert.equal(w.fake.fire(1000), true);
+  await waitFor(() => w.gs.sessionRequests().length === 2 && w.gs.hasSession(key));
+  await tick(40);
+  w.receiver.answer(question, { type: 'option', value: 'opt-1' });
+  await waitFor(() => w.gs.posts.length === 1);
+  assert.deepEqual(w.gs.posts[0].body, { machine: MACHINE_ID, session: SESSION, id: Q1, value: 'Beta' });
+  assert.equal(w.logs.join('\n').includes(PREFIX), false);
+});
+
+test('restarted Gentle Shell (new identity, same or new port) never receives the pending answer', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), web = webOf(gs), logs = [];
+  for (const next of ['state:47990:ino2:2', 'state:47991:ino2:2']) {
+    const answerer = new GsAnswerer({ web, clock: fakeClock().clock, log: line => logs.push(line),
+      refresh: () => ({ ...web, identity: next }) });
+    const outcome = await answerer.handle(payload(), { identity: 'state:47990:ino1:1' });
+    assert.deepEqual(outcome, { status: 'refused' });
+    assert.equal(gs.requests.length, 0, 'the restarted server receives no POST, GET or retry');
+  }
+  assert.equal(logs.length, 2); assert.equal(logs.join('\n').includes(PREFIX), false);
+});
 
 test('island select answer posts the exact option to /api/answer; confirm allow posts /api/approve; island cancel posts cancelled:true', async t => {
   const w = await wire(t, { questions: [dialogOf(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] })] });

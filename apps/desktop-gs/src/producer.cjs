@@ -13,7 +13,7 @@ const { displayFields, sessionToken } = require('../../desktop-harness/src/ident
 
 const AGENT = 'gentle-shell';
 const ATTENTION_TITLE = 'Gentle Shell te necesita';
-const DEFAULT_TIMEOUT_MS = 300000, MIN_TIMEOUT_MS = 30000, MAX_TIMEOUT_MS = 900000;
+const DEFAULT_TIMEOUT_MS = 300000, MIN_TIMEOUT_MS = 30000, MAX_TIMEOUT_MS = 900000, MAX_PENDING_CLEARS = 256;
 const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
 
 const clean = (value, max) => {
@@ -21,6 +21,26 @@ const clean = (value, max) => {
   const chars = [...text];
   return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : text;
 };
+// Middle truncation keeps the tail, where options sharing a long prefix usually differ.
+const middle = (value, max) => {
+  const chars = [...String(value ?? '').replace(CONTROL, ' ').replace(/\s+/g, ' ').trim()];
+  if (chars.length <= max) return chars.join('');
+  const head = Math.floor(max / 3);
+  return chars.slice(0, head).join('') + '…' + chars.slice(chars.length - (max - head - 1)).join('');
+};
+// Island labels for a 2..4 option select: truncated labels never collide (options that look identical
+// while posting different values) - keep the distinguishing tail; options whose visible text still
+// cannot be told apart (no ordinal suffix: an index does not tell grants apart) give null, so the
+// question is not offered on the island and is left to Gentle Shell.
+function optionLabels(options) {
+  const unique = list => new Set(list).size === list.length;
+  const fallback = index => `Option ${index + 1}`;
+  const plain = options.map((option, index) => clean(option, 60) || fallback(index));
+  if (unique(plain)) return plain;
+  const middled = options.map((option, index) => middle(option, 60) || fallback(index));
+  if (unique(middled)) return middled;
+  return null;
+}
 // QP/1 project id: sha256 of the real cwd, else of the reported path (remote machine), else of the session key.
 const projectOf = session => {
   if (typeof session.cwd === 'string' && session.cwd.length > 0) {
@@ -45,9 +65,11 @@ function islandRequest(question) {
   }
   if (question.kind === 'select' || question.kind === 'permission') {
     if (question.options.length >= 2 && question.options.length <= 4) {
+      const labels = optionLabels(question.options);
+      if (labels === null) return null;
       return { kind: 'question', text: title, allowFreeText: false, timeoutMs,
         options: question.options.map((option, index) => ({ value: `opt-${index}`,
-          label: clean(option, 60) || `Option ${index + 1}`, description: '' })) };
+          label: labels[index], description: '' })) };
     }
     const listed = question.options.map((option, index) => `${index + 1}. ${clean(option, 40)}`).join(' ');
     return { kind: 'question', text: clean(`${title} — ${listed}`, 500) || title, options: [], allowFreeText: true, timeoutMs };
@@ -56,18 +78,19 @@ function islandRequest(question) {
 }
 
 class GsProducer {
-  constructor({ web, island, clock = { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout }, log = () => {}, readTimeoutMs } = {}) {
-    Object.assign(this, { web, island, clock, log });
+  constructor({ web, island, clock = { now: Date.now, setTimer: setTimeout, clearTimer: clearTimeout }, log = () => {}, readTimeoutMs, refresh } = {}) {
+    Object.assign(this, { web, island, clock, log, refresh });
     this.answerHandlers = [];
     this.sessions = new Map();
+    this.pendingClears = new Map();
     this.queue = [];
     this.inflight = null;
     this.cwdState = { endpoint: null, supported: true }; // R1-002: resolved socket path where cwd was refused
     this.stopped = false;
-    this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), handlers: {
+    this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), ...(refresh ? { refresh } : {}), handlers: {
       sessionWaiting: entry => this.onSessionWaiting(entry),
       sessionGone: entry => this.onSessionGone(entry),
-      question: (entry, question) => this.onQuestion(entry, question),
+      question: (entry, question, stream) => this.onQuestion(entry, question, stream),
       questionGone: (entry, id) => this.onQuestionGone(entry, id),
     } });
   }
@@ -81,6 +104,8 @@ class GsProducer {
     for (const key of this.sessions.keys()) this.cancelSession(key);
     if (this.inflight) { const ask = this.inflight; this.inflight = null; ask.state = 'cancelled'; ask.cancel?.('cancelled'); }
     this.sessions.clear();
+    for (const clear of this.pendingClears.values()) if (clear.timer !== undefined) this.clock.clearTimer(clear.timer);
+    this.pendingClears.clear();
   }
   note(message) { this.log(message); }
   displayOf(entry) {
@@ -90,6 +115,8 @@ class GsProducer {
   onSessionWaiting(entry) {
     let record = this.sessions.get(entry.key);
     if (!record) {
+      // A new waiting episode supersedes any pending clear for this key so the new attention is not cleared.
+      this.cancelClear(entry.key);
       record = {
         key: entry.key, info: entry, noticeDelivered: false, noticeAttempts: 0, noticeTimer: undefined, noticePending: false,
         scope: scopeOf(entry), display: this.displayOf(entry), asked: new Map(),
@@ -114,9 +141,7 @@ class GsProducer {
         if (result.status === 'sent') {
           record.noticeDelivered = true;
           // Ended (or stop()) while the notice was in flight: the island now holds it, so clear it exactly once.
-          if (!this.sessions.has(key)) sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
-            project: record.scope.project, sessionId: record.scope.sessionId })
-            .then(clear => { if (clear.status === 'unavailable') this.note('island unavailable for notice'); });
+          if (!this.sessions.has(key)) this.requestClear(key, record.scope);
           return;
         }
         if (result.status !== 'unavailable') return;
@@ -134,17 +159,67 @@ class GsProducer {
     this.cancelSession(entry.key);
     this.sessions.delete(entry.key);
     if (!record.noticeDelivered) return;
-    sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
-      project: record.scope.project, sessionId: record.scope.sessionId })
-      .then(result => { if (result.status === 'unavailable') this.note('island unavailable for notice'); });
+    this.requestClear(entry.key, record.scope);
   }
 
-  onQuestion(entry, question) {
+  // attention_clear for a session that stopped waiting: retried on the same 1..30 s backoff as notices until
+  // the island accepts it, dropped once the session waits again or the producer stops. One pending clear per
+  // session key, bounded to MAX_PENDING_CLEARS (oldest evicted first).
+  requestClear(key, scope) {
+    if (this.pendingClears.has(key)) return;
+    if (this.pendingClears.size >= MAX_PENDING_CLEARS) {
+      const oldest = this.pendingClears.keys().next().value;
+      const stale = this.pendingClears.get(oldest);
+      if (stale.timer !== undefined) this.clock.clearTimer(stale.timer);
+      this.pendingClears.delete(oldest);
+    }
+    const clear = { key, scope, attempts: 0, timer: undefined };
+    this.pendingClears.set(key, clear);
+    this.sendClear(clear);
+  }
+
+  sendClear(clear) {
+    if (this.pendingClears.get(clear.key) !== clear) return;
+    sendNotice({ ...this.island, clock: this.clock, kind: 'attention_clear',
+      project: clear.scope.project, sessionId: clear.scope.sessionId })
+      .then(result => {
+        if (this.pendingClears.get(clear.key) !== clear) return;
+        if (result.status !== 'unavailable') { this.pendingClears.delete(clear.key); return; }
+        this.note('island unavailable for notice');
+        if (this.stopped) { this.pendingClears.delete(clear.key); return; }
+        if (clear.timer !== undefined) return;
+        const delay = BACKOFF_MS[Math.min(clear.attempts, BACKOFF_MS.length - 1)];
+        clear.attempts += 1;
+        clear.timer = this.clock.setTimer(() => { clear.timer = undefined; this.sendClear(clear); }, delay);
+      });
+  }
+
+  cancelClear(key) {
+    const clear = this.pendingClears.get(key);
+    if (!clear) return;
+    if (clear.timer !== undefined) this.clock.clearTimer(clear.timer);
+    this.pendingClears.delete(key);
+  }
+
+  onQuestion(entry, question, stream) {
     const record = this.sessions.get(entry.key);
-    if (!record || record.asked.has(question.id)) return; // one question per (session, id)
+    if (!record) return;
+    const seen = record.asked.get(question.id);
+    if (seen) {
+      // A snapshot resync on a new connection of the SAME server instance re-binds a pending ask to the
+      // live stream epoch; a different instance never inherits the dialog.
+      if (stream && seen.stream && seen.identity === stream.identity) seen.stream = stream;
+      return; // one question per (session, id)
+    }
     if (!record.noticeDelivered) this.sendAttention(entry.key, record);
+    const request = islandRequest(question);
+    if (request === null) {
+      record.asked.set(question.id, { key: entry.key, id: question.id, state: 'done' });
+      this.note(`question ${question.id} not offered: its options cannot be told apart; answer it in Gentle Shell`);
+      return;
+    }
     const ask = { key: entry.key, id: question.id, question, scope: record.scope, display: record.display,
-      request: islandRequest(question), state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
+      identity: stream.identity, stream, request, state: 'queued', attempts: 0, timer: undefined, cancel: undefined,
       expiresAt: question.timeout === null ? null : this.clock.now() + question.timeout, expiryTimer: undefined };
     if (ask.expiresAt !== null) ask.expiryTimer = this.clock.setTimer(() => this.onQuestionExpired(ask), question.timeout);
     record.asked.set(question.id, ask);
@@ -252,7 +327,7 @@ class GsProducer {
 
   // A refusal/unknown/expired outcome drops the question silently: never an error frame, never a re-post.
   dispatch(ask, payload) {
-    const meta = ask.expiresAt === null ? {} : { deadline: ask.expiresAt };
+    const meta = { ...(ask.expiresAt === null ? {} : { deadline: ask.expiresAt }), identity: ask.identity, stream: ask.stream };
     for (const handler of this.answerHandlers) {
       try {
         const result = handler(payload, meta);

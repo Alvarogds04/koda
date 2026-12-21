@@ -2,15 +2,17 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { resolveWebConfig, parseWebUrl, stateDir } = require('../src/config.cjs');
+const { resolveWebConfig, refreshWeb, parseWebUrl, stateDir } = require('../src/config.cjs');
 const { redactText } = require('../src/redact.cjs');
 
 const PREFIX = '0123456789abcdef'.repeat(4);
 const HEX64 = /[0-9a-f]{64}/;
 function scratch(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'koda-gs-config-'));
+  const base = fs.existsSync('/run/user/1000') ? '/run/user/1000' : os.tmpdir();
+  const dir = fs.mkdtempSync(path.join(base, 'koda-gs-config-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -29,9 +31,9 @@ const noPrefix = (value, ...secrets) => {
 
 test('KODA_GS_WEB_URL: full loopback URL with prefix, Host 127.0.0.1:<port>', () => {
   assert.deepEqual(resolveWebConfig({ KODA_GS_WEB_URL: `http://127.0.0.1:47990/${PREFIX}` }),
-    { protocol: 'http:', hostname: '127.0.0.1', port: 47990, prefix: PREFIX, hostHeader: '127.0.0.1:47990', source: 'env' });
+    { protocol: 'http:', hostname: '127.0.0.1', port: 47990, prefix: PREFIX, hostHeader: '127.0.0.1:47990', source: 'env', identity: 'env:http://127.0.0.1:47990' });
   assert.deepEqual(resolveWebConfig({ KODA_GS_WEB_URL: `http://localhost:47990/${PREFIX}/` }),
-    { protocol: 'http:', hostname: '127.0.0.1', port: 47990, prefix: PREFIX, hostHeader: '127.0.0.1:47990', source: 'env' });
+    { protocol: 'http:', hostname: '127.0.0.1', port: 47990, prefix: PREFIX, hostHeader: '127.0.0.1:47990', source: 'env', identity: 'env:http://127.0.0.1:47990' });
   assert.deepEqual(resolveWebConfig({ KODA_GS_WEB_URL: `http://127.0.0.1/${PREFIX}` }).port, 80);
   // The tailscale-serve HTTPS URL keeps its own host name (the server's tailnet name is accepted there).
   const tailnet = resolveWebConfig({ KODA_GS_WEB_URL: `https://box.tailnet.ts.net/${PREFIX}` });
@@ -74,6 +76,19 @@ test('state dir: refuses missing/disabled web.json, missing/loose/symlink web-pr
   for (const [env, pattern] of cases) {
     assert.throws(() => resolveWebConfig(env), error => { noPrefix(error.message, PREFIX); return pattern.test(error.message); }, JSON.stringify(env));
   }
+});
+
+test('refreshWeb: server.sock liveness decides state mode; stale/missing state is null; an explicit URL is untouched', async t => {
+  const { root } = stateWith(t), dir = path.join(root, 'gentle-shell-server'), sock = path.join(dir, 'server.sock');
+  const env = { XDG_STATE_HOME: root }, web = {};
+  assert.equal(await refreshWeb(web, env), null, 'no server.sock: Gentle Shell is not running');
+  fs.writeFileSync(sock, 'stale'); assert.equal(await refreshWeb(web, env), null, 'a stale plain file is not a live server');
+  fs.rmSync(sock);
+  const server = net.createServer(s => s.destroy()); await new Promise(r => server.listen(sock, r));
+  assert.equal((await refreshWeb(web, env)).port, 47990); assert.equal(web.hostHeader, '127.0.0.1:47990');
+  assert.match(web.identity, /^state:47990:\d+:/, 'the server identity is port + server.sock inode/ctime');
+  await new Promise(r => server.close(r)); assert.equal(await refreshWeb(web, env), null, 'a closed server.sock is stale state');
+  assert.equal((await refreshWeb(web, { KODA_GS_WEB_URL: `http://127.0.0.1:47990/${PREFIX}` })).source, 'env');
 });
 
 test('redactText hides the prefix and any 64-hex token', () => {

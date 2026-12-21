@@ -42,8 +42,8 @@ const wait = (clock, ms) => new Promise(resolve => { clock.setTimer(resolve, ms)
 
 class GsAnswerer {
   constructor({ web, clock = REAL_CLOCK, log = () => {}, postTimeoutMs = POST_TIMEOUT_MS,
-    snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS, retryBackoffMs = RETRY_BACKOFF_MS }) {
-    Object.assign(this, { web, clock, log, postTimeoutMs, snapshotTimeoutMs, retryBackoffMs });
+    snapshotTimeoutMs = SNAPSHOT_TIMEOUT_MS, retryBackoffMs = RETRY_BACKOFF_MS, refresh = undefined }) {
+    Object.assign(this, { web, clock, log, postTimeoutMs, snapshotTimeoutMs, retryBackoffMs, refresh });
     this.queues = new Map();
     this.seen = new Set();
   }
@@ -62,18 +62,81 @@ class GsAnswerer {
     this.seen.add(key);
     const sessionKey = `${payload.machine}\u0000${payload.session}`;
     const previous = this.queues.get(sessionKey) ?? Promise.resolve();
-    const run = previous.then(() => this.deliver(payload, request, meta), () => this.deliver(payload, request, meta));
+    // The Gentle Shell server instance that asked the dialog (recorded by the producer at first sight).
+    const identity = meta?.identity ?? this.web.identity;
+    const run = previous.then(() => this.deliver(payload, request, meta, identity), () => this.deliver(payload, request, meta, identity));
     const tail = run.then(outcome => outcome, () => ({ status: 'unknown' }));
     this.queues.set(sessionKey, tail);
     tail.then(() => { if (this.queues.get(sessionKey) === tail) this.queues.delete(sessionKey); });
     return run;
   }
 
-  async deliver(payload, request, meta) {
-    for (let attempt = 0; ; attempt++) {
+  // refresh() returns the CURRENT web config + server instance identity, or null/false when not running.
+  async live() {
+    if (typeof this.refresh !== 'function') return this.web.identity;
+    try { const next = await this.refresh(); return next ? (next.identity ?? this.web.identity) : null; } catch { return null; }
+  }
+
+  // State-dir mode: refresh() re-reads the instance identity (`state:<port>:<ino>:<ctime>`) before every
+  // request, so a dropped or reconnected stream alone never refuses; the identity check in deliver()
+  // (never the epoch) decides and a match continues through the pause/retry/recovery path. Explicit-URL
+  // mode: the recorded identity is address-only (`env:<protocol>//<hostHeader>`), so the live session
+  // stream is the only proof the POST reaches the same instance. Accepted limit R1-001 (README): that
+  // proof cannot cover the check-to-POST window or port reuse, acceptable for a single-user loopback tool.
+  lostStream(payload, meta, recorded) {
+    if (typeof this.refresh === 'function' && typeof recorded === 'string' && recorded.startsWith('state:')) return false;
+    if (meta?.stream === undefined || meta.stream.live()) return false;
+    this.report(`answer for ${payload.id} refused: the Gentle Shell session stream that carried the dialog dropped or reconnected; not sent`);
+    return true;
+  }
+
+  expired(payload, meta) {
+    if (!Number.isSafeInteger(meta?.deadline) || this.clock.now() < meta.deadline) return false;
+    this.report(`answer for ${payload.id} arrived after the dialog expired; not sent`);
+    return true;
+  }
+
+  // The answer stays pending: one redacted diagnostic line, then wait one backoff step (capped).
+  async pause(payload, probes) {
+    if (probes === 0) this.report(`answer for ${payload.id}: Gentle Shell is not running; not sent yet`);
+    await wait(this.clock, this.retryBackoffMs[Math.min(probes, this.retryBackoffMs.length - 1)]);
+  }
+
+  async deliver(payload, request, meta, recorded) {
+    let attempt = 0, probes = 0, unknown = null;
+    for (;;) {
       if (Number.isSafeInteger(meta?.deadline) && this.clock.now() >= meta.deadline) {
         this.report(`answer for ${payload.id} arrived after the dialog expired; not sent`);
         return { status: 'expired' };
+      }
+      if (this.lostStream(payload, meta, recorded)) return { status: 'refused' };
+      const current = await this.live();
+      if (this.expired(payload, meta)) return { status: 'expired' };
+      if (this.lostStream(payload, meta, recorded)) return { status: 'refused' };
+      if (current === null) {
+        await this.pause(payload, probes);
+        probes += 1;
+        continue;
+      }
+      if (current !== recorded) {
+        this.report(`answer for ${payload.id} refused: Gentle Shell is a new server instance; not sent`);
+        return { status: 'refused' };
+      }
+      if (unknown !== null) {
+        const pending = await this.stillPending(payload);
+        if (this.expired(payload, meta)) return { status: 'expired' };
+        if (pending === false) {
+          this.report(`answer for ${payload.id}: Gentle Shell answered ${unknown} but the dialog is gone; treated as answered`);
+          return { status: 'answered' };
+        }
+        if (pending === null || attempt >= this.retryBackoffMs.length) {
+          this.report(`answer for ${payload.id}: outcome unknown (${unknown}); not retrying`);
+          return { status: 'unknown' };
+        }
+        await wait(this.clock, this.retryBackoffMs[attempt]);
+        attempt += 1;
+        unknown = null;
+        continue;
       }
       const outcome = await this.post(request);
       if (outcome.status === 'applied') return { status: 'applied' };
@@ -82,17 +145,7 @@ class GsAnswerer {
           `${outcome.detail ? `: ${outcome.detail}` : ''}); question dropped`);
         return { status: 'refused' };
       }
-      // HTTP 502 or timeout: outcome unknown. Re-read /api/session before any retry (RESULT.md §4).
-      const pending = await this.stillPending(payload);
-      if (pending === false) {
-        this.report(`answer for ${payload.id}: Gentle Shell answered ${outcome.reason} but the dialog is gone; treated as answered`);
-        return { status: 'answered' };
-      }
-      if (pending === null || attempt >= this.retryBackoffMs.length) {
-        this.report(`answer for ${payload.id}: outcome unknown (${outcome.reason}); not retrying`);
-        return { status: 'unknown' };
-      }
-      await wait(this.clock, this.retryBackoffMs[attempt]);
+      unknown = outcome.reason;
     }
   }
 
