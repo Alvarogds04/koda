@@ -86,11 +86,13 @@ const STATES = [
   { name: 'Hoy (resultados)', sc: { hoy: HOY_RESULT, hoyTab: true }, w: W, h: H460 },
   { name: 'Hoy (errores)', sc: { hoy: HOY_ERROR, hoyTab: true }, w: W, h: H460 },
   { name: 'Hoy (vacío)', sc: { hoy: [], hoyTab: true }, w: W, h: H460 },
-  { name: 'Pregunta (opciones)', sc: { question: 'plain' }, w: W, h: H460 },
-  { name: 'Pregunta (con descripción)', sc: { question: 'plain', described: true }, w: W, h: H460 },
-  { name: 'Pregunta (varias)', sc: { question: 'multi' }, w: W, h: H460 },
-  { name: 'Pregunta (pasos)', sc: { question: 'form' }, w: W, h: H460 },
-  { name: 'Permiso (Claude)', sc: { question: 'approval' }, w: W, h: H460 },
+  // AVISOS-03 T13 (S9): a question/permission take-over fits its CONTENT (200..460, never taller than the canvas) instead of
+  // drawing the whole 460 canvas with an empty strip below. `shorter` pins that a short permission really is shorter than 460.
+  { name: 'Pregunta (opciones)', sc: { question: 'plain' }, w: W, fit: true },
+  { name: 'Pregunta (con descripción)', sc: { question: 'plain', described: true }, w: W, fit: true },
+  { name: 'Pregunta (varias)', sc: { question: 'multi' }, w: W, fit: true },
+  { name: 'Pregunta (pasos)', sc: { question: 'form' }, w: W, fit: true },
+  { name: 'Permiso (Claude)', sc: { question: 'approval' }, w: W, fit: true, shorter: true },
   { name: 'Permiso (Pi)', sc: { bridgeCard: true }, w: W, h: H460 },
   { name: 'Terminó', sc: { finishedCard: 'pi', sessions: [], quick: true }, w: W, h: H460 },
   { name: 'Chat (vacío)', sc: { chat: true }, w: W, h: H460 },
@@ -137,7 +139,9 @@ const probe = (page, bodies) => page.evaluate(list => {
       const m = await probe(r.page, BODIES);
       ran += 1;
       const fail = msg => bad.push(`${tag}: ${msg}`);
-      if (Math.abs(m.w - st.w) > 0.5 || Math.abs(m.h - st.h) > 0.5) fail(`card ${Math.round(m.w)}x${Math.round(m.h)} is not the canvas ${st.w}x${st.h}`);
+      const hOk = st.fit ? m.h >= 200 && m.h <= H460 + 0.5 : Math.abs(m.h - st.h) <= 0.5;
+      if (Math.abs(m.w - st.w) > 0.5 || !hOk) fail(`card ${Math.round(m.w)}x${Math.round(m.h)} is not the expected ${st.w}x${st.h ?? '200..460 (content-fit)'}`);
+      if (st.shorter && !(m.h < H460 - 1)) fail(`the short permission keeps the fixed canvas ${Math.round(m.h)} instead of fitting its content`);
       if (m.radius.some(x => parseFloat(x) !== R)) fail(`corners ${m.radius.join('/')} are not r${R} on all four`);
       if (m.l < -0.5 || m.r > m.win.w + 0.5 || m.t < -0.5 || m.b > m.win.h + 0.5) fail(`the card ${Math.round(m.l)}..${Math.round(m.r)} x ${Math.round(m.t)}..${Math.round(m.b)} leaves the ${m.win.w}x${m.win.h} window`);
       if (m.outside.length) fail(`drawn outside the card: ${m.outside.slice(0, 4).join(', ')}`);

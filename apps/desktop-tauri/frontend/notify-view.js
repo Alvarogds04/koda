@@ -504,18 +504,23 @@
   }
 
   // ---- auto-size (human: «cuando son largas, abito se ajusta al tamaño») ---------------------------------------------
-  // K3-15 T10b (S15): the question card IS the approved canvas (504x460, geometry::CANVAS_REST), and inside it the card BODY runs from under
-  // the 42px header strip to the 10px bottom air (52px), like every other take-over. Nothing grows with the content: a longer question scrolls
-  // inside that body (island-nusa.css) instead of pushing the buttons out.
+  // AVISOS-03 T13 (S9, human 21-dic: «que los avisos … sea del tamaño del cuadro rojo si es que no van a ocupar mas tamaño en koda»):
+  // the question card IS the approved canvas (504x460, geometry::CANVAS_REST), and inside it the card BODY runs from under the 42px
+  // header strip to the 10px bottom air (52px), like every other take-over. The card is now as tall as its CONTENT (never below the
+  // body floor 148), up to the canvas: the 460 is the ceiling, not the size a short permission draws. Past the cap the card scrolls
+  // as a whole (island-nusa.css) instead of pushing the buttons out.
   const CANVAS_H = 460, QUESTION_CARD_OFFSET = 52; // the header strip + the card's own bottom air
   const QUESTION_MIN_CARD_H = 148; // Coucou's short question: the body's own floor
   const QUESTION_MAX_ISLAND_H = CANVAS_H;
   // `maxIslandH` is what the host granted (Rust: the window grows on demand up to 70% of the work area); the default is the canvas.
-  // A nonsense cap falls back to the default, and the body is never taller than the canvas leaves it.
+  // A nonsense cap falls back to the default, and the body is never taller than the canvas leaves it. An unmeasured content (<= 0)
+  // falls back to the whole canvas, never to the floor: a page that has not laid out yet must not collapse the card.
   function questionLayout(contentH, maxIslandH) {
     const h = Number.isFinite(contentH) && contentH > 0 ? Math.ceil(contentH) : 0;
     const cap = Number.isFinite(maxIslandH) && maxIslandH > 0 ? Math.floor(maxIslandH) : CANVAS_H;
-    const cardH = Math.max(QUESTION_MIN_CARD_H, Math.min(CANVAS_H, cap) - QUESTION_CARD_OFFSET);
+    const maxCardH = Math.max(QUESTION_MIN_CARD_H, Math.min(CANVAS_H, cap) - QUESTION_CARD_OFFSET);
+    if (!(h > 0)) return { cardH: maxCardH, islandH: maxCardH + QUESTION_CARD_OFFSET, scroll: false };
+    const cardH = Math.min(maxCardH, Math.max(QUESTION_MIN_CARD_H, h));
     return { cardH, islandH: cardH + QUESTION_CARD_OFFSET, scroll: h > cardH };
   }
   // The native window is the island plus 8px of air (K3-15 T10b: the one window is 792x580, geometry::ISLAND_WINDOW); a closed

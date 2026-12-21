@@ -239,17 +239,18 @@ html #capsule[data-phase="expanded"] #notices #notice-info { margin-right: 0; }
 
 /* ── Scope extension of HU-057/HU-063 (human, 28-oct): Pregunta (simple · varias · cuestionario) and the «Sin motor» band in the notch.
    CSS only: the card keeps its DOM, handlers and keys. Type 13/12/11, compact rows (28px) so every option, the free-text row and the nav fit
-   the frozen 340 window. Koda sits in the RIGHT mascot column like every take-over card (the takeover block above). If a question is still taller than the card, the OPTIONS
-   scroll inside it (visible bar), never cut: the card itself never scrolls (notify.js sets its overflow inline, hence !important). */
+   the old 340 window. Koda sits in the RIGHT mascot column like every take-over card (the takeover block above). AVISOS-03 T13 (S9):
+   the card is as tall as its content up to the canvas, so the text and the options wrap/grow fully; only past the canvas does
+   #question scroll as a whole (notify.js sets its overflow inline and the canvas keeps !important for the non-approval look). */
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) {
   padding: 0 16px 8px 112px; row-gap: 4px; grid-template-rows: auto auto auto minmax(0, 1fr) auto auto; overflow-y: auto !important; overflow-x: hidden !important;
 }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-asker { min-height: 0; height: 44px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-skip { min-height: 44px; height: 44px; min-width: 44px; padding: 0 8px; }
-#capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-body { font-size: 13px; line-height: 17px; font-weight: 600; max-height: 51px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255,255,255,.4) transparent; } /* a very long question scrolls INSIDE its 3 lines, so options, Omitir and the nav are never pushed out of the island */
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-body { font-size: 13px; line-height: 17px; font-weight: 600; } /* AVISOS-03 T13 (S9): a long question wraps fully and the card grows with it up to the canvas; past it #question scrolls as a whole */
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-step { height: auto; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-step-header { height: 20px; font-size: 11px; }
-#capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-options { gap: 0; min-height: 0; max-height: 112px; overflow-x: hidden; overflow-y: auto; padding-right: 2px; }
+#capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) #question-options { gap: 0; min-height: 0; padding-right: 2px; } /* AVISOS-03 T13 (S9): the rows grow the card (up to the canvas) instead of scrolling inside a 112px window */
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) .q-option { flex: none; min-height: 44px; padding: 3px 12px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) :is(.q-option, #question-skip, #question-nav button)::after { inset: 4px 0; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #question:not([data-look="approval"]) .q-label { font-size: 13px; line-height: 17px; }
@@ -339,7 +340,7 @@ html #capsule[data-phase="expanded"] #notices #notice-info { margin-right: 0; }
    (Permitir Y / Rechazar N / «Espera tu respuesta»). CSS only: DOM, handlers and keys untouched. */
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"]) #question-approval-actions { gap: 16px; margin-top: 4px; }
 #capsule[data-phase="expanded"]:is([data-takeover="waiting"]) .q-approval-btn::after { inset: 2px 0; }
-#capsule[data-phase="expanded"]:is([data-takeover="waiting"]) #question-approval-cmd { margin-bottom: 4px; }
+#capsule[data-phase="expanded"]:is([data-takeover="waiting"]) #question-approval-cmd { margin-bottom: 4px; max-height: none; overflow-y: visible; } /* AVISOS-03 T13 (S9): a long command grows the permission card up to the canvas (the card scrolls past it) instead of a 96px box */
 #capsule[data-phase="expanded"][data-takeover="waiting"] #permission #card-actions { gap: 16px; margin-top: 12px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #permission #operation { margin-bottom: 4px; }
 #capsule[data-phase="expanded"][data-takeover="waiting"] #permission :is(#allow, #deny) { min-height: 44px; }

@@ -75,11 +75,10 @@ const flagBox = page => page.evaluate(() => { const f = document.getElementById(
       await r.screenshot(`/tmp/bridge-fix-card-${theme}.png`);
     } finally { await r.close(); }
   }
-  // other states are the SAME canvas: without the card the overview is 504x460, a question 504x460, a permission question 504x460
-  // (K3-15 T10b: the old 150 / 255 / 243 per-state heights are gone; island-nusa-shell-check.cjs pins the same table)
+  // other states: without a card the overview is the canvas 504x460; AVISOS-03 T13 (S9): a question/permission take-over fits its
+  // CONTENT (504 wide, 200..460 tall, never the tall fixed canvas), while the legacy bridge card keeps its 504x460 canvas (above)
   { const r = await H.open({ sessions: [], quick: true }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || Math.round(i.h) !== CANVAS_H) bad.push(`overview island ${i.w}x${i.h} != ${CANVAS_W}x${CANVAS_H}`); } finally { await r.close(); } }
-  { const r = await H.open({ question: 'approvalPi' }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || Math.round(i.h) !== CANVAS_H) bad.push(`permission (question) island ${i.w}x${i.h} != ${CANVAS_W}x${CANVAS_H}`); } finally { await r.close(); } }
-  { const r = await H.open({ question: 'plain' }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || Math.round(i.h) !== CANVAS_H) bad.push(`question island ${i.w}x${i.h} != ${CANVAS_W}x${CANVAS_H}`); } finally { await r.close(); } }
+  for (const scenario of ['approvalPi', 'plain']) { const r = await H.open({ question: scenario }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || !(i.h >= 200 && i.h < CANVAS_H)) bad.push(`${scenario} question island ${i.w}x${i.h} is not a content-fit card (${CANVAS_W} x 200..${CANVAS_H - 1})`); } finally { await r.close(); } }
 
   // ── (2) the stray yellow dot
   const compact = p => p.evaluate(() => window.__islandSetState('compact'));

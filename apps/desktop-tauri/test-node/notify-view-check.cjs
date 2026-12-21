@@ -472,17 +472,20 @@ test('race wiring: notify.js counts pushed states, ignores stale replies and nev
   }
 });
 
-// ---- the question card: the approved canvas, nothing grows (K3-15 T10b, human: «lo quiero exactamente igual en tamaño y todo igual al canvas»)
-test('questionLayout: the canvas (504x460) is the card, its body is the canvas under the header, and a longer question scrolls inside it', () => {
+// ---- the question card: as tall as its content, up to the canvas (AVISOS-03 T13/S9, human 21-dic: «que los avisos … sea del tamaño del cuadro rojo»)
+test('questionLayout: the card fits its content (T13/S9), clamped to the body floor and the canvas, and a longer question scrolls inside it', () => {
   const L = N.questionLayout;
-  // K3-15 T10b (S15): the CANVAS is the island; the card body inside it is 42px header + 10px air less, and nothing grows with the content
-  assert.deepEqual(L(60), { cardH: 408, islandH: 460, scroll: false }, 'a short question: the body the canvas leaves');
-  assert.deepEqual(L(400), { cardH: 408, islandH: 460, scroll: false }, 'a question that fits the body');
+  // AVISOS-03 T13 (S9): the island's height is the card's CONTENT; the canvas (460) is the ceiling, not the size every question draws.
+  assert.deepEqual(L(60), { cardH: 148, islandH: 200, scroll: false }, 'a short question: the body floor, not the canvas');
+  assert.deepEqual(L(200), { cardH: 200, islandH: 252, scroll: false }, 'content shorter than the canvas: the card is exactly its content');
+  assert.deepEqual(L(400), { cardH: 400, islandH: 452, scroll: false }, 'content just under the ceiling fits without scrolling');
+  assert.deepEqual(L(408), { cardH: 408, islandH: 460, scroll: false }, 'content that fills the canvas body is the canvas');
   assert.deepEqual(L(460), { cardH: 408, islandH: 460, scroll: true }, 'one line more than the body: it scrolls inside the card');
-  assert.deepEqual(L(900), { cardH: 408, islandH: 460, scroll: true }, 'a very long question: still the canvas, scrolling');
+  assert.deepEqual(L(900), { cardH: 408, islandH: 460, scroll: true }, 'a very long question: the canvas, scrolling');
   assert.deepEqual(L(300, 240), { cardH: 188, islandH: 240, scroll: true }, 'a short work area (240) shortens the card and the question scrolls');
   assert.equal(N.QUESTION_MAX_ISLAND_H, 460, 'the tallest the question card ever is');
-  for (const bad of [NaN, -5, undefined, null, Infinity, '200']) assert.deepEqual(L(bad), { cardH: 408, islandH: 460, scroll: false }, String(bad));
+  assert.ok(L(180).islandH <= Math.round(460 * 0.7), 'a short permission is at least 30 % shorter than the old fixed canvas');
+  for (const bad of [NaN, -5, undefined, null, Infinity, '200']) assert.deepEqual(L(bad), { cardH: 408, islandH: 460, scroll: false }, String(bad) + ': unmeasured content falls back to the canvas');
 });
 test('textareaHeight: the free-text field grows with its text up to a cap, then scrolls', () => {
   const H = N.textareaHeight;
@@ -492,15 +495,22 @@ test('textareaHeight: the free-text field grows with its text up to a cap, then 
   assert.deepEqual(H(400), { height: 120, scroll: true });
   for (const bad of [NaN, -1, undefined, null]) assert.deepEqual(H(bad), { height: 44, scroll: false }, String(bad));
 });
-test('wiring: notify.js measures and publishes its layout; the canvas decides the card (K3-15 T10b); the CSS never clips', () => {
+test('wiring: notify.js measures the real content and publishes its layout; the island sizes the question card with it (T13/S9); the CSS never clips', () => {
   const src = fs.readFileSync(path.join(frontend, 'notify.js'), 'utf8');
   assert.match(src, /N\.questionLayout\(/);
   assert.match(src, /N\.textareaHeight\(/);
   assert.match(src, /CustomEvent\('abito:question-size'/);
+  // T13 (S9): measure the content with the absolute box UNSTRETCHED (without lifting `bottom`, top:42/bottom:10 stretch it to the card)
+  assert.match(src, /root\.style\.bottom = 'auto'/, 'the measurement lifts the absolute bottom so offsetHeight is the content');
+  assert.match(src, /const content = root\.offsetHeight;/, 'offsetHeight is read as the content after lifting it');
+  assert.match(src, /capsule\.dataset\.cardMax/, 'the ceiling is the card the work area allows, not the height just drawn (no shrink loop)');
   const isl = fs.readFileSync(path.join(frontend, 'island.js'), 'utf8');
-  // the island consumes the event but the canvas alone sizes the card: no per-question height is remembered anywhere
   assert.match(isl, /addEventListener\('abito:question-size'/);
-  assert.doesNotMatch(isl, /questionH/, 'no question-specific island height exists any more');
+  assert.match(isl, /let questionH = 0/, 'the measured question height is remembered');
+  assert.match(isl, /event\.detail[^\n]*islandH/, 'the handler reads the measured island height');
+  assert.match(isl, /Math\.min\(CANVAS\.h,/, 'the question height is clamped to the canvas');
+  assert.match(isl, /questionH > 0 \? questionH : CANVAS\.h/, 'the expanded card uses the measured height, else the canvas');
+  assert.match(isl, /capsule\.dataset\.cardMax = /, 'the island publishes the card ceiling the work area allows');
   assert.match(isl, /const CANVAS = Object\.freeze\(\{ w: 504, h: 460/, 'the card is the canvas table');
   const css = fs.readFileSync(path.join(frontend, 'style.css'), 'utf8') + fs.readFileSync(path.join(frontend, 'vendor/coucou/island/island.css'), 'utf8');
   assert.match(css, /#question-body \{[^}]*max-height: none/);
@@ -520,7 +530,7 @@ test('render announces every change of data-question (outcome timer and local ex
 // ---- the card is the canvas; the host's granted height only ever shortens it (K3-15 T10b) --------------------------------
 test('questionLayout never exceeds the canvas, and a shorter grant shortens the card (never below the body floor)', () => {
   assert.deepEqual(N.questionLayout(900, 600), { cardH: 408, islandH: 460, scroll: true }, 'a tall grant does not grow the card: the canvas is the ceiling');
-  assert.deepEqual(N.questionLayout(400, 600), { cardH: 408, islandH: 460, scroll: false }, 'the canvas holds it: no scroll');
+  assert.deepEqual(N.questionLayout(400, 600), { cardH: 400, islandH: 452, scroll: false }, 'the canvas holds it: no scroll, and no empty strip below');
   assert.deepEqual(N.questionLayout(900), { cardH: 408, islandH: 460, scroll: true }, 'no cap given: the canvas');
   assert.deepEqual(N.questionLayout(900, 100), { cardH: 148, islandH: 200, scroll: true }, 'a nonsense cap never goes below the body floor (148)');
   for (const bad of [NaN, undefined, null, 'x', -1]) assert.equal(N.questionLayout(900, bad).islandH, 460, String(bad));
@@ -807,14 +817,14 @@ test('shrink contract: islandH 0 always reaches the island (even when no size wa
   assert.match(src, /function publishSize[\s\S]*abito:question-size/);
   const isl = fs.readFileSync(path.join(frontend, 'island.js'), 'utf8');
   const handler = isl.slice(isl.indexOf("addEventListener('abito:question-size'"), isl.indexOf("addEventListener('abito:question'"));
-  // K3-15 T10b (S15): the question card IS the canvas, so the island keeps NO per-question height: the event is consumed (one channel)
-  // and nothing it carries can resize the card
-  assert.doesNotMatch(handler, /questionH/, 'no question height is remembered');
-  assert.match(handler, /the question card IS the canvas/, 'the handler documents why it sizes nothing');
-  // …and the question flag does not touch any height either
+  // AVISOS-03 T13 (S9): the handler remembers the measured island height (clamped to the canvas) and redraws; a 0 (closed) lets it go
+  assert.match(handler, /questionH = next/, 'the measured island height is stored');
+  assert.match(handler, /if \(next !== questionH\) \{ questionH = next; render\(\); \}/, 'a new height redraws the card');
+  assert.match(handler, /islandH === 0 \? 0|h > 0 \? [^\n]*: 0/, 'a closed question (0) clears the remembered height');
+  // …and the question flag keeps driving the state; closing clears the remembered height too
   const onQ = isl.slice(isl.indexOf("addEventListener('abito:question', event"), isl.indexOf("addEventListener('abito:question', event") + 700);
-  assert.doesNotMatch(onQ, /questionH/, 'closing/resetting a question never resizes the card');
   assert.match(onQ, /if \(show !== questionShown\) \{ questionShown = show; render\(\); \}/, 'the flag still drives the state');
+  assert.match(onQ, /if \(!show\) questionH = 0;/, 'closing the question forgets its measured height');
 });
 test('closing paths: notify.js re-fits on every state change, outcome timer expiry and local expiry', () => {
   const src = fs.readFileSync(path.join(frontend, 'notify.js'), 'utf8');

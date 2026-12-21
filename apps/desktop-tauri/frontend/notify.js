@@ -618,12 +618,11 @@
     // always tell the island, even the first time: a stale larger height must never survive a question that closed
     if (islandH !== sentIslandH) { sentIslandH = islandH; document.dispatchEvent(new CustomEvent('abito:question-size', { detail: { islandH } })); }
   }
-  // K3-15 T10b (S15): the take-over is drawn INSIDE the card the page has on screen, so it takes THAT height (island.js publishes it on
-  // #capsule as `data-card-h`, with the `abito:card-size` event when it changes) and never the tall canvas when the work area shortened
-  // the card. Past that body the question scrolls; nothing falls under the island's edge. The canvas is the ceiling and, before the first
-  // publish (a page that never rendered an expanded card), it is the only answer.
-  function drawnCardH() {
-    const h = parseInt(capsule.dataset.cardH || '', 10);
+  // K3-15 T10b (S15) + AVISOS-03 T13 (S9): the take-over is drawn INSIDE the card the page draws, so its CEILING is the most the work
+  // area leaves (island.js publishes it on #capsule as `data-card-max`); the drawn height itself (`data-card-h`) is now the content's
+  // own, so reading it back as the ceiling would ratchet the card down on every fit. The canvas is the fallback, as before.
+  function drawnCardMax() {
+    const h = parseInt(capsule.dataset.cardMax || '', 10);
     return Number.isFinite(h) && h > 0 ? h : N.QUESTION_MAX_ISLAND_H;
   }
   document.addEventListener('abito:card-size', () => {
@@ -643,9 +642,12 @@
       askWindow(closed.islandH); maxIslandH = N.QUESTION_MAX_ISLAND_H; // closed: the fixed window again
       return;
     }
-    root.style.height = 'auto'; root.style.overflowY = 'hidden';
+    // T13 (S9): #question is absolutely positioned with top:42 and bottom:10, so `height: auto` alone STRETCHES it to the card and
+    // offsetHeight measured the card, never the content. Lifting `bottom` for the read makes offsetHeight the real content height.
+    root.style.height = 'auto'; root.style.bottom = 'auto'; root.style.overflowY = 'hidden';
     const content = root.offsetHeight;
-    const layout = N.questionLayout(content, Math.min(maxIslandH, drawnCardH()));
+    root.style.bottom = '';
+    const layout = N.questionLayout(content, Math.min(maxIslandH, drawnCardMax()));
     root.style.height = `${layout.cardH}px`; root.style.overflowY = layout.scroll ? 'auto' : 'hidden';
     const key = `${layout.cardH}:${layout.scroll}`;
     if (key !== sizedKey) { sizedKey = key; publishSize(N.sizeSync({ question: state, islandH: layout.islandH }).islandH); }

@@ -61,7 +61,7 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
       });
       assert.ok(b.gap >= 12, JSON.stringify(b)); assert.equal(b.width, 68); assert.equal(b.names, 'none');
     });
-    await test('long card text wraps anywhere without nowrap or ellipsis; a long body scrolls inside its 3 lines, nothing is pushed out of the island', async () => {
+    await test('long card text wraps anywhere without nowrap or ellipsis; past the fitted card the card scrolls as a whole, nothing is pushed out of the island', async () => {
       const results = await r.page.evaluate(() => {
         const q = document.getElementById('question');
         // DOM-only fixture: exercise the existing fitCard resize path, no protocol/copy changes.
@@ -70,18 +70,19 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-question-spacing-check: n
       });
       for (const s of results) { assert.notEqual(s.whiteSpace, 'nowrap'); assert.equal(s.wrap, 'anywhere'); assert.notEqual(s.ellipsis, 'ellipsis'); }
       await r.page.waitForTimeout(250); // the mock host re-sends the question after ~1s: measure the long text, not the restored one
-      // HU-057 re-point (A), re-numbered by K3-15 T10b (S15): the card never scrolls as a whole (overflow hidden !important) and it IS the
-      // canvas (504x460 inside the 792x580 window, it was the frozen 332 notch); the BODY and the OPTIONS scroll.
+      // AVISOS-03 T13 (S9): the text wraps in full (no 3-line body box, no 112px options window) and, since this DOM-only fixture
+      // grows the content without a re-fit, the card scrolls AS A WHOLE (overflow-y auto) instead of clipping or pushing controls out.
       const b = await r.page.evaluate(() => {
         const R = s => document.querySelector(s).getBoundingClientRect(), q = document.getElementById('question'), body = document.getElementById('question-body'), o = document.getElementById('question-options'), isl = R('#island');
-        return { qOverflow: getComputedStyle(q).overflowY, bodyOverflow: getComputedStyle(body).overflowY, bodyH: R('#question-body').height, bodyScroll: body.scrollHeight, optsScroll: o.scrollHeight > o.clientHeight,
-          optsOverflow: getComputedStyle(o).overflowY, sw: q.scrollWidth, w: q.clientWidth, islB: isl.bottom, optsH: o.clientHeight,
-          skipTop: R('#question-skip').top, skipBottom: R('#question-skip').bottom, optsTop: R('#question-options').top, optsBottom: R('#question-options').bottom, qTop: R('#question').top, qBottom: R('#question').bottom };
+        return { qOverflow: getComputedStyle(q).overflowY, qScroll: q.scrollHeight, qH: q.clientHeight, bodyOverflow: getComputedStyle(body).overflowY,
+          optsOverflow: getComputedStyle(o).overflowY, sw: q.scrollWidth, w: q.clientWidth, islB: isl.bottom,
+          skipTop: R('#question-skip').top, skipBottom: R('#question-skip').bottom, qTop: R('#question').top, qBottom: R('#question').bottom };
       });
-      assert.equal(b.bodyOverflow, 'auto'); assert.ok(b.bodyScroll > b.bodyH && b.bodyH <= 52, 'long body scrolls inside 3 lines: ' + JSON.stringify(b));
-      assert.equal(b.optsOverflow, 'auto'); assert.ok(b.optsScroll && b.optsH >= 40, 'options scroll and stay visible: ' + JSON.stringify(b));
-      assert.ok(b.sw <= b.w, JSON.stringify(b)); assert.ok(b.qTop >= 42 && b.qBottom <= 460, JSON.stringify(b));
-      assert.ok(b.optsBottom <= b.qBottom && b.skipBottom <= b.qBottom && b.skipTop >= b.qTop && b.islB <= 460.5, 'nothing pushed out of the island: ' + JSON.stringify(b));
+      assert.notEqual(b.bodyOverflow, 'hidden'); assert.notEqual(b.optsOverflow, 'hidden', 'the long text and rows wrap in full: ' + JSON.stringify(b));
+      assert.equal(b.qOverflow, 'auto', 'the card scrolls as a whole when its content outgrows it: ' + JSON.stringify(b));
+      assert.ok(b.qScroll > b.qH, 'the long content really outgrows the fitted card: ' + JSON.stringify(b));
+      assert.ok(b.sw <= b.w, JSON.stringify(b)); assert.ok(b.qTop >= 42 && b.qBottom <= 460.5, JSON.stringify(b));
+      assert.ok(b.skipBottom <= b.qBottom && b.skipTop >= b.qTop && b.islB <= 460.5, 'nothing pushed out of the island: ' + JSON.stringify(b));
     });
   } finally { await r.close(); }
   {

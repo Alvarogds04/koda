@@ -45,6 +45,7 @@ const read = r => r.page.evaluate(() => {
   const box = e => { const b = e.getBoundingClientRect(); return { l: Math.round(b.left), r: Math.round(b.right), w: Math.round(b.width), h: Math.round(b.height) }; };
   return {
     shown: cs(q).visibility !== 'hidden' && +cs(q).opacity > 0,
+    card: { overflow: cs(q).overflowY, scroll: q.scrollHeight, client: q.clientHeight },
     body: { text: body.textContent, overflow: cs(body).overflowY, scroll: body.scrollHeight, client: body.clientHeight, ellipsis: cs(body).textOverflow, wrap: cs(body).overflowWrap },
     rows: [...document.querySelectorAll('#question-options .q-option')].filter(e => e.getBoundingClientRect().height > 0).map(e => ({
       kind: e.dataset.kind, number: e.dataset.number, selected: e.dataset.selected, role: e.getAttribute('role'), checked: e.getAttribute('aria-checked'),
@@ -77,8 +78,10 @@ const calls = r => r.page.evaluate(() => (window.__allCalls || []).map(c => ({ c
       assert.match(m.body.text, /Fin\.$/, 'the last word of a long question is really there');
       assert.equal(m.body.wrap, 'anywhere', 'it wraps anywhere instead of cutting');
       assert.notEqual(m.body.ellipsis, 'ellipsis', 'never an ellipsis');
-      assert.equal(m.body.overflow, 'auto', 'a question taller than the pinned card scrolls inside it');
-      assert.ok(m.body.scroll >= m.body.client && m.body.client > 0, `the whole text is reachable: ${JSON.stringify(m.body)}`);
+      assert.notEqual(m.body.overflow, 'hidden', 'the long question text wraps in full (T13/S9), not inside a 3-line scroll box');
+      assert.ok(m.body.scroll <= m.body.client + 1, `the whole text is laid out: ${JSON.stringify(m.body)}`);
+      // past the canvas the card itself scrolls as a whole, never clipped silently
+      assert.ok(m.card.scroll <= m.card.client + 1 || /auto|scroll/.test(m.card.overflow), `a card taller than the canvas scrolls as a whole: ${JSON.stringify(m.card)}`);
     });
     await atest('S5 single: one row per option — number tile, bold label and its description — plus «Otra» last', async () => {
       const m = await read(r);

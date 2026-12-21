@@ -42,7 +42,7 @@ async function inspect(r) {
     const reach = [...opts0.querySelectorAll('.q-option')].every(l => { l.scrollIntoView({ block: 'nearest' }); const b = l.getBoundingClientRect(), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2), ob = opts0.getBoundingClientRect(); return (l === t || l.contains(t)) && b.top >= ob.top - 0.5 && b.bottom <= ob.bottom + 0.5; });
     opts0.scrollTop = 0;
     return { reach, controls, sizes, isl: { top: isl.top, bottom: isl.bottom, left: isl.left, right: isl.right, w: isl.width },
-      opts: { sh: opts.scrollHeight, ch: opts.clientHeight, oy: os.overflowY }, root: { sh: q.scrollHeight, ch: q.clientHeight },
+      opts: { sh: opts.scrollHeight, ch: opts.clientHeight, oy: os.overflowY }, root: { sh: q.scrollHeight, ch: q.clientHeight, oy: getComputedStyle(q).overflowY },
       koda: kb ? { l: kb.left, r: kb.right, t: kb.top, b: kb.bottom } : null, vh: innerHeight,
       qLeft: Math.min(...[...q.querySelectorAll('#question-options, #question-body')].map(e => e.getBoundingClientRect().left)) };
   }, { CONTROLS });
@@ -85,24 +85,26 @@ function verify(name, m) {
       await r.page.screenshot({ path: `/tmp/nusa-q-${kind}-light.png` });
     } finally { await r.close(); }
   }
-  { // a question taller than the window allows: the options SCROLL inside the card, nothing is cut, the last one is reachable
+  { // AVISOS-03 T13 (S9): a question whose content outgrows the canvas grows to the canvas (460) and scrolls AS A WHOLE, never
+    // clipped silently: the last option is reachable by scrolling the card
     const r = await H.open({ question: 'plain', windowCap: 580 });
     try {
       await r.page.waitForTimeout(400);
-      await r.page.evaluate(() => { const o = document.getElementById('question-options'), t = o.querySelector('.q-option'); for (let i = 0; i < 8; i++) { const c = t.cloneNode(true); c.querySelector('.q-label').textContent = 'extra ' + i; o.append(c); } });
-      await r.page.waitForTimeout(200);
+      await r.page.evaluate(() => {
+        // the QP/1 wire caps options at 4, so the content outgrows the canvas by wrapping: four described rows
+        const long = ' con su configuración recomendada para el proyecto, los atajos de teclado, las extensiones necesarias y las notas de la migración'.repeat(3);
+        const pending = { id: '0b3a5c9e-8f27-4d11-9a0e-1c2d3e4f5a6b', kind: 'question', agent: 'pi', agent_label: 'Pi', project_name: 'api',
+          text: '¿Qué dependencias querés instalar en el proyecto antes de la primera compilación?', allow_free_text: false, expires_at: Date.now() + 600000, free_text_max: 2000,
+          options: ['eslint', 'prettier', 'vitest', 'tailwind'].map((label, i) => ({ index: i, label, description: label + long })) };
+        window.__emit('question:state', { available: true, notice: null, queued: [], queued_count: 0, deliveries: [], pending });
+      });
+      await r.page.waitForTimeout(600);
       const m = await inspect(r);
-      assert.ok(m.opts.sh > m.opts.ch + 1, `overflow case really overflows: ${JSON.stringify(m.opts)}`);
-      assert.ok(/auto|scroll/.test(m.opts.oy), `options scroll when taller than the card (overflow-y ${m.opts.oy})`);
-      assert.ok(m.root.sh <= m.root.ch + 1, 'the card itself does not overflow');
-      // headless Chromium hides scrollbars, so assert the rule that draws the visible bar (always-on 6px track + thumb) instead of pixels
-      const bar = await r.page.evaluate(() => { const o = document.getElementById('question-options'); return { w: getComputedStyle(o, '::-webkit-scrollbar').width, sw: getComputedStyle(o).scrollbarWidth, thumb: getComputedStyle(o, '::-webkit-scrollbar-thumb').backgroundColor }; });
-      assert.ok(bar.w === '6px' && bar.sw !== 'none' && /rgba?\(255, 255, 255/.test(bar.thumb), `a visible scrollbar affordance: ${JSON.stringify(bar)}`);
-      const nav = m.controls.filter(c => !/^extra|vim|emacs|vscode|Otra/.test(c.text));
-      for (const c of m.controls.filter(c => c.clip === null)) assert.ok(c.inside && c.ok, `fixed control «${c.text}» inside and uncovered`);
-      assert.ok(nav.length >= 1, 'Omitir stays visible while the options scroll');
-      const last = await r.page.evaluate(() => { const l = [...document.querySelectorAll('.q-option')].at(-1); l.scrollIntoView({ block: 'nearest' }); const b = l.getBoundingClientRect(), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2), i = document.getElementById('island').getBoundingClientRect(); return { ok: l === t || l.contains(t), inside: b.bottom <= i.bottom && b.top >= i.top }; });
-      assert.deepEqual(last, { ok: true, inside: true }, 'the last option is reachable by scrolling');
+      assert.ok(Math.round(m.isl.bottom - m.isl.top) === 460, `the card grew to the canvas: ${JSON.stringify(m.isl)}`);
+      assert.ok(m.root.sh > m.root.ch + 1, `the content outgrows the canvas body: ${JSON.stringify(m.root)}`);
+      assert.ok(/auto|scroll/.test(m.root.oy), `the card scrolls as a whole past the canvas (overflow-y ${m.root.oy})`);
+      const last = await r.page.evaluate(() => { const l = [...document.querySelectorAll('.q-option')].at(-1); l.scrollIntoView({ block: 'nearest' }); const b = l.getBoundingClientRect(), t = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2), i = document.getElementById('island').getBoundingClientRect(); return { ok: l === t || l.contains(t), inside: b.bottom <= i.bottom + 1 && b.top >= i.top - 1 }; });
+      assert.deepEqual(last, { ok: true, inside: true }, 'the last option is reachable by scrolling the card');
       await r.page.screenshot({ path: '/tmp/nusa-q-scroll-dark.png' });
     } finally { await r.close(); }
   }
