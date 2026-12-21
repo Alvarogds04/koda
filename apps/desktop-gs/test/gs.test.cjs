@@ -32,6 +32,8 @@ test('403 without --web-local: clear actionable message, backoff 1,2,4,8,16,30,3
     await waitFor(() => gs.requests.length === seen);
   }
   // 9 attempts: the backoff starts at 1 s, doubles to 16 s and stays capped at 30 s.
+  // The final 30 s timer is armed when the 9th 403 response is fully processed, not when its request lands.
+  await waitFor(() => fake.delays.length === 9 && fake.pendingMs().includes(30000));
   assert.deepEqual(fake.delays, [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000, 30000]);
   assert.equal(logs.length, 1, 'the identical diagnostic is reported once');
   assert.match(logs[0], /HTTP 403/);

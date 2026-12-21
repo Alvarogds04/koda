@@ -208,10 +208,15 @@ test('indeterminate POST + failed probe: recovery snapshot GET before any new PO
   gs.script(ANSWER, [1, 2, 3].map(() => ({ status: 502, apply: false })));
   let probes = 0;
   const done = new GsAnswerer({ web, clock: fake.clock, refresh: () => (++probes === 2 ? null : web) }).handle(payload());
-  await waitFor(() => fake.pending().length === 1); fake.fire(1000);
-  await waitFor(() => gs.sessionRequests().length === 1 && fake.pending().length === 1);
+  // Match the specific backoff timer: the POST/GET timeout timers are also pending while a request is in flight.
+  await waitFor(() => fake.pendingMs().includes(1000));
+  assert.equal(fake.fire(1000), true);
+  await waitFor(() => gs.sessionRequests().length === 1 && fake.pendingMs().includes(1000));
   assert.equal(gs.posts.length, 1, 'recovery GET before any new POST');
-  for (const delay of [1000, 2000]) { await waitFor(() => fake.pending().length === 1); fake.fire(delay); }
+  for (const delay of [1000, 2000]) {
+    await waitFor(() => fake.pendingMs().includes(delay));
+    assert.equal(fake.fire(delay), true);
+  }
   assert.deepEqual(await done, { status: 'unknown' });
   assert.equal(gs.posts.length, 3); assert.equal(gs.sessionRequests().length, 3);
 });
