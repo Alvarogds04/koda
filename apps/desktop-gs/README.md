@@ -120,6 +120,68 @@ never a forged `Tailscale-User-Login`, prefix never logged):
 - A dialog's optional `timeout` is honoured: after it nothing is posted and the question is cleared (the
   island gets `question_cancel` with reason `expired`).
 
+## Claude Code source (T8, S5/S8)
+
+`bin/koda-claude-source.cjs` is the installer entry for the Claude Code source: it writes the existing Koda
+`PermissionRequest` hook into `~/.claude/settings.json` (`--user`) or an explicit `--settings <abs path>` with
+**timeout 600** (fixed; a caller `--timeout-sec` is a usage error, exit 64). It reuses the existing Koda installer core
+and hook adapter (`apps/desktop-harness/src/install-claude.cjs`, `apps/desktop-harness/bin/koda-hook.cjs`): no second
+settings.json writer exists, so the patch is byte-exact outside `hooks`, the file is backed up, and an older Koda entry
+(`abito-hook.cjs ... --timeout-sec 35`) is replaced in place rather than duplicated. Besides `PermissionRequest`
+(timeout 600) the reused installer also adds Koda's existing `SessionStart` (timeout 5) and `Stop` (timeout 15) hook
+groups; other user hooks and events stay untouched. Dry run by default; `--apply` asks for the typed confirmation word
+and prints `Backup:` and a `Rollback:` command (how to undo). `--remove` (with `--apply`) removes only the Koda entries.
+
+```sh
+node apps/desktop-gs/bin/koda-claude-source.cjs install --user              # preview; nothing is written
+node apps/desktop-gs/bin/koda-claude-source.cjs install --user --apply      # asks for the typed word
+node apps/desktop-gs/bin/koda-claude-source.cjs install --user --remove --apply
+```
+
+The installed entry runs `node <abs>/bin/koda-hook.cjs claude permission-request --timeout-sec 600`, which asks the
+island over the QP/1 question lane and answers with the exact `allow` / `deny` decision only (no `updatedInput` or
+`updatedPermissions` is emitted for a permission). The entry uses Claude's exec form (`command` + `args`), which
+Claude Code runs as `command` with `args` as argv (docs: "Exec form runs when `args` is present." —
+https://code.claude.com/docs/en/hooks; verified on 21-dic with real Claude Code 2.1.351 in an isolated HOME: both a
+`UserPromptSubmit` and a `PermissionRequest` hook written as `command` + `args` executed the script with its exact
+argv). The existing Claude adapter still caps the island card at 60 s under that 600 s hook budget. Tests use an isolated fake QP/1 island (`test/fake-receiver.cjs`) and a fresh 0700
+HOME under `/run/user/<uid>`; the real `~/.claude/settings.json` is never touched. **UNVERIFIED:** the real Claude
+desktop app, macOS and Windows, and cloud sessions (they do not read local hooks).
+
+## Codex source (T9, S6/S8)
+
+`bin/koda-codex-source.cjs` is the installer entry for the Codex source: it writes the existing Koda Codex hooks into
+`~/.codex/hooks.json` (`--user`) or an explicit `--settings <abs path>` with **timeout 120** (fixed; a caller
+`--timeout-sec` is a usage error, exit 64). It reuses the existing Koda Codex installer core and hook adapter
+(`apps/desktop-harness/src/install-codex.cjs`, `apps/desktop-harness/bin/koda-hook.cjs`): no second hooks.json writer
+exists, so the patch is byte-exact outside `hooks`, the file is backed up, and an older notice-era Koda entry
+(`abito-hook.cjs ... codex permission-request`, timeout 5) is replaced in place rather than duplicated. Besides
+`PermissionRequest` (timeout 120, statusMessage «Esperando tu respuesta en Koda») the reused installer also adds Koda's
+`PreToolUse` (`request_user_input`, timeout 5), `PostToolUse` (timeout 5) and `Stop` (timeout 15) groups; other user hooks
+and events stay untouched. **Trust review:** Codex trusts a hook by its hash, so every new or changed entry stays untrusted
+(«Hooks need review») until it is reviewed: the preview and the applied install print that guidance — open Codex, run
+`/hooks` and trust the Koda hooks again (the installer never touches `~/.codex/config.toml`). Dry run by default;
+`--apply` asks for the typed confirmation word and prints `Backup:` and a `Rollback:` command (how to undo). `--remove`
+(with `--apply`) removes only the Koda entries.
+
+```sh
+node apps/desktop-gs/bin/koda-codex-source.cjs install --user              # preview; nothing is written
+node apps/desktop-gs/bin/koda-codex-source.cjs install --user --apply      # asks for the typed word
+node apps/desktop-gs/bin/koda-codex-source.cjs install --user --remove --apply
+```
+
+The installed entry runs `<node> <abs>/bin/koda-hook.cjs codex permission-request --timeout-sec 120` as a shell command
+string (Codex entries have no `args` array), which asks the island over the QP/1 question lane and answers with the exact
+wrapped `hookSpecificOutput` `allow` / `deny` decision only (no `updatedInput` or `updatedPermissions`; the existing
+Codex adapter caps the island card at 115 s under that 120 s hook budget). Verified on 21-dic with real codex-cli 0.171.0
+in an isolated `CODEX_HOME` (copied `auth.json` shredded afterwards): `hooks/list` reported the four entries untrusted
+with their hashes; after trusting them in the isolated `config.toml`, a `codex app-server` turn whose `PermissionRequest`
+hook answered `allow` from a fake QP/1 island ran the command (marker file created), one that answered `deny` blocked it
+(no marker), and the app-server client received no approval request. Tests use an isolated fake QP/1 island
+(`test/fake-receiver.cjs`) and a fresh 0700 HOME under `/run/user/<uid>`; the real `~/.codex` is never touched.
+**UNVERIFIED:** the real Codex desktop app, the interactive Codex TUI (managed daemon), Codex `exec` (never asks
+approvals in 0.171.0), macOS and Windows, and cloud sessions.
+
 ## Tests
 
 ```sh
