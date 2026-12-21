@@ -65,6 +65,18 @@ pub const RATE_WINDOW_MS: u64 = 60_000;
 /// transport.cjs line 81: the exact handshake answer, newline included
 /// (adapter.cjs compares the bytes literally and closes on any deviation).
 pub const READY_LINE: &[u8] = b"{\"v\":1,\"type\":\"ready\"}\n";
+/// AVISOS-03 T7: the ready answer for a `hello` that asked for the `cwd` capability (`"cwd":1`); a plain hello keeps READY_LINE.
+pub const READY_CWD_LINE: &[u8] = b"{\"v\":1,\"type\":\"ready\",\"cwd\":true}\n";
+
+/// AVISOS-03 T7: exact `"cwd":1` capability request (same shape as `structured`); anything else is refused.
+fn cwd_capability(value: Option<&Value>) -> bool {
+    matches!(value, Some(Value::Number(n)) if n.as_i64() == Some(1))
+}
+
+/// Whether a decoded `hello` asked for the optional `cwd` capability (the caller answers READY_CWD_LINE).
+pub fn hello_requests_cwd(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(bytes).ok().is_some_and(|v| cwd_capability(v.get("cwd")))
+}
 
 // --- identity helpers (core.cjs lines 4-7) ---------------------------------
 
@@ -136,6 +148,22 @@ pub struct Message {
     pub title: Option<String>,
     #[serde(rename = "detail", skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// AVISOS-03 T7: OPTIONAL session folder on an `attention` notice (absolute path, bounded, no control characters);
+    /// host-only, so the island can open it in Gentle Shell Desktop. Never serialized to the page.
+    #[serde(rename = "cwd", skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// AVISOS-03 T7: bound of an optional `cwd` field, in bytes (one 512-byte frame still caps the whole thing).
+pub const CWD_MAX: usize = 2048;
+
+/// AVISOS-03 T7: an optional `cwd` is an absolute folder path with no control characters. Anything else refuses the
+/// whole frame (the decoders stay strict); existence and directory-ness are checked again right before any launch.
+pub fn cwd_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= CWD_MAX
+        && !value.chars().any(char::is_control)
+        && std::path::Path::new(value).is_absolute()
 }
 
 /// S10 (L25): the optional display name of a project — a basename, at most 64 chars of `[A-Za-z0-9._ -]`,
@@ -244,6 +272,11 @@ pub fn decode(
     // (core.cjs line 16: keys.length must equal Object.keys().length).
     let kind = object.get("type").and_then(Value::as_str);
     let mut keys: Vec<&str> = vec!["v", "type", "project", "sessionId", "at"];
+    // AVISOS-03 T7: a hello may opt in to the `cwd` capability; an old frame without it stays valid.
+    if kind == Some("hello") && object.contains_key("cwd") {
+        if !cwd_capability(object.get("cwd")) { return Err(DecodeError::InvalidSchemaOrScope); }
+        keys.push("cwd");
+    }
     if kind == Some("settled") || kind == Some(KIND_ATTENTION) {
         keys.push("id");
         // S4/T2: an attention notice carries its own one-line display text.
@@ -255,6 +288,10 @@ pub fn decode(
         if object.contains_key("projectName") || object.contains_key("agent") {
             keys.push("projectName");
             keys.push("agent");
+        }
+        // AVISOS-03 T7: an attention notice may carry the session's folder; an old frame without it stays valid.
+        if kind == Some(KIND_ATTENTION) && object.contains_key("cwd") {
+            keys.push("cwd");
         }
     }
     if object.len() != keys.len() || !keys.iter().all(|key| object.contains_key(*key)) {
@@ -301,6 +338,20 @@ pub fn decode(
     } else {
         (None, None)
     };
+    let cwd = if kind == Some(KIND_ATTENTION) {
+        match object.get("cwd") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .filter(|text| cwd_ok(text))
+                    .ok_or(DecodeError::InvalidSchemaOrScope)?
+                    .to_string(),
+            ),
+        }
+    } else {
+        None
+    };
     let message = Message {
         v: 1,
         kind: kind.unwrap_or_default().to_string(),
@@ -312,6 +363,7 @@ pub fn decode(
         agent,
         title,
         detail,
+        cwd,
     };
     validate(&message, expected_project, identity, now)?;
     Ok(message)
@@ -538,6 +590,12 @@ pub struct Notice {
     pub project_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// AVISOS-03 T7: the producer's local session folder; HOST-ONLY, never serialized (the page only names an id).
+    #[serde(skip)]
+    pub cwd: Option<String>,
+    /// AVISOS-03 T7: whether the island holds a folder it can open in Gentle Shell Desktop (absent when false).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_open: bool,
 }
 
 pub const NOTICE_TITLE: &str = "Pi terminó su turno";
@@ -680,6 +738,8 @@ impl NoticeStore {
                 kind: KIND_ATTENTION,
                 project_name: event.project_name.clone(),
                 agent: event.agent.clone(),
+                cwd: event.cwd.clone(),
+                folder_open: event.cwd.is_some(),
             }
         } else {
             Notice {
@@ -697,6 +757,8 @@ impl NoticeStore {
                 kind: KIND_SETTLED,
                 project_name: event.project_name.clone(),
                 agent: event.agent.clone(),
+                cwd: None,
+                folder_open: false,
             }
         };
         // S4/T2: a pending prompt LEADS the strip — the human must see it at once — like a transport failure; a settled
@@ -757,6 +819,8 @@ impl NoticeStore {
             kind: KIND_TRANSPORT,
             project_name: None,
             agent: None,
+            cwd: None,
+            folder_open: false,
         });
         // Still bounded by QUEUE — but the failure leads and is never the
         // victim: drop the OLDEST settled notice instead (the legacy
@@ -1243,6 +1307,7 @@ mod tests {
                 agent: None,
                 title: None,
                 detail: None,
+                cwd: None,
             };
             assert!(!store.accept(&message, NOW), "accept must reject {kind}");
         }
@@ -1456,6 +1521,28 @@ mod tests {
         assert!(store.accept(&message, NOW));
         let value = serde_json::to_value(&store.snapshot(NOW)[0]).unwrap();
         assert!(value.get("projectName").is_none() && value.get("agent").is_none(), "{value}");
+        assert!(value.get("folderOpen").is_none() && value.get("cwd").is_none(), "{value}");
+    }
+
+    #[test]
+    fn an_attention_cwd_is_optional_validated_and_never_serialized_to_the_page() {
+        let (project, identity) = (project(), identity_of(&project()));
+        assert_eq!(parse(&attention_value("attn-1"), &project, Some(&identity), NOW).unwrap().cwd, None, "an old frame stays valid");
+        let mut framed = attention_value("attn-2"); framed["cwd"] = json!("/work/workspace");
+        let with = parse(&framed, &project, Some(&identity), NOW).expect("attention with cwd");
+        assert_eq!(with.cwd.as_deref(), Some("/work/workspace"));
+        let mut store = NoticeStore::new(project.clone()); assert!(store.accept(&with, NOW));
+        let notice = &store.snapshot(NOW)[0]; assert_eq!(notice.cwd.as_deref(), Some("/work/workspace"));
+        let value = serde_json::to_value(notice).unwrap();
+        assert_eq!(value["folderOpen"], true, "the page only learns whether the folder action exists");
+        assert!(value.get("cwd").is_none(), "the path itself never reaches the page: {value}");
+        // (a cwd longer than CWD_MAX cannot fit the 512-byte notice frame; question_tests.rs bounds it on the question lane)
+        for bad in [json!("workspace"), json!("/w/a\nb"), json!(7)] {
+            let mut v = attention_value("attn-3"); v["cwd"] = bad.clone();
+            assert_eq!(parse(&v, &project, Some(&identity), NOW), Err(DecodeError::InvalidSchemaOrScope), "cwd {bad}");
+        }
+        let mut settled = settled_value(&project); settled["cwd"] = json!("/work/workspace");
+        assert_eq!(parse(&settled, &project, Some(&identity), NOW), Err(DecodeError::InvalidSchemaOrScope), "cwd is attention-only");
     }
 
     #[test]
@@ -1607,7 +1694,7 @@ mod tests {
         let mut store = NoticeStore::new(project.clone());
         let smoke = Message { v: 1, kind: KIND_ATTENTION.to_string(), project: project.clone(),
             session_id: "session-1".into(), at: NOW as i64, id: Some("attn-9".into()),
-            project_name: None, agent: None, title: None, detail: None };
+            project_name: None, agent: None, title: None, detail: None, cwd: None };
         assert!(store.accept(&smoke, NOW), "the store admits the validated shape");
         assert_eq!(store.snapshot(NOW)[0].title, "", "an absent title stays empty, never invented");
     }

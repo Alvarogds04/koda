@@ -28,9 +28,9 @@ const machinesPayload = (cwd, state = 'waiting') => [{ id: MACHINE_ID, name: MAC
   lastSeen: 1797602619465, sessions: [sessionPayload(cwd, state)] }];
 const dialog = (id, method, extra = {}) => ({ type: 'extension_ui_request', id, method, title: 'T', ...extra });
 
-async function startProducer(t, { forbid = false, refuseQuestions = false, dropReady = 0 } = {}) {
+async function startProducer(t, { forbid = false, refuseQuestions = false, cwdCapability = true, dropReady = 0 } = {}) {
   const gs = await fakeGs(t, { prefix: PREFIX, forbid });
-  const receiver = await fakeReceiver(t, { refuseQuestions, dropReady });
+  const receiver = await fakeReceiver(t, { refuseQuestions, cwdCapability, dropReady });
   const fake = fakeClock();
   const logs = [];
   let islandUp = true;
@@ -59,14 +59,16 @@ test('waiting session: exact attention frame, session SSE question, answer hook,
   const attentionPromise = receiver.next('attention');
   gs.machines(machinesPayload(cwd));
   const attention = await attentionPromise;
-  assert.deepEqual(sortedKeys(attention), ['agent', 'at', 'detail', 'id', 'project', 'projectName', 'sessionId', 'title', 'type', 'v']);
+  assert.deepEqual(sortedKeys(attention), ['agent', 'at', 'cwd', 'detail', 'id', 'project', 'projectName', 'sessionId', 'title', 'type', 'v']);
+  assert.equal(attention.cwd, cwd, 'the session folder travels with the notice');
   assert.equal(attention.v, 1); assert.equal(attention.type, 'attention');
   assert.equal(attention.project, project); assert.equal(attention.sessionId, sessionId);
   assert.equal(attention.title, 'Gentle Shell te necesita');
   assert.equal(attention.detail, 'alvaro-ai · workspace');
   assert.equal(attention.projectName, 'workspace'); assert.equal(attention.agent, 'gentle-shell');
   assert.match(attention.id, UUID4);
-  assert.deepEqual(sortedKeys(receiver.frames[0]), ['at', 'project', 'sessionId', 'type', 'v']);
+  assert.deepEqual(sortedKeys(receiver.frames[0]), ['at', 'cwd', 'project', 'sessionId', 'type', 'v']);
+  assert.equal(receiver.frames[0].cwd, 1, 'the producer asks for the cwd capability in its hello');
   assert.equal(receiver.frames[0].type, 'hello'); assert.equal(receiver.frames[0].project, project);
   assert.equal(receiver.frames[0].sessionId, sessionId);
 
@@ -80,8 +82,9 @@ test('waiting session: exact attention frame, session SSE question, answer hook,
   gs.session(MACHINE_ID, SESSION, 'snapshot', { messages: [{ private: 'never forwarded' }], state: { isStreaming: false },
     questions: [dialog(Q1, 'select', { title: 'Choose a color', options: ['Alpha', 'Beta', 'Gamma'] })] });
   const question = await questionPromise;
-  assert.deepEqual(sortedKeys(question), ['agent', 'allowFreeText', 'at', 'expiresAt', 'id', 'kind', 'options', 'project',
+  assert.deepEqual(sortedKeys(question), ['agent', 'allowFreeText', 'at', 'cwd', 'expiresAt', 'id', 'kind', 'options', 'project',
     'projectName', 'questionVersion', 'sessionId', 'text', 'type', 'v']);
+  assert.equal(question.cwd, cwd, 'the session folder travels with the question');
   assert.equal(question.v, 1); assert.equal(question.type, 'question'); assert.equal(question.questionVersion, 1);
   assert.equal(question.project, project); assert.equal(question.sessionId, sessionId);
   assert.equal(question.kind, 'question'); assert.equal(question.text, 'Choose a color');
@@ -115,6 +118,26 @@ test('waiting session: exact attention frame, session SSE question, answer hook,
   await waitFor(() => !gs.hasSession(KEY));
   assert.deepEqual(gs.requests.map(request => request.method), ['GET', 'GET']);
   assert.equal(gs.requests.every(request => request.host === `127.0.0.1:${gs.port}`), true);
+});
+
+test('cwd is never carried for a remote machine, a relative path or a folder too long for the 512-byte notice frame', async t => {
+  const gs = await fakeGs(t, { prefix: PREFIX }), receiver = await fakeReceiver(t);
+  const producer = new GsProducer({ web: resolveWebConfig({ KODA_GS_WEB_URL: gs.baseUrl }),
+    island: { platform: process.platform, resolve: () => ({ endpoint: receiver.endpoint, runtime: receiver.runtime }) },
+    clock: fakeClock().clock, log: () => {} });
+  t.after(() => producer.stop()); producer.start();
+  await waitFor(() => gs.eventsConnections() === 1);
+  const one = async (id, cwd, state) => {
+    const machines = [{ id: id === 's-remote' ? 'other' : MACHINE_ID, name: MACHINE_NAME, sessions: [{ id, title: 'workspace', cwd, state, since: 1 }] }];
+    if (state === 'idle') { gs.machines(machines); return null; }
+    const frame = receiver.next('attention'); gs.machines(machines); return frame;
+  };
+  assert.equal('cwd' in await one('s-remote', '/remote/workspace', 'waiting'), false, "another machine's folder is never openable here");
+  await one('s-remote', '/remote/workspace', 'idle');
+  assert.equal('cwd' in await one('s-rel', 'relative/workspace', 'waiting'), false, 'only an absolute folder is carried');
+  const big = await one('s-big', `/${'a'.repeat(1200)}`, 'waiting');
+  assert.equal('cwd' in big, false, 'an oversized folder is dropped, never a broken frame');
+  assert.ok(Buffer.byteLength(JSON.stringify(big)) <= 512, 'the notice frame still fits 512 bytes');
 });
 
 test('records: notify ignored; input/confirm/permission-select mapped; resolved cancels in-flight; ended clears and stays closed', async t => {
@@ -330,6 +353,53 @@ test('attention in flight when the session stops waiting or the producer stops: 
     assert.equal(clears[0].sessionId, `this-${SESSION}`);
     assert.equal(island.frames.filter(frame => frame.type === 'attention').length, 1);
   }
+});
+
+// R1-002: an old receiver refuses a hello carrying the unknown `cwd` capability key (it closes before any ready
+// reply); the producer reconnects once with the baseline hello, sends frames without cwd, remembers the resolved
+// socket path and never re-issues a displayed question on a later disconnect.
+test('old receiver refusing the cwd opt-in: one baseline fallback, no cwd, later disconnect never re-issues a question', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver } = await startProducer(t, { cwdCapability: false });
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  const attention = await attentionPromise;
+  assert.equal(attention.title, 'Gentle Shell te necesita'); assert.equal('cwd' in attention, false, 'the fallback notice carries no cwd');
+  const parsed = () => receiver.rawFrames.map(raw => JSON.parse(raw));
+  const hellos = parsed().filter(frame => frame.type === 'hello');
+  assert.deepEqual(hellos.map(frame => frame.cwd), [1, undefined], 'one refused opt-in hello, then one baseline hello');
+  await waitFor(() => gs.hasSession(KEY));
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog(Q1, 'input', { title: 'Your name' }));
+  const question = await questionPromise;
+  assert.equal(question.text, 'Your name'); assert.equal('cwd' in question, false, 'the fallback question carries no cwd');
+  assert.equal(parsed().some(frame => ['attention', 'question', 'questions_hello'].includes(frame.type) && Object.hasOwn(frame, 'cwd')), false, 'no cwd frame is ever sent to the old receiver');
+  assert.equal(parsed().filter(frame => frame.type === 'hello').length, 3, 'the question lane also uses the remembered baseline hello');
+  for (const client of receiver.clients) client.destroy();
+  await tick(60);
+  assert.equal(parsed().filter(frame => frame.type === 'question').length, 1, 'the displayed question is not re-issued on a later disconnect');
+  const clearPromise = receiver.next('attention_clear'); gs.machines(machinesPayload(cwd, 'idle')); await clearPromise;
+  const againPromise = receiver.next('attention'); gs.machines(machinesPayload(cwd));
+  assert.equal('cwd' in await againPromise, false, 'later frames omit cwd');
+  assert.deepEqual(parsed().filter(frame => frame.type === 'hello').slice(-1).map(frame => frame.cwd), [undefined], 'the unsupported endpoint is remembered: no new opt-in hello');
+});
+
+// R1-002: a receiver that grants the opt-in capability (ready/questions_ready carry "cwd":true) receives cwd.
+test('receiver granting the cwd capability: notice and question arrive with cwd', async t => {
+  const cwd = cwdFixture(t);
+  const { gs, receiver } = await startProducer(t);
+  const attentionPromise = receiver.next('attention');
+  gs.machines(machinesPayload(cwd));
+  const attention = await attentionPromise;
+  assert.equal(attention.cwd, cwd, 'the granted notice carries the folder');
+  await waitFor(() => gs.hasSession(KEY));
+  const questionPromise = receiver.next('question');
+  gs.session(MACHINE_ID, SESSION, 'record', dialog(Q1, 'input', { title: 'Your name' }));
+  const question = await questionPromise;
+  assert.equal(question.cwd, cwd, 'the granted question carries the folder');
+  assert.equal(receiver.frames.find(frame => frame.type === 'hello').cwd, 1, 'the attention lane opts in on hello');
+  assert.equal(receiver.frames.find(frame => frame.type === 'questions_hello').cwd, 1, 'the question lane opts in on questions_hello');
+  assert.equal(receiver.rawFrames.length, receiver.frames.length, 'no frame was refused');
 });
 
 test('receiver drops right after READY: the notice is not sent, the producer retries and delivers it once healthy', async t => {

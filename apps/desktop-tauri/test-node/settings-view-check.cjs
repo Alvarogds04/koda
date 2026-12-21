@@ -276,6 +276,36 @@ test('the daemon connection is one icon + one word; a problem is never hidden', 
   assert.equal(S.connectionView({ connection: 'whatever' }).word, 'Sin motor', 'unknown = honest «no motor», never «connected»');
 });
 
+// ---- T8b (S10/R2-001): the cause is a FIELD, never a slice of the aria ------------------------
+test('T8b: every connection state carries its cause as a field, and the aria is built from it', () => {
+  const states = [
+    { connection: 'no_daemon' }, { connection: 'lost' }, { connection: 'refused' }, { connection: 'bad_session' }, { connection: 'whatever' },
+    { connection: 'connected', engine: 'starting' }, { connection: 'connected', engine: 'restarting' }, { connection: 'connected', engine: 'stopped' },
+    { connection: 'no_daemon', last_error: { code: 'node_missing', n: 1 } }, { connection: 'no_daemon', last_error: { code: 'pi_missing', n: 1 } },
+    { connection: 'no_daemon', last_error: { code: 'bundled_runtime_invalid', n: 1 } },
+    { connection: 'no_daemon', retry_in: 12 }, { connection: 'lost', retry_in: 7 },
+  ];
+  for (const state of states) {
+    const view = S.connectionView(state);
+    assert.equal(typeof view.cause, 'string', `the cause is a field: ${JSON.stringify(state)}`);
+    assert.ok(view.cause.length > 0, `and it is known: ${JSON.stringify(state)}`);
+    // the announced sentence is the word, the colon and THAT cause: nothing to parse, and the reading order is the same
+    assert.equal(view.aria, `${view.word}: ${view.cause}`, `${JSON.stringify(state)}: aria reads as before`);
+    assert.equal(S.connectionCause(state), view.cause, 'connectionCause returns the field, not a substring');
+  }
+  // nothing is known before the first answer: no cause to state, and the pinned wait sentence is untouched
+  const waiting = S.connectionView(null);
+  assert.equal(waiting.cause, '');
+  assert.equal(waiting.aria, 'Conectando con el motor del agente.');
+  assert.equal(S.connectionCause(null), '');
+  // byte for byte, the words the rest of Ajustes pins
+  assert.equal(S.connectionView({ connection: 'lost' }).aria, 'Motor caído: Se perdió la conexión con el motor.');
+  assert.equal(S.connectionView({ connection: 'refused' }).aria, 'Motor no responde: El motor rechazó o no completó la conexión.');
+  assert.equal(S.connectionView({ connection: 'no_daemon' }).aria, 'Sin motor: Koda no encuentra el motor (jesscore) en marcha; sin él no hay chat, cuentas ni proveedores. Revisá que jesscore esté instalado y arrancado.');
+  assert.equal(S.connectionView({ connection: 'no_daemon', last_error: { code: 'node_missing', n: 1 } }).aria, 'Falta Node.js: instalalo desde nodejs.org.');
+  assert.match(S.connectionView({ connection: 'no_daemon', retry_in: 12 }).aria, /Reintento automático en 12 s\.$/);
+});
+
 // ---- providers & accounts ----------------------------------------------------------------
 const state = (extra = {}) => ({ connection: 'connected', providers: [
   { id: 'anthropic', name: 'Anthropic', methods: ['api_key', 'oauth'], configured: false },

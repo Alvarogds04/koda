@@ -157,18 +157,20 @@ body.hub-window .hub-hero h1, body.hub-window .hub-hero.compact h1 { line-height
 
 @media (prefers-reduced-motion: reduce) { .nusa-veil { transition: none; } }
 
-/* HU-063 T2: page «Isla» — live preview of the notch scale (settings-isla-mount.js sets --k on .isla-notch).
-   S3 (04 ajustes 1): the island IS the floating card now, so the preview draws that card at 1/5 of its real size — 720x150 r26 with a
-   hairline becomes 144x30 r5.2 — centred in the box. It used to hang from the top as the retired notch (r0 0 14 14, margin -8). */
+/* HU-063 T2: page «Isla» — live preview of the island's scale (settings-isla-mount.js sets --k on .isla-notch).
+   S3 (04 ajustes 1): the island IS the floating card, so the preview draws it at 1/5 of its real size with a hairline, centred in its box.
+   K3-15 T10b (S15): the card is the CANVAS — 504x460 r20 — so the preview is 100.8 x 92 r4 (it drew the retired 720x150 r26 notch at
+   144x30 r5.2). The box is as tall as the card it holds (it was a fixed 64px with overflow: hidden, which would clip a 92px card);
+   at the largest scale (×1.25) the card is 126 x 115 and still fits. */
 body.hub-window .isla-stage {
   display: flex; align-items: center; justify-content: center;
-  height: 64px; padding: 0; overflow: hidden;
+  height: auto; min-height: 64px; padding: 10px 0; overflow: hidden;
   border-radius: 10px; background: var(--win-bg); border: 1px solid var(--win-line);
 }
 body.hub-window .isla-notch {
   --k: 1;
-  width: calc(var(--k) * 144px); max-width: 100%; height: calc(var(--k) * 30px);
-  border-radius: calc(var(--k) * 5.2px); /* r26 on the real 720x150 card, the same 1/5 scale as width and height */
+  width: calc(var(--k) * 100.8px); max-width: 100%; height: calc(var(--k) * 92px);
+  border-radius: calc(var(--k) * 4px); /* r20 on the real 504x460 canvas card, the same 1/5 scale as width and height */
   margin-top: 0; background: #000; box-shadow: 0 0 0 1px var(--win-line);
   transition: width 0.25s, height 0.25s;
 }

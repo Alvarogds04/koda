@@ -18,7 +18,9 @@ const snap = () => {
   const r = await H.open({ question: 'plain' });
   try {
     await r.page.waitForTimeout(500);
-    await r.page.evaluate(() => { window.__islandSetView('chat', 720, 240); document.getElementById('chat-input').value = 'borrador'; document.getElementById('chat-input').focus(); });
+    // K3-15 T10b (S15): the chat IS a canvas state — 504x460, geometry::CANVAS_REST — so the check opens it at that size (the old
+    // 720x240 chat no longer exists as a design target and made the card's centre land in a gap between its rows)
+    await r.page.evaluate(() => { window.__islandSetView('chat', 504, 460); document.getElementById('chat-input').value = 'borrador'; document.getElementById('chat-input').focus(); });
     await r.page.waitForTimeout(900);
     let s = await r.page.evaluate(snap);
     assert.equal(s.view, 'chat'); assert.equal(s.take, null, 'no take-over shell under the chat');

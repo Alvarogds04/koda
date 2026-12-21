@@ -75,19 +75,37 @@
   // can share a source, and Pi is never relabeled as Claude Code.
   const SOURCES = { 'Claude Code': 'integration_claude', Codex: 'agent_codex', Gemini: 'agent_gemini', OpenCode: 'agent_opencode' };
   // H: each agent class has its own mascot colour (no four identical blue dots); the human's own pill colour always wins.
+  // K3-15 L6: Claude's DEFAULT is still the 'orange' palette entry that the rails and Ajustes share, but the colour that entry
+  // paints is Claude orange, not the Compras orange — the CSS keys that on data-agent (style.css --agent-claude).
   const AGENT_COLOR = Object.freeze({ Pi: 'green', 'Claude Code': 'orange', Codex: 'purple', Gemini: 'mint', OpenCode: 'blue' });
+  // The identity tag the stylesheet keys a Claude-only paint on (only the default orange is replaced). It rides the row
+  // because `mount` (the browser half) cannot see this closure: the pure model is the one place that knows the agent.
+  const AGENT_TAG = Object.freeze({ 'Claude Code': 'claude' });
   const PALETTE = new Set(['green', 'blue', 'mint', 'orange', 'purple']);
+  /** The human's EXPLICIT saved colour for this agent class, or null. pills.js only writes a key when a colour was actually
+   *  chosen, so the presence of the class's OWN key is what makes it explicit — the default never lands here. */
+  function chosenColor(kindLabel, prefs) {
+    const key = SOURCES[kindLabel];
+    if (!key || !prefs || !prefs.pillColors || !Object.prototype.hasOwnProperty.call(prefs.pillColors, key)) return null;
+    const chosen = prefs.pillColors[key];
+    return typeof chosen === 'string' && (PALETTE.has(chosen) || /^#[0-9a-fA-F]{6}$/.test(chosen)) ? chosen : null;
+  }
   function agentColor(kindLabel, prefs) {
-    const chosen = prefs && prefs.pillColors ? prefs.pillColors[SOURCES[kindLabel]] : null;
-    if (typeof chosen === 'string' && (PALETTE.has(chosen) || /^#[0-9a-fA-F]{6}$/.test(chosen))) return chosen;
-    return AGENT_COLOR[kindLabel] || 'blue';
+    return chosenColor(kindLabel, prefs) || AGENT_COLOR[kindLabel] || 'blue';
   }
   function sessionRows(view, prefs = {}) {
-    return (view?.state === 'ready' ? view.rows : []).map(row => ({
-      ...row, session: true, name: row.cwd ?? row.kindLabel, sourcePill: SOURCES[row.kindLabel] || null,
-      color: agentColor(row.kindLabel, prefs),
-      pose: row.tools?.steps.some(s => s.state === 'running') ? 'working' : row.tools?.steps.at(-1)?.state === 'error' ? 'error' : 'idle',
-    })).sort((a, b) => Number(b.sourcePill === prefs.mainPill) - Number(a.sourcePill === prefs.mainPill) || Number(!!b.tools?.total) - Number(!!a.tools?.total));
+    return (view?.state === 'ready' ? view.rows : []).map(row => {
+      const chosen = chosenColor(row.kindLabel, prefs);
+      return {
+        ...row, session: true, name: row.cwd ?? row.kindLabel, sourcePill: SOURCES[row.kindLabel] || null,
+        color: chosen || AGENT_COLOR[row.kindLabel] || 'blue',
+        // K3-15 L6 (review R2-001/R3-001): the Claude-orange paint is the agent's IDENTITY, so the row is tagged only when the
+        // colour is the default mapping. An explicit saved palette entry — orange included — is the human's choice and keeps
+        // the standard palette gradient.
+        agent: chosen ? null : AGENT_TAG[row.kindLabel] || null,
+        pose: row.tools?.steps.some(s => s.state === 'running') ? 'working' : row.tools?.steps.at(-1)?.state === 'error' ? 'error' : 'idle',
+      };
+    }).sort((a, b) => Number(b.sourcePill === prefs.mainPill) - Number(a.sourcePill === prefs.mainPill) || Number(!!b.tools?.total) - Number(!!a.tools?.total));
   }
 
   /** Copy for an over-cap frame, or null when the list was not cut. */
@@ -294,6 +312,7 @@ function mount(V) {
       if (typeof AbitoClay !== 'undefined') {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('class', 'island-agent-clay'); svg.dataset.color = st?.color || 'blue';
+        svg.dataset.agent = st?.agent || '';
         const stops = window.AbitoAvatarColors?.gradientStops(st?.color || 'blue');
         for (let i = 0; i < 3; i++) svg.style.setProperty(`--chosen-${i + 1}`, stops?.[i] || '');
         slot.append(svg);
@@ -397,6 +416,7 @@ function mount(V) {
       slot.addEventListener('click', event => { if (event.isTrusted === true && canFocus()) selectSession(r.id); });
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('class', 'island-agent-clay'); svg.dataset.color = r.color;
+      svg.dataset.agent = r.agent || '';
       const stops = window.AbitoAvatarColors?.gradientStops(r.color);
       for (let i = 0; i < 3; i++) svg.style.setProperty(`--chosen-${i + 1}`, stops?.[i] || '');
       slot.append(svg); grid.append(slot);

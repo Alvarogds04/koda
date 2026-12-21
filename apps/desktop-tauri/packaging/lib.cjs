@@ -12,10 +12,19 @@ const IDENTIFIER = 'com.abitog.Koda';
 const RESERVED = ['com.abitog.Abito', 'com.abitog.Abito.Preview', 'abito-desktop', 'abito-desktop-preview'];
 const FRONTEND_FILES = ['DESIGN.md', 'avatar-colors.js', 'character-desktop-logic.js', 'character-minibots.js', 'character-motion.js', 'chat-cards.js', 'chat-markdown.css', 'chat-markdown.js', 'chat-view.js', 'chat.js', 'clay-engine.js', 'desktop-character.css', 'desktop-character.html', 'desktop-character.js', 'desktop.js', 'gmail-view.css', 'gmail-view.js', 'icons.js', 'index.html', 'integrations-deployments.js', 'integrations-finance.js', 'integrations-mail.js', 'integrations-n8n.js',
   'integrations-notion.js', 'integrations-payments.js', 'integrations-view.js', 'minikodas-settings.js', 'island-idle.js', 'island-integrations.js', 'island-integrations.css', 'island-header.js', 'island-github.js', 'island-shortcuts.js', 'island-desktop.js', 'island-dictation.js', 'island-voice.js', 'island-voice.css', 'island-plan.js', 'island-interaction.js', 'island.js', 'notify-view.js', 'notify.js', 'overview-view.js', 'pill-catalog.js', 'pill-settings.js', 'pills-view.js', 'paused.js', 'spotify-view.js', 'pills.js', 'sessions-ticker.js', 'settings-view.js', 'settings.js', 'sound-engine.js', 'sound-wiring.js', 'specialists-view.js', 'specialists.js', 'style.css', 'theme.js'];
-FRONTEND_FILES.push('koda-catalog.js', 'koda-logic.js', 'koda-skin.js', 'koda-skin.css', 'koda/koda-chibi-24.png', 'koda/koda-chibi-32.png');
+FRONTEND_FILES.push('koda-catalog.js', 'koda-logic.js', 'koda-driver.js', 'koda-skin.js', 'koda-skin.css', 'koda/koda-chibi-24.png', 'koda/koda-chibi-32.png');
 // K2-11 S2/S6: the calendar card of the island's shortcuts row (its own line, next to the GitHub one).
 FRONTEND_FILES.push('calendar-view.js');
 FRONTEND_FILES.push('desktop-highlight.html', 'desktop-highlight.css', 'question-toast.css', 'question-toast.js', 'island-layout.js', 'island-nusa.js', 'island-nusa-bodies.js', 'island-nusa-mount.js', 'island-nusa.css', 'island-shortcuts-mount.js', 'island-minikodas.js', 'settings-nusa.css', 'settings-nusa.js', 'settings-nusa-mount.js', 'settings-isla.js', 'settings-isla-mount.js');
+// K3-15 T4a (S6): the «+» menu of the composer, a list of rows drawn from a closed descriptor (never from data).
+FRONTEND_FILES.push('composer-menu.js');
+// K3-15 T1 (S1/S3): the island's two rails and the fold to Koda — the pure model first (it takes its widths from island-layout.js), then its mount.
+FRONTEND_FILES.push('island-rails.js', 'island-rails-mount.js');
+// K3-15 T6 (S8): the Abitobot page (Finanzas) — interface with marked test data, its own entry point and no host verb.
+FRONTEND_FILES.push('finanzas-page.js');
+// K3-15 T5a (S1/S2, ODD L16): the Abitobots slice imported verbatim from bca0437 — its pure model (the ONE source of the
+// Abitobots list) and its own K3-12 view, which stays inert until that view exists in the island.
+FRONTEND_FILES.push('island-abitobots.js', 'island-abitobots-mount.js');
 // Every embedded vendor source, generated module and license is a closed input.
 FRONTEND_FILES.push(
   'vendor/coucou/LICENSE', 'vendor/coucou/bridge-abito.js', 'vendor/coucou/package.json',
@@ -80,7 +89,7 @@ function checkR6(crate) {
 function checkFrontend(crate) {
   const root = path.join(crate, 'frontend');
   const walk = (prefix = '') => fs.readdirSync(path.join(root, prefix), { withFileTypes: true }).flatMap(entry => {
-    const rel = prefix + entry.name;
+    const rel = `${prefix}${entry.name}`;
     if (entry.isDirectory()) return walk(rel + '/');
     if (!entry.isFile()) throw new Error(`frontend/${rel} is not a regular file or directory`);
     return [rel];
@@ -252,7 +261,7 @@ function stageEntries(dir, problems, prefix = '', prune = '') {
     }
     if (stat.isDirectory()) {
       dirs.push(rel);
-      const nested = stageEntries(path.join(dir, name), problems, rel + '/');
+      const nested = stageEntries(path.join(dir, name), problems, `${rel}/`);
       files.push(...nested.files); dirs.push(...nested.dirs);
     } else if (stat.isFile()) files.push(rel);
     else problems.push(`${rel} is not a regular file or directory`);

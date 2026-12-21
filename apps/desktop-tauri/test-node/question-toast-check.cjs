@@ -590,6 +590,20 @@ T3('R1 a short one-line request keeps the buttons and has no «Ver todo»; repla
 T3('R1 a plain question never shows «Ver todo» (the toast click already opens it)', async () => {
   const q = await decideBoot(SNAP_NOW()); assert.equal(q.actions.hidden, true); assert.equal(q.actions.children[2].hidden, true);
 });
+// K3-15 T3c R3-001: the empty-mark path must not depend on replaceChildren existing. A DOM without it (a fake DOM, an old
+// engine) clears through textContent; the guard branch used to call replaceChildren unconditionally and threw.
+mtest('T3c R3-001 an unsupported CLI slot clears through textContent: unknown asker after a known one never throws', async () => {
+  const r = boot(SNAP_NOW());
+  vm.runInContext('window.AbitoIslandHeader = { cliIconFor: a => (a === "pi" ? "cliPi" : null), CLI_PATHS: { cliPi: "M4 12h16" } }', r.ctx);
+  r.emit(SNAP_NOW());
+  const cli = r.toast.children[1].children.find(c => c.className === 'q-toast-cli');
+  assert.equal(cli.hidden, false, 'the known asker paints its mark'); assert.equal(cli.children.length, 1, 'one glyph');
+  delete cli.replaceChildren; // the slot has no such method; textContent is the only way to clear it
+  Object.defineProperty(cli, 'textContent', { configurable: true, get: () => cli._text || '', set: v => { cli._text = String(v); cli.children = []; } });
+  assert.doesNotThrow(() => r.emit(snap({ pending: pending({ agent: 'nope', agent_label: 'Nope' }) })));
+  assert.equal(cli.hidden, true, 'the slot ends hidden'); assert.equal(cli.children.length, 0, 'and empty: no previous mark');
+  assert.equal(cli.textContent, '');
+});
 T3('source contract: textContent only, no innerHTML, no new shortcut, 32px buttons with a 44px hit area', () => {
   const js = fs.readFileSync(path.join(frontend, 'question-toast.js'), 'utf8'), css = fs.readFileSync(path.join(frontend, 'question-toast.css'), 'utf8');
   assert.doesNotMatch(js, /innerHTML|outerHTML|insertAdjacentHTML/);

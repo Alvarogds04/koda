@@ -1,6 +1,7 @@
 'use strict';
 // RESULT.md §6 normalized model for Gentle Shell sessions and dialogs. Bot vs session identity is not
 // available from the GS web payloads (/api/events, /api/session): it is never invented here.
+const path = require('node:path');
 const DIALOG_METHODS = ['select', 'confirm', 'input', 'editor'];
 const WIRE_NAME = /^[A-Za-z0-9._ -]{1,64}$/;
 const ALLOW_RE = /^(allow\b|permitir\b|aprobar\b)/i;
@@ -51,4 +52,9 @@ function normalizeQuestion(session, raw) {
   };
 }
 
-module.exports = { isDialog, normalizeSession, normalizeQuestion, projectNameOf };
+// The folder the island may open in Gentle Shell Desktop (T7): only the LOCAL machine's folder, absolute, bounded and
+// without control characters (the same rule the island receiver enforces on the optional QP/1 `cwd` field).
+const wireCwd = (machine, cwd) => (machine === 'this' && typeof cwd === 'string' && cwd.length > 0 && Buffer.byteLength(cwd) <= 2048 &&
+  !/[\u0000-\u001f\u007f-\u009f]/.test(cwd) && path.isAbsolute(cwd) ? cwd : null);
+
+module.exports = { isDialog, normalizeSession, normalizeQuestion, projectNameOf, wireCwd };

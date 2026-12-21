@@ -214,6 +214,28 @@ test('T7: the open island lets a real pointer reach the Koda sprite (the compact
   assert.match(source, /const onCharacter = e => [^\n]*closest\('#clay, \.koda-sprite'\)/, 'a press on the sprite counts as the character');
 });
 
+test('AVISOS-03 T6 (S4): the island window is resizable with a 760x460 native floor and the funnel only grows it', () => {
+  const conf = JSON.parse(fs.readFileSync(path.join(__dirname, '../tauri.conf.json'), 'utf8')).app.windows[0];
+  assert.equal(conf.resizable, true, 'tauri.conf.json: the island window is user-resizable');
+  assert.deepEqual([conf.minWidth, conf.minHeight], [760, 460], 'tauri.conf.json: the native minimum is 760x460');
+  assert.deepEqual([conf.width, conf.height], [792, 580], 'the default size is unchanged');
+  assert.match(geometry, /pub const MIN_WINDOW: \(i32, i32\) = \(760, 460\);/, 'geometry::MIN_WINDOW is the 760x460 floor');
+  assert.match(geometry, /pub fn grow_only_window_size\(/, 'a pure grow-only window size rule exists');
+  assert.doesNotMatch(geometry, /classify_window_resize|record_host_window_size|PENDING_WINDOW_SIZES/, 'no resize-event classification heuristic remains');
+  const main = fs.readFileSync(path.join(__dirname, '../src/main.rs'), 'utf8');
+  const funnel = main.slice(main.indexOf('fn ensure_island_window('), main.indexOf('/// Set once a clean quit starts'));
+  assert.match(funnel, /let current = nativewindow::logical_size\(io\.size\(\)/, 'the funnel reads the CURRENT native window size each time');
+  assert.match(funnel, /geometry::grow_only_window_size\(current, needed, area, scale\)/, 'it only grows to the size the current view needs');
+  assert.match(funnel, /if io\.size\(\) != \(w, h\) \{\s*io\.set_size\(w, h\);/, 'the native window is only asked for the grown size');
+  assert.doesNotMatch(funnel, /user_resized|USER_WINDOW_SIZE/, 'the funnel does not remember or infer who resized the window');
+  assert.doesNotMatch(main, /USER_WINDOW_SIZE|HOST_WINDOW_REQUESTS|classify_window_resize|record_host_window_size|record_user_window_size/, 'no Resized classification state or queue survives');
+  assert.match(main, /nativewindow::set_min_size\(/, 'setup installs the native minimum floor');
+  const native = fs.readFileSync(path.join(__dirname, '../src/nativewindow.rs'), 'utf8');
+  assert.match(native, /pub\(crate\) fn set_min_size\(/, 'the native min-size helper exists');
+  assert.match(native, /MIN_WINDOW/, 'the GTK size request is the 760x460 floor, not the requested size');
+  assert.doesNotMatch(native, /gtk\.set_size_request\(lw, lh\)/, 'the GTK request no longer pins the window to its requested size');
+});
+
 test('isla-cualquier-lado S1: the open card keeps 12 px from the work-area edges, grows toward the free half, and a drag of it does not jump', () => {
   const geometry = fs.readFileSync(path.join(__dirname, '../src/geometry.rs'), 'utf8');
   const main = fs.readFileSync(path.join(__dirname, '../src/main.rs'), 'utf8');

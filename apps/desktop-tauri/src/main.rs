@@ -100,8 +100,17 @@ fn ensure_island_window(app: &AppHandle) -> Rect {
         let (x, y) = io.outer_position();
         return Rect { x, y, w, h };
     };
-    if io.size() != (wanted.w, wanted.h) {
-        io.set_size(wanted.w, wanted.h);
+    // AVISOS-03 T6 (S4): the window is user-resizable, and the funnel never infers who resized it. It reads the CURRENT
+    // native size and only GROWS it to the envelope the current view needs (grow_only_window_size: max per axis, clamped
+    // to the 760x460 floor and the work area), so a size the human made is never shrunk back; the card and the input
+    // region stay centred/anchored inside whatever window the OS really gives (islandshape::apply below).
+    let scale = io.scale();
+    let current = nativewindow::logical_size(io.size().0, io.size().1, scale).unwrap_or(geometry::ISLAND_WINDOW);
+    let needed = nativewindow::logical_size(wanted.w, wanted.h, scale).unwrap_or(geometry::ISLAND_WINDOW);
+    let grown = geometry::grow_only_window_size(current, needed, area, scale);
+    let (w, h) = geometry::scaled_size(grown, scale);
+    if io.size() != (w, h) {
+        io.set_size(w, h);
     }
     // A pill drag owns the position until its release settles it here.
     let dragging = state.island_drag.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -136,7 +145,7 @@ fn ensure_island_window(app: &AppHandle) -> Rect {
         }
     }
     islandshape::apply(app, None);
-    wanted
+    Rect { w, h, ..wanted }
 }
 
 /// Set once a clean quit starts (port of main.cjs `quitting`): guards the
@@ -272,13 +281,14 @@ fn start_transport(app: &AppHandle) {
     let connections_app = app.clone();
     let failure_app = app.clone();
     let question_app = app.clone();
-    // AC-08/K-C (S2, S6): the OLD engine path for agent requests is DISABLED, not deleted (human decision,
-    // 21 Nov). The one reversible switch at the crate root decides the QP/1 QUESTION lane inside the receiver;
-    // KODA_LEGACY_AGENT_REQUESTS=1 brings it back. K3-09 M6b-1: the `<runtime>/endpoint.json` handoff this
-    // switch used to gate is gone — Koda publishes no agent-notice endpoint any more, the engine does.
+    // AC-08/K-C (S2, S6), amended by AVISOS-03 T5 (S3, S1): the QP/1 QUESTION lane inside the receiver is
+    // ON by default so producers (`desktop-gs`, `desktop-pi`, harness hooks) get `questions_ready` and can
+    // ask/answer through the island. The one reversible switch at the crate root decides it: only the exact
+    // value KODA_LEGACY_AGENT_REQUESTS=0 turns it off. K3-09 M6b-1: the `<runtime>/endpoint.json` handoff
+    // this switch used to gate stays gone — Koda publishes no agent-notice endpoint any more, the engine does.
     let legacy_agent_requests = koda_island::legacy_agent_requests_enabled();
     if !legacy_agent_requests {
-        eprintln!("Agent requests are answered through jesscore; the legacy agent-request path is OFF (set KODA_LEGACY_AGENT_REQUESTS=1 to re-enable it).");
+        eprintln!("The legacy QP/1 agent-request question lane is OFF (KODA_LEGACY_AGENT_REQUESTS=0); producers keep their own terminal prompt.");
     }
     let options = transport::TransportOptions::new(runtime, state.project.clone())
         .legacy_questions(legacy_agent_requests)
@@ -364,8 +374,8 @@ struct AppState {
     /// Set on the first real character press: startup placement must not
     /// interfere once the human is interacting with the island.
     user_touch: AtomicBool,
-    /// Logical height of the native island window: the fixed 340 unless a long question asked for more
-    /// (island_window_height); Rust clamps it to 70% of the work area and ensure_island_window applies it.
+    /// Logical height of the native island window: the fixed 580 (CANVAS_MAX 760x540 plus its air) unless a long question asked
+    /// for more (island_window_height); Rust clamps it to 70% of the work area and ensure_island_window applies it.
     window_h: AtomicI32,
     /// Where the human dragged the island (window top-left, physical px); None keeps the top-centre default. Loaded from
     /// prefs at launch and replaced only by `island_move_end`.
@@ -1042,7 +1052,7 @@ fn island_shape(app: AppHandle, webview: tauri::Webview, state: State<AppState>,
 }
 
 /// A long question asks the island window to grow (and gives the height back when it closes). Same gate as island_shape: main
-/// window, sender, closed payload `{h}`, rate limit; Rust alone decides the size (>= 340, <= 70% of the work area), keeps the
+/// window, sender, closed payload `{h}`, rate limit; Rust alone decides the size (>= 580, <= 70% of the work area), keeps the
 /// top anchor and width, then the single native funnel applies it. Answers with the granted logical height.
 #[tauri::command]
 fn island_window_height(app: AppHandle, webview: tauri::Webview, state: State<AppState>, payload: Value) -> Result<Value, BridgeError> {
@@ -1185,7 +1195,7 @@ fn island_move_end(app: AppHandle, webview: tauri::Webview, state: State<AppStat
     let reported = islandshape::last_visible_height();
     let (edge, card_h) = {
         let core = state.core.lock().expect("core lock");
-        (core.edge, geometry::visible_card_height(reported, core.chat, core.chat_height()))
+        (core.edge, geometry::visible_card_height(reported, area.h, io.scale()))
     };
     let expanded = state.island_open.load(Ordering::SeqCst);
     let (spot, edge) = geometry::drop_spot(Rect { x: x + shift, y, w, h }, expanded, edge, card_h, area, io.scale());
@@ -1257,6 +1267,13 @@ async fn focus_host(
         &mut rate,
         now_ms(),
         |target, session, origin_request| {
+            // AVISOS-03 T7: Gentle Shell Desktop cannot open a session by id; the island opens the session's PROJECT
+            // FOLDER, looked up by the live question/notice id (never a page-supplied path), detached and non-blocking.
+            if target == koda_island::focushost::Target::GentleShell {
+                let request = origin_request.ok_or_else(|| koda_island::focushost::GS_FOLDER_UNKNOWN.to_string())?;
+                let cwd = { let transport = state.transport.lock().expect("transport lock"); transport.as_ref().and_then(|t| t.cwd_for(&request)) };
+                return koda_island::focushost::open_gentle_shell_folder(cwd.as_deref()); // lock already dropped
+            }
             let Some(request) = origin_request else {
                 return koda_island::focushost::focus_running(target, session);
             };
@@ -2357,6 +2374,11 @@ fn main() {
             integrationshost::start(&handle);
             let scale = win.scale_factor().unwrap_or(1.0);
             store_scale(scale); // #431: seed the off-main scale cache
+            // AVISOS-03 T6 (S4): the island window is user-resizable with a 760x460 native floor (geometry::MIN_WINDOW);
+            // the conf declares the same floor and this pins it natively (GTK size request on Linux).
+            if let Err(e) = nativewindow::set_min_size(&win, geometry::MIN_WINDOW) {
+                eprintln!("set_min_size({}, {}) failed: {e}", geometry::MIN_WINDOW.0, geometry::MIN_WINDOW.1);
+            }
             let rect = ensure_island_window(&handle);
             let (w, h) = (rect.w, rect.h);
             // Contract attribute, set explicitly as well as via the window

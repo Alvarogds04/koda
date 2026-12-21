@@ -73,7 +73,7 @@ function verify(name, m) {
 }
 (async () => {
   for (const kind of ['plain', 'multi', 'form']) {
-    const r = await H.open({ question: kind, windowCap: 340 });
+    const r = await H.open({ question: kind, windowCap: 580 });
     try {
       await r.page.waitForTimeout(500);
       const m = await inspect(r); verify(kind, m);
@@ -86,7 +86,7 @@ function verify(name, m) {
     } finally { await r.close(); }
   }
   { // a question taller than the window allows: the options SCROLL inside the card, nothing is cut, the last one is reachable
-    const r = await H.open({ question: 'plain', windowCap: 340 });
+    const r = await H.open({ question: 'plain', windowCap: 580 });
     try {
       await r.page.waitForTimeout(400);
       await r.page.evaluate(() => { const o = document.getElementById('question-options'), t = o.querySelector('.q-option'); for (let i = 0; i < 8; i++) { const c = t.cloneNode(true); c.querySelector('.q-label').textContent = 'extra ' + i; o.append(c); } });

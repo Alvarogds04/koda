@@ -1,14 +1,17 @@
 'use strict';
 /* HU-063 RDD fix (canvas comment blwr8o57), two visible defects of the replica gallery, real layout (island-geometry-harness):
-   (1) the DESKTOP bridge approval card (#permission, #allow/#deny/#card-fold/#card-wait) is not cut by the island bottom: the island ADJUSTS
-       to the card like the Terminó card (header + card + 16px air, capped at the frozen 340 window less 16px), buttons keep a 44px hit area
-       and >= 8px between them; the other states keep their frozen sizes (pinned in island-nusa-shell-check.cjs).
+   (1) the DESKTOP bridge approval card (#permission, #allow/#deny/#card-fold/#card-wait) is not cut by the island bottom: K3-15 T10b
+       (S15) the card IS the canvas body (504x460, from under the 42px header strip to the canvas' 10px bottom air), so the pair keeps a
+       44px hit area and >= 8px between them INSIDE that body and the body is never cut by the island; every state is the canvas
+       (pinned in island-nusa-shell-check.cjs).
    (2) no STRAY dot: the legacy #compact-flag never shows outside the pill (compact question, compact card, idle, hidden strip, toast); the
        pill's own dot (--pill-dot) carries the state (sun for question/card). Playwright; SKIPPED loudly when absent. */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-nusa-bridge-check: no playwright — NOT a pass'); process.exit(0); }
 const CARD = () => ({ operation: 'bash: npm run build', reason: null, state: 'pending', expires_at: new Date(Date.now() + 600000).toISOString() });
+// K3-15 T10b (S15): the ONE expanded size is the approved canvas (geometry::CANVAS_REST), no state grows its own card any more.
+const CANVAS_W = 504, CANVAS_H = 460;
 const snap = (state, card) => ({ state, notices: [], card, request: null, revision: Date.now(), motionOverride: false, unavailable: false, connections: 1 });
 const bad = []; let ran = 0;
 
@@ -43,28 +46,40 @@ const flagBox = page => page.evaluate(() => { const f = document.getElementById(
     try {
       await r.page.evaluate(s => window.__emit('desktop:state', s), snap('expanded', CARD())); await r.page.waitForTimeout(1500); ran++;
       const t = `${theme}/bridge card`;
-      const [isl] = await r.measure('#island'); const [allow] = await r.measure('#allow'), [deny] = await r.measure('#deny'), [fold] = await r.measure('#card-fold'), [wait] = await r.measure('#card-wait');
+      const [isl] = await r.measure('#island'); const [card] = await r.measure('#permission');
+      const [allow] = await r.measure('#allow'), [deny] = await r.measure('#deny'), [fold] = await r.measure('#card-fold'), [wait] = await r.measure('#card-wait');
       const state = await r.page.evaluate(() => document.getElementById('capsule').dataset.card);
       if (state !== 'pending') bad.push(`${t}: capsule data-card=${state}, expected pending`);
       sizes[theme] = Math.round(isl.h);
       for (const [n, e] of [['#allow', allow], ['#deny', deny], ['#card-fold', fold], ['#card-wait', wait]]) {
         if (!e.shown) { bad.push(`${t}: ${n} not shown`); continue; }
         if (e.bottom > isl.bottom - 8 + 0.5 || e.top < isl.top || e.left < isl.left || e.right > isl.right) bad.push(`${t}: ${n} not inside the island by 8px (${Math.round(e.bottom)} vs ${isl.bottom})`);
+        // and the pair is inside the CARD, which is what a shorter card would have cut before (T10b: only the card body scrolls)
+        if (e.bottom > card.bottom + 0.5 || e.top < card.top - 0.5 || e.left < card.left - 0.5 || e.right > card.right + 0.5) bad.push(`${t}: ${n} outside the card body (${Math.round(e.top)}..${Math.round(e.bottom)} vs ${Math.round(card.top)}..${Math.round(card.bottom)})`);
       }
       for (const [n, e] of [['#allow', allow], ['#deny', deny]]) if (e.h < 44 - 0.5) bad.push(`${t}: ${n} hit area ${e.h} < 44`);
       const gap = allow.left >= deny.right ? allow.left - deny.right : deny.left - allow.right;
       if (gap < 8) bad.push(`${t}: gap ${gap} < 8`);
-      const pad = isl.bottom - Math.max(allow.bottom, deny.bottom);
-      if (pad < 12 || pad > 24) bad.push(`${t}: bottom padding ${pad.toFixed(1)} not in 12..24`);
-      if (isl.h > 340 - 16) bad.push(`${t}: island ${isl.h} > 324`);
+      // K3-15 T10b (S15): the card no longer ADJUSTS the island («header + card + 16px air, capped at the 340 window»), so the old
+      // «pair 12..24px above the island bottom» pin is gone with it. What it protected is now said on the card: the body ends inside the
+      // island by the canvas' own 10px bottom air, and nothing of it is cut.
+      const cardAir = isl.bottom - card.bottom;
+      if (cardAir < 8 || cardAir > 12) bad.push(`${t}: card body ${cardAir.toFixed(1)}px above the island bottom, expected the canvas' 10px air`);
+      // …and the pair keeps its place UNDER the command: its air above the card's bottom edge is MEASURED (151.5 px with this command in
+      // the canvas' 408 px body) and pinned as a narrow range. A pair floating elsewhere in the card — the defect this section exists for —
+      // leaves that range, which an «inside the card» assertion alone can never catch.
+      const pairAir = card.bottom - Math.max(allow.bottom, deny.bottom);
+      if (!(pairAir >= 148.5 && pairAir <= 154.5)) bad.push(`${t}: the pair rides ${pairAir.toFixed(1)}px above the card's bottom, expected the measured 151.5 (148.5..154.5)`);
+      if (Math.round(isl.w) !== CANVAS_W || Math.round(isl.h) !== CANVAS_H) bad.push(`${t}: island ${Math.round(isl.w)}x${Math.round(isl.h)} != the canvas ${CANVAS_W}x${CANVAS_H}`);
       for (const h of await r.hit('#allow, #deny, #card-fold')) if (!h.ok) bad.push(`${t}: ${h.id} covered by ${h.got}`);
       await r.screenshot(`/tmp/bridge-fix-card-${theme}.png`);
     } finally { await r.close(); }
   }
-  // other states keep their frozen size: without the card the overview is 150, a question 255 (island-nusa-shell-check PHASES)
-  { const r = await H.open({ sessions: [], quick: true }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.h) !== 150) bad.push(`overview island ${i.h} != 150`); } finally { await r.close(); } }
-  { const r = await H.open({ question: 'approvalPi' }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.h) !== 243) bad.push(`permission (question) island ${i.h} != 243`); } finally { await r.close(); } }
-  { const r = await H.open({ question: 'plain' }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.h) !== 255) bad.push(`question island ${i.h} != 255`); } finally { await r.close(); } }
+  // other states are the SAME canvas: without the card the overview is 504x460, a question 504x460, a permission question 504x460
+  // (K3-15 T10b: the old 150 / 255 / 243 per-state heights are gone; island-nusa-shell-check.cjs pins the same table)
+  { const r = await H.open({ sessions: [], quick: true }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || Math.round(i.h) !== CANVAS_H) bad.push(`overview island ${i.w}x${i.h} != ${CANVAS_W}x${CANVAS_H}`); } finally { await r.close(); } }
+  { const r = await H.open({ question: 'approvalPi' }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || Math.round(i.h) !== CANVAS_H) bad.push(`permission (question) island ${i.w}x${i.h} != ${CANVAS_W}x${CANVAS_H}`); } finally { await r.close(); } }
+  { const r = await H.open({ question: 'plain' }); try { const [i] = await r.measure('#island'); ran++; if (Math.round(i.w) !== CANVAS_W || Math.round(i.h) !== CANVAS_H) bad.push(`question island ${i.w}x${i.h} != ${CANVAS_W}x${CANVAS_H}`); } finally { await r.close(); } }
 
   // ── (2) the stray yellow dot
   const compact = p => p.evaluate(() => window.__islandSetState('compact'));

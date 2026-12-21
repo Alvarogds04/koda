@@ -33,11 +33,16 @@ test('counts: Propuestas counts what waits, not what happened', () => {
   assert.equal(N.hoyCounts({ items: [], truncated: true }).truncated, true, 'the daemon cut the list');
 });
 
-test('the opening tab follows what waits: pending first, else Results', () => {
-  assert.equal(N.hoyTab(N.hoyCounts(view([proposal(A)])), null), 'propuestas');
+test('K3-15 T7 (S9): Hoy IS the news + results feed, so it opens on Resultados', () => {
+  // old→new: the first Hoy opened on Propuestas while something waited (K2-13). S9 changes what Hoy IS (the human's
+  // «me gustaría más que la pantalla hoy sea de noticias y resultados»): the feed is the landing screen and the proposals
+  // that wait ride BELOW it in their own section, one click away in their own tab. A day whose feed is empty but whose
+  // errors exist still opens on «Errores», never on an empty line.
+  assert.equal(N.hoyTab(N.hoyCounts(view([proposal(A)])), null), 'resultados', 'a pending proposal no longer takes the landing tab');
+  assert.equal(N.hoyTab(N.hoyCounts(view([proposal(A), result(B)])), null), 'resultados');
   assert.equal(N.hoyTab(N.hoyCounts(view([result(A)])), null), 'resultados');
   assert.equal(N.hoyTab(N.hoyCounts(view([])), null), 'resultados');
-  assert.equal(N.hoyTab(N.hoyCounts(view([error(A)])), null), 'resultados', 'an error alone does not open on Propuestas');
+  assert.equal(N.hoyTab(N.hoyCounts(view([error(A)])), null), 'errores', 'a day with only errors opens on them');
   assert.equal(N.hoyTab(N.hoyCounts(view([proposal(A)])), 'errores'), 'errores', 'the human\'s tab is kept while it exists');
   assert.equal(N.hoyTab(N.hoyCounts(view([result(A)])), 'nope'), 'resultados', 'an unknown tab never sticks');
 });
@@ -81,9 +86,62 @@ test('a result row reads without pressing anything and never offers an approval'
   assert.equal(r.tab, 'resultados');
   assert.equal(r.actions, false, 'only a proposal executes');
   assert.equal(r.state, '');
-  assert.equal(r.title, 'valmar · 09:30');
+  assert.equal(r.title, 'valmar · 09:30', 'a daemon result has no headline of its own: the stamp is the honest head');
   assert.match(r.sub, /^Ve margen en bonos CER/);
   assert.equal(r.chip, '', 'no provenance in the frame: no chip, never an invented one');
+  assert.equal(r.metric, '', 'and no invented figure either');
+});
+
+test('K3-15 T7 (S9): a news row may carry its own headline and its own figures, drawn as text', () => {
+  const [n] = N.hoyRows(view([result(A, { title: 'NVDA +4 % hoy', metric: ['184 $', '+4 %'] })]), NOW);
+  assert.equal(n.title, 'NVDA +4 % hoy', 'the headline is the row head');
+  assert.deepEqual(n.metric, ['184 $', '+4 %'], 'two figures at most');
+  assert.equal(n.tab, 'resultados');
+  assert.equal(n.actions, false);
+  const [long] = N.hoyRows(view([result(A, { metric: ['1', '2', '3'] })]), NOW);
+  assert.equal(long.metric.length, 2, 'a third figure is dropped, never squeezed in');
+  const [junk] = N.hoyRows(view([result(A, { metric: 'x' })]), NOW);
+  assert.equal(junk.metric, '', 'a non-list is not a figure');
+});
+
+test('K3-15 T7 (S9, ODD L7/L9): Hoy is drawn from ONE closed test-data set while there is no day', () => {
+  // The demo has to render with no server at all, and it has to be distinguishable: `hoyFeed` hands the closed set ONLY
+  // when the page has no day; a daemon that answers with an empty day is a REAL empty day (the 150 notch stays).
+  assert.equal(typeof N.hoyFeed, 'function', 'the choice lives in the model');
+  assert.equal(N.HOY_DEMO_MARKER, 'Datos de prueba', 'the visible marker, exactly');
+  assert.equal(N.HOY_DEMO_NOTE, 'Disponible cuando Hoy esté conectado', 'the honest note of an action with no wiring yet');
+  assert.ok(Array.isArray(N.HOY_DEMO) && N.HOY_DEMO.length >= 6, 'the set is a closed list');
+  assert.ok(Object.isFrozen(N.HOY_DEMO), 'and it is frozen: nothing at runtime appends to it');
+  for (const item of N.HOY_DEMO) {
+    assert.ok(Object.isFrozen(item), `${item.id} is frozen`);
+    assert.equal(item.demo, true, `${item.id} says it is test data`);
+    assert.ok(['result', 'error', 'proposal'].includes(item.kind), `${item.id}: a closed kind`);
+    assert.ok(typeof item.id === 'string' && item.id.startsWith('demo-'), `${item.id}: its own id space, never a daemon uuid`);
+  }
+  const demo = N.hoyFeed(null);
+  assert.equal(demo.demo, true, 'no day at all: the closed set, and the screen says it is test data');
+  assert.equal(demo.marker, 'Datos de prueba');
+  assert.equal(demo.items, N.HOY_DEMO);
+  assert.equal(N.hoyFeed(undefined).demo, true, 'no view: the demo');
+  assert.equal(N.hoyFeed({ items: 'x' }).demo, true, 'a broken view is no day either');
+  // a real day — even an empty one — is the daemon's, and it never wears the marker
+  for (const v of [{ items: [] }, view([result(A)])]) {
+    const real = N.hoyFeed(v);
+    assert.equal(real.demo, false);
+    assert.equal(real.marker, '');
+    assert.equal(real.items, v.items);
+  }
+  // the demo set feeds every tab, so the screen is never blank with no server
+  const counts = N.hoyCounts({ items: demo.items });
+  assert.ok(counts.propuestas >= 1 && counts.pending >= 1, 'a proposal waits in the demo');
+  assert.ok(counts.resultados >= 2, 'news + results');
+  assert.ok(counts.errores >= 2, 'and the errors the human asked about');
+  const rows = N.hoyRows({ items: demo.items }, NOW);
+  assert.equal(rows.filter(r => r.tab === 'errores' && r.cause).length, counts.errores, 'every demo error carries its cause');
+  assert.equal(rows.filter(r => r.tab === 'errores' && r.fix).length, counts.errores, 'and its two actions (this story has no wiring: aria-disabled + the note)');
+  assert.equal(rows.filter(r => r.tab === 'resultados' && r.demo && !r.fix).length, counts.resultados, 'the feed rows are marked as test data');
+  assert.equal(rows.filter(r => r.tab === 'propuestas' && r.pending).length, counts.propuestas, 'the pending demo proposal offers the pair');
+  assert.equal(rows.filter(r => r.action === 'send').length, 0, 'no demo row pretends to be a pending send');
 });
 
 test('the provenance chip appears only when the item carries it (S19, F4)', () => {
@@ -97,12 +155,17 @@ test('the provenance chip appears only when the item carries it (S19, F4)', () =
   assert.deepEqual(Object.keys(N.HOY_PROVENANCE).sort(), ['local_transcription', 'remote_transcription', 'youtube_subtitles']);
 });
 
-test('an error row says what failed and what was kept (S13)', () => {
+test('an error row says what failed, then its cause, and what was kept (S10, S13)', () => {
   const [e] = N.hoyRows(view([error(A)]), NOW);
   assert.equal(e.tab, 'errores');
   assert.equal(e.actions, false, 'an error is read, it is never approved');
-  assert.match(e.title, /^La corrida de «Valmar» falló \(crash\)\.$/);
-  assert.match(e.sub, /2 propuesta\(s\) de esa corrida quedaron pendientes en «Hoy»/);
+  assert.equal(e.fix, false, 'a real error offers no invented Retry: that wiring is not this story\'s');
+  assert.match(e.title, /^La corrida de «Valmar» falló \(crash\)\.$/, 'the first sentence is WHAT FAILED');
+  // old→new: the daemon's second sentence used to be glued to the stamp inside `sub`. S10 («aquí que sea más claro cuál es
+  // el error») gives it its own field so the row draws the cause on its own line under the failure.
+  assert.match(e.cause, /^2 propuesta\(s\) de esa corrida quedaron pendientes en «Hoy»/, 'the second sentence is THE CAUSE, on its own');
+  assert.equal(e.sub, 'valmar · 08:00', 'and the sub keeps only where and when');
+  assert.ok(e.aria.includes(e.cause), 'the cause is in the row\'s own spoken name too');
   assert.equal(N.hoyRows(view([error(A)]), NOW)[0].full.length > 40, true, 'the whole sentence is available to the row');
 });
 

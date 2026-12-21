@@ -54,8 +54,9 @@ test('veil colour of a takeover keeps its role (S13): waiting=--sun, error=--red
 });
 test('css: notch shell, hidden legacy chrome, veil shown for every takeover state', () => {
   for (const s of ['waiting', 'finished', 'error']) assert.ok(css.includes(`[data-takeover="${s}"]`), s);
-  // isla-cualquier-lado S1: the take-over shell is the floating card too, r26 on all four corners
-  assert.ok(/data-takeover[^{]*#island\s*\{[^}]*background:\s*#000[^}]*border-radius:\s*26px;/.test(css), 'card shell on #island');
+  // isla-cualquier-lado S1: the take-over shell is the floating card too, and since K3-15 T10b (S15) every card is the canvas with
+  // ONE radius: 20 (r26 was the old notch card), on all four corners
+  assert.ok(/data-takeover[^{]*#island\s*\{[^}]*background:\s*#000[^}]*border-radius:\s*20px;/.test(css), 'card shell on #island');
   // HU-073 (human choice «02»): the legacy header is NO LONGER hidden wholesale in the Nusa states (that also hid Ajustes · Silenciar · Plegar, a regression of HU-057).
   // Blobs / minibots / overview stay hidden, and inside the header only the three action nodes show: its tabs, pin and plan pills are hidden. The real-layout
   // proof that the three controls are visible and clickable is island-nusa-header-controls-check.
@@ -69,8 +70,13 @@ test('css: notch shell, hidden legacy chrome, veil shown for every takeover stat
   assert.ok(/#capsule\[data-phase="expanded"\] #island \{ background: #000; box-shadow: 0 0 0 1px var\(--win-line\), 0 12px 40px rgba\(0,0,0,\.45\) !important; \}/.test(css), 'card shadow on every expanded phase');
   assert.ok(!/nusa-ear/.test(css.replace(/\/\*[\s\S]*?\*\//g, '')) && !/nusa-ear/.test(mount.replace(/^\s*\/\/.*$/gm, '')) && /dataset\.takeover/.test(mount), 'no ears; the mount still follows the takeover');
 });
-test('css: finished lane band sits inside the 150 notch (top 144 no longer 178)', () => {
-  assert.ok(/data-notice-view="notices"\] #notices[^{]*\{[^}]*top:\s*(144|\d{2})px/.test(css) || /data-takeover="finished"[^{]*#notices[^{]*\{[^}]*top:/.test(css));
+test('css: finished lane band sits inside the canvas card (top 402: 460 - 2 pager - 16 - 8 air - 32 band)', () => {
+  // K3-15 T10b (S15): the band is pinned to the canvas (504x460), so its top is 402, the 32px band riding above the pager row
+  // (the 144 was the bottom of the 150 notch). R4-001: the number is now DERIVED from the height the card is drawn at, so a card the
+  // host shortened to the 240 floor carries the band above its own bottom edge instead of 160px under it. 460 stays the fallback, so
+  // the canvas still resolves to exactly 402 — the pin MOVED FROM «top: 402px» TO «top: calc(var(--card-h, 460px) - 58px)» (402 at
+  // 460), it did not loosen: the old `||` alternative also matched the take-over's unrelated `top: 36px` block, so it pinned nothing.
+  assert.ok(/data-notice-view="notices"\] #notices[^{]*\{[^}]*top:\s*calc\(var\(--card-h, 460px\) - 58px\)/.test(css), 'the lane band top is the drawn card height minus the pager row, air and band (402 in the canvas)');
 });
 test('mount: derives the state from the model, never from agent colour, and sends nothing', () => {
   assert.ok(/N\.takeoverState\(/.test(mount) && /N\.takeoverTitle\(/.test(mount));

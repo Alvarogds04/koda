@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-grow-from-disc-check: playwright is not installed here (no real layout engine) — NOT a pass'); process.exit(0); }
 
-const WIN = 752;
+const WIN = 792; // K3-15 T10b: the one native window (geometry::ISLAND_WINDOW = the 760 canvas + its 16px air)
 // the host's two offsets from the window's centre: the folded window sits inside the area (disc far from the centre), the open one is centred on the card
 const CASES = [
   { name: 'left edge', folded: [-356, -4], open: [-352, 0] },

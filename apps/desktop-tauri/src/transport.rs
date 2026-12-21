@@ -73,7 +73,7 @@ impl Questions {
                 }).collect(), allow_free_text: q.allow_free_text(), expires_at: q.expires_at(),
                 agent: q.agent().into(), agent_label: q.agent_label(),
                 project_name: q.project_name().map(str::to_owned),
-                multi_select: q.multi_select(), free_text_max: q.free_text_max(),
+                multi_select: q.multi_select(), free_text_max: q.free_text_max(), folder_open: q.cwd().is_some(),
                 form: q.form().map(|items| items.iter().map(|i| FormItemView {
                     header: i.header().into(), text: i.text().into(), multi_select: i.multi_select(), allow_free_text: i.allow_free_text(),
                     options: i.options().iter().enumerate().map(|(index, o)| QuestionOptionView {
@@ -529,6 +529,28 @@ impl Transport {
                 let now = now_ms();
                 if q.slot.queue().filter(|a| a.question().id() == request.id && a.question().expires_at() > now).count() != 1 { return None; }
                 q.terminal_origins.get(&request.id).cloned()
+            }
+        }
+    }
+    /// AVISOS-03 T7: the local folder (host-only) a Gentle Shell question/notice names by id; the page never supplies a
+    /// path. Only a `gentle-shell` record resolves a folder (a Pi question or another agent's notice never does);
+    /// unknown, ambiguous, expired and already-removed ids answer nothing.
+    pub fn cwd_for(&self, request: &crate::focushost::OriginRequest) -> Option<String> {
+        if !self.inner.running.load(Ordering::SeqCst) { return None; }
+        match request.kind {
+            crate::focushost::OriginKind::Notice => {
+                let mut store = self.inner.store.lock().expect("transport notice store");
+                let mut found = store.snapshot(now_ms()).into_iter().filter(|n| n.id == request.id);
+                let one = found.next()?;
+                (found.next().is_none() && one.agent.as_deref() == Some("gentle-shell")).then_some(one.cwd).flatten()
+            }
+            crate::focushost::OriginKind::Pending => {
+                let q = self.inner.questions.lock().expect("questions lock");
+                let now = now_ms();
+                let mut found = q.slot.queue().filter(|a| a.question().id() == request.id && a.question().expires_at() > now);
+                let one = found.next()?;
+                (found.next().is_none() && one.question().agent() == "gentle-shell")
+                    .then(|| one.question().cwd().map(str::to_owned)).flatten()
             }
         }
     }
@@ -1056,13 +1078,8 @@ impl QuestionFramer {
 #[allow(clippy::too_many_arguments)] // per-connection negotiation flags travel by reference, as before
 fn receive_question(inner: &Inner, connection: u64, identity: &protocol::Identity,
     origin: &QuestionOrigin, peer: Option<&crate::sessionterm::ProcInfo>, subscribed: &mut bool, busy_reason_supported: &mut bool, structured_supported: &mut bool, inbound: Inbound) -> bool {
-    if matches!(inbound, Inbound::Hello | Inbound::HelloBusyReason | Inbound::HelloStructured { .. }) {
-        let (requested, structured) = match inbound {
-            Inbound::HelloBusyReason => (true, false),
-            Inbound::HelloStructured { busy_reason } => (busy_reason, true),
-            _ => (false, false),
-        };
-        let ready = question::questions_ready_line(requested, structured);
+    if let Inbound::Hello { busy_reason: requested, structured, cwd } = inbound {
+        let ready = question::questions_ready_line(requested, structured, cwd);
         if *subscribed || write_line(&origin.writer, &ready).is_err() { return false; }
         *subscribed = true;
         *busy_reason_supported = requested;
@@ -1149,7 +1166,7 @@ fn receive_question(inner: &Inner, connection: u64, identity: &protocol::Identit
                 }
                 true
             }
-            Inbound::Hello | Inbound::HelloBusyReason | Inbound::HelloStructured { .. } => unreachable!(),
+            Inbound::Hello { .. } => unreachable!(),
         };
         (valid, changed)
     };
@@ -1235,7 +1252,8 @@ fn handle_connection(inner: Arc<Inner>, id: u64, stream: Arc<UnixStream>, peer: 
                                     session_id: message.session_id.clone(),
                                     at: message.at,
                                 });
-                                if write_line(&origin.writer, protocol::READY_LINE).is_err() {
+                                let ready = if protocol::hello_requests_cwd(frame) { protocol::READY_CWD_LINE } else { protocol::READY_LINE };
+                                if write_line(&origin.writer, ready).is_err() {
                                     rejected = true;
                                     break;
                                 }

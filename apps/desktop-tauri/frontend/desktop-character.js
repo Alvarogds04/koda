@@ -28,15 +28,21 @@
     const a = KL && KL.POSE_TO_ANIM[koda.pose];
     return a && KC.CATALOG[a] ? a : 'respirar'; // idle = the awake, breathing Koda (koda-skin.js flowAnim), not the sleepy «reposo» with its z
   };
+  let lastPos = '';
   function paint() {
     if (!koda.el) return;
     const id = animFor(), a = KC.CATALOG[id];
     if (koda.anim !== id) { koda.anim = id; koda.t0 = now(); koda.el.dataset.anim = id; }
     const px = CELL * K, frame = KL.frameAt(id, now() - koda.t0, reduced);
-    koda.el.style.backgroundPosition = `${-frame * px}px ${-a.row * px}px`;
+    const pos = `${-frame * px}px ${-a.row * px}px`;
+    if (pos === lastPos) return; // the cell decides the write, never the tick (K3-15 T2/S12)
+    lastPos = pos;
+    koda.el.style.backgroundPosition = pos;
   }
-  function tick() { try { paint(); } catch { /* the character is decoration; the window still drags */ } if (!reduced) requestAnimationFrame(tick); }
-  requestAnimationFrame(tick);
+  // K3-15 T2 (S12): the same shared driver as the island and Ajustes: a ~90 ms timer (not a 60 Hz rAF), silent while the window is
+  // hidden, and a still frame under reduced motion. `invalidate()` repaints at once when the island tells the pet to change pose.
+  const driver = window.KodaDriver ? window.KodaDriver.create({ paint }) : null;
+  if (!driver) console.warn('[koda] koda-driver.js is not loaded: the desktop character is not animated');
   const DRAG_THRESHOLD = 3; // Coucou DRAG_THRESHOLD
   let press = null;
   let dragging = false;
@@ -71,14 +77,14 @@
   if (listen) {
     listen('desktop-character-state', e => {
       const next = e && e.payload && e.payload.state;
-      if (typeof next === 'string') { koda.pose = next; if (reduced) paint(); }
+      if (typeof next === 'string') { koda.pose = next; if (driver) driver.invalidate(); }
     });
     listen('desktop-character-emote', e => {
       const name = e && e.payload && e.payload.emote, a = KL && KL.REACTION_TO_ANIM[name];
       if (!a || !KC.CATALOG[a]) return;
       const c = KC.CATALOG[a];
       koda.emote = a; koda.emoteUntil = now() + (c.loop ? 1500 : c.sequence.length / c.fps * 1000);
-      if (reduced) paint();
+      if (driver) driver.invalidate();
     });
   }
 })();

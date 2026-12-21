@@ -2,7 +2,9 @@
 /* HU-056: Koda Chibi replaces the Dot wherever the app draws ABITO ITSELF (compact bar, overview card, question/approval/notice cards,
    chat companion = the #clay svg; the Sileo question toast; the principal «Abito» pill). Other agents' avatars are untouched.
    Additive: clay-engine.js stays byte-identical (R6 pin). We wrap AbitoClay.create only to observe the Dot's own pose, and hide the Dot
-   with opacity 0 so layout and hit areas do not change. Rules live in koda-logic.js (pure, tested); this file only reads the DOM and paints. */
+   with opacity 0 so layout and hit areas do not change. Rules live in koda-logic.js (pure, tested); this file only reads the DOM and paints.
+   K3-15 T2 (S12): the paint loop is the shared koda-driver.js (~90 ms timer, paused while hidden, still frame with reduced motion) and the
+   placement is measured ONLY when the driver says the layout may have changed: a steady tick draws the cached box, no layout read at all. */
 (function () {
   if (typeof AbitoClay === 'undefined' || !window.KodaLogic || window.__kodaSkinLoaded) return;
   window.__kodaSkinLoaded = true;
@@ -12,6 +14,9 @@
   const reducedNow = () => document.documentElement.dataset.motion === 'reduce' || AbitoClay.reducedNow();
 
   const tracked = { main: null, pill: null };
+  let driver = null;
+  // a state change is an EVENT: ask the driver to re-evaluate now (with reduced motion there is no timer to pick it up)
+  const invalidate = () => { if (driver) driver.invalidate(); };
   const origCreate = AbitoClay.create.bind(AbitoClay);
   AbitoClay.create = function (svg, opts) {
     const inst = origCreate(svg, opts);
@@ -20,6 +25,12 @@
       else if (svg && svg.classList) {
         if (svg.classList.contains('island-agent-clay') && svg.parentNode && svg.parentNode.dataset && svg.parentNode.dataset.pillId === 'abito') tracked.pill = inst;
       }
+      // the Dot's pose/reaction is the brain's input and it is NOT a data-* attribute: hook the setter so a new pose paints at once
+      if ((tracked.main === inst || tracked.pill === inst) && typeof inst.setState === 'function' && !inst.__kodaInvalidate) {
+        const setState = inst.setState.bind(inst);
+        inst.setState = function (state) { const out = setState(state); invalidate(); return out; };
+        inst.__kodaInvalidate = true;
+      }
     } catch { /* decoration only */ }
     return inst;
   };
@@ -27,7 +38,7 @@
   function makeSlot(kind, pref) {
     const el = document.createElement('div');
     el.className = 'koda-sprite'; el.dataset.kodaSlot = kind; el.setAttribute('aria-hidden', 'true');
-    return { el, pref, anim: null, t0: 0, cell: 0, k: 0 };
+    return { el, pref, anim: null, t0: 0, cell: 0, k: 0, pos: '' };
   }
   function draw(slot, id, boxPx) {
     if (!CATALOG[id]) return 0;
@@ -39,9 +50,10 @@
       st.backgroundImage = `url(${sh.file})`;
       st.backgroundSize = `${sh.w * lay.k}px ${sh.h * lay.k}px`;
     }
-    const frame = L.frameAt(id, now() - slot.t0, reducedNow());
-    st.backgroundPosition = `${-frame * px}px ${-CATALOG[id].row * px}px`;
-    slot.el.dataset.anim = id;
+    const frame = L.frameAt(id, now() - slot.t0, reducedNow()), pos = `${-frame * px}px ${-CATALOG[id].row * px}px`;
+    // K3-15 T2 (S12): the same cell is never written twice. It used to be written on every one of the 60 frames of a second.
+    if (slot.pos !== pos) { slot.pos = pos; st.backgroundPosition = pos; }
+    if (slot.el.dataset.anim !== id) slot.el.dataset.anim = id;
     return px;
   }
 
@@ -53,6 +65,7 @@
     const row = v && v.state === 'ready' && Array.isArray(v.rows) ? v.rows.find(r => r && r.id === focusId) : null, tl = row && row.tools;
     ctx.progress = tl && Number.isSafeInteger(tl.total) && tl.total > 0 && Array.isArray(tl.steps) && tl.steps.length
       ? { id: focusId, done: tl.steps.every(x => x.state === 'done') ? tl.total : tl.total - 1, total: tl.total } : null;
+    invalidate(); // a running turn or an N of N transition is state the brain reads here, not a data-* attribute
   });
   const brain = L.createBrain({ now });
   for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel']) document.addEventListener(ev, () => brain.poke(), { passive: true, capture: true });
@@ -65,20 +78,12 @@
 
   const cap = () => document.getElementById('capsule');
   const visible = el => !!el && !el.hidden && getComputedStyle(el).display !== 'none';
-  function inputs() {
-    const d = cap() ? cap().dataset : {}, inst = tracked.main, band = document.getElementById('engine-band'), flag = document.getElementById('compact-flag');
-    const title = document.getElementById('notice-title'), ci = document.getElementById('chat-input'), nc = document.getElementById('notice-card');
-    return {
-      pose: inst ? inst.state : 'idle', reaction: inst ? inst.reaction : null,
-      // isla-cualquier-lado S2: the island never hides at the screen edge, so Koda is never «hidden» (no esconderse/asomarse beat)
-      phase: d.phase === 'expanded' || d.phase === 'expanding' ? 'open' : 'compact', hidden: false, view: d.view || null,
-      noticeView: d.noticeView || null, noticeAttention: !!(title && /permiso|pide|respond/i.test(title.textContent)),
-      noticeError: !!nc && nc.dataset.severity === 'error',
-      engineBad: visible(band) || (visible(flag) && flag.dataset.tone === 'red'),
-      progress: ctx.progress, pointerOver: ctx.pointerOver, reduced: reducedNow(),
-      running: ctx.running, composerFocused: d.view === 'chat' && !!ci && document.activeElement === ci,
-    };
-  }
+
+  /* K3-15 T2 (S12): the CACHED placement. placeMain() measures the DOM only when the shared driver marks the frame `fresh` (resize, one of
+     the island's data-*, a ResizeObserver on the boxes Koda sits in, or the driver's ~0.9 s cadence) and stores the answer in `place`;
+     paint() draws every tick from it. Before, all of these reads happened 60 times a second. */
+  let place = null;
+  function setPx(st, prop, v) { const s = v + 'px'; if (st[prop] !== s) st[prop] = s; }
 
   // Opaque-pixel bounds of an animation (union of its frames) on its sheet, measured once: the sprites are bottom-aligned, so the cell's
   // centre is NOT where Koda is drawn. The fitted compact pill centres the DRAWN pixels (human, 29-oct: «esto no esta centrado koda»).
@@ -102,9 +107,11 @@
     } catch { inkCache.set(key, null); return null; }
   }
   const mainSlot = makeSlot('main', 'auto'), toastSlot = makeSlot('toast', 'small'), pillSlot = makeSlot('pill', 'small');
-  function placeMain(id) {
+  function placeMain() {
     const clayEl = document.getElementById('clay'), island = document.getElementById('island');
-    if (!clayEl || !island) return;
+    if (!clayEl || !island) { place = null; return; }
+    const band = document.getElementById('engine-band'), flag = document.getElementById('compact-flag');
+    const engineBad = visible(band) || (visible(flag) && flag.dataset.tone === 'red'); // cached with the placement, not read per tick
     const nusa = document.getElementById('nusa'), right = document.getElementById('nusa-right');
     if (nusa && right && getComputedStyle(nusa).display !== 'none') { // HU-057: expanded idle overview = Nusa notch, Koda x2 beside the state chip
       if (mainSlot.el.parentNode !== right) right.prepend(mainSlot.el);
@@ -115,7 +122,7 @@
         const col = document.getElementById('nusa-body'), cb = col ? col.getBoundingClientRect() : null;
         mainSlot.pref = 'nusa-big'; box = cb && cb.width > 0 ? Math.min(cb.width, cb.height) : 64;
       }
-      draw(mainSlot, id, box);
+      place = { kind: mainSlot.pref, box, hidden: false, engineBad, cx: 0, cy: 0, colW: 0, midY: 0, discW: 0, discH: 0, disc: false };
       return;
     }
     const body = document.getElementById('chat-body');
@@ -125,10 +132,7 @@
       const ir = island.getBoundingClientRect(), br = body.getBoundingClientRect();
       const colR = br.left + (parseFloat(getComputedStyle(body).paddingLeft) || 0), colW = colR - ir.left, colH = br.height;
       mainSlot.el.hidden = !(colW > 0 && colH > 0);
-      const px = draw(mainSlot, id, Math.min(colW, colH));
-      if (!px || mainSlot.el.hidden) return;
-      mainSlot.el.style.left = Math.round((ir.left + colR) / 2 - ir.left - px / 2) + 'px';
-      mainSlot.el.style.top = Math.round(br.top + br.height / 2 - ir.top - px / 2) + 'px';
+      place = { kind: 'chat', box: Math.min(colW, colH), hidden: mainSlot.el.hidden, engineBad, cx: 0, cy: 0, colW, midY: br.top + br.height / 2 - ir.top, discW: 0, discH: 0, disc: false };
       return;
     }
     mainSlot.el.dataset.kodaSlot = 'main';
@@ -144,25 +148,48 @@
       && nusa.dataset.tab === 'inicio' && nusa.dataset.apps !== 'true');
     const shown = r.width > 0 && getComputedStyle(clayEl).display !== 'none';
     mainSlot.el.hidden = !shown || welcomeMotion;
-    const px = draw(mainSlot, id, box);
-    if (!px || !shown || welcomeMotion) return;
-    mainSlot.el.style.left = Math.round(r.left + r.width / 2 - ir.left - px / 2) + 'px';
-    mainSlot.el.style.top = Math.round(r.top + r.height / 2 - ir.top - px / 2) + 'px';
-    if (cap() && cap().dataset.compactDisc === 'true' && cap().dataset.phase === 'compact') { // the DISC: the drawn pixels, not the cell, are centred (island-free-drag S3: it is bare in every compact state, so the ink is centred both ways)
+    place = { kind: 'main', box, hidden: mainSlot.el.hidden, engineBad, cx: r.left + r.width / 2 - ir.left, cy: r.top + r.height / 2 - ir.top,
+      colW: 0, midY: 0, discW: ir.width, discH: ir.height, disc: !!(c && c.dataset.compactDisc === 'true' && c.dataset.phase === 'compact') };
+  }
+  function paint(id) {
+    if (!place) return;
+    if (mainSlot.el.hidden !== place.hidden) mainSlot.el.hidden = place.hidden;
+    const st = mainSlot.el.style, px = draw(mainSlot, id, place.box);
+    if (place.kind === 'chat') { // centred in the free column, and never written when the value does not change
+      if (px && !place.hidden) { setPx(st, 'left', Math.round(place.colW / 2 - px / 2)); setPx(st, 'top', Math.round(place.midY - px / 2)); }
+      return;
+    }
+    if (place.kind !== 'main') return;
+    if (!px || place.hidden) return;
+    setPx(st, 'left', Math.round(place.cx - px / 2));
+    setPx(st, 'top', Math.round(place.cy - px / 2));
+    if (place.disc) { // the DISC: the drawn pixels, not the cell, are centred (island-free-drag S3: it is bare in every compact state, so the ink is centred both ways)
       const k = mainSlot.k || 1, ink = inkOf(id, { cell: mainSlot.cell });
-      if (ink) {
-        mainSlot.el.style.top = Math.round(ir.height / 2 - (ink.t + ink.b) / 2 * k) + 'px';
-        mainSlot.el.style.left = Math.round(ir.width / 2 - (ink.l + ink.r) / 2 * k) + 'px';
-      }
+      if (ink) { setPx(st, 'top', Math.round(place.discH / 2 - (ink.t + ink.b) / 2 * k)); setPx(st, 'left', Math.round(place.discW / 2 - (ink.l + ink.r) / 2 * k)); }
     }
   }
+
+  function inputs() {
+    const d = cap() ? cap().dataset : {}, inst = tracked.main, title = document.getElementById('notice-title'), ci = document.getElementById('chat-input'), nc = document.getElementById('notice-card');
+    return {
+      pose: inst ? inst.state : 'idle', reaction: inst ? inst.reaction : null,
+      // isla-cualquier-lado S2: the island never hides at the screen edge, so Koda is never «hidden» (no esconderse/asomarse beat)
+      phase: d.phase === 'expanded' || d.phase === 'expanding' ? 'open' : 'compact', hidden: false, view: d.view || null,
+      noticeView: d.noticeView || null, noticeAttention: !!(title && /permiso|pide|respond/i.test(title.textContent)),
+      noticeError: !!nc && nc.dataset.severity === 'error',
+      engineBad: place ? place.engineBad : false, // measured with the placement, never per tick
+      progress: ctx.progress, pointerOver: ctx.pointerOver, reduced: reducedNow(),
+      running: ctx.running, composerFocused: d.view === 'chat' && !!ci && document.activeElement === ci,
+    };
+  }
+
   function placeFlow(main) {
     // isla-cualquier-lado S7 (T6): the toast badge is KODA, never the clay Abito. question-toast.js owns the empty slot element; this
     // skin paints THAT element with the disc's own sheet, integer layout and frame clock, so the toast shows the same character as the
     // folded disc and no second sprite (nor a hidden clay instance behind it) is ever created.
     const kodaEl = document.querySelector('.q-toast-badge .q-toast-koda');
     if (kodaEl) {
-      if (toastSlot.el !== kodaEl) { toastSlot.el = kodaEl; toastSlot.anim = null; toastSlot.cell = 0; toastSlot.k = 0; }
+      if (toastSlot.el !== kodaEl) { toastSlot.el = kodaEl; toastSlot.anim = null; toastSlot.cell = 0; toastSlot.k = 0; toastSlot.pos = ''; }
       // T6b (R3-koda-slot-position-unproved): the circle is 28 px and the sprite is clipped by nothing, so the badge draws the 24 px
       // sheet (24 + the 2 px margin koda-skin.css gives every slot = exactly 28). 'respirar' has no 24 px cell, so the badge shows
       // Koda's resting pose instead of a 32 px cell spilling 4 px out of the circle.
@@ -178,13 +205,24 @@
     const el = mainSlot.el, island = document.getElementById('island');
     if (!mover || !el.parentNode || !island) return;
     const css = mover.update(id, now() - mainSlot.t0, reducedNow(), () => el.getBoundingClientRect().left - island.getBoundingClientRect().left - 4);
-    if (css !== null) el.style.transform = css;
+    if (css !== null && el.style.transform !== css) el.style.transform = css;
   }
-  function frame() {
-    requestAnimationFrame(frame);
-    try { const id = brain.step(inputs()); placeMain(id); applyMove(id); placeFlow(id); document.documentElement.dataset.kodaAnim = id; } catch (e) { if (!frame.warned) { frame.warned = true; console.warn('[koda]', e && e.message); } }
+  function frame(tick) {
+    try {
+      if (tick && tick.fresh) placeMain();
+      const id = brain.step(inputs());
+      paint(id);
+      applyMove(id);
+      placeFlow(id);
+      if (document.documentElement.dataset.kodaAnim !== id) document.documentElement.dataset.kodaAnim = id;
+    } catch (e) { if (!frame.warned) { frame.warned = true; console.warn('[koda]', e && e.message); } }
   }
   for (const s of Object.values(SHEETS)) { const i = new Image(); i.src = s.file; }
-  requestAnimationFrame(frame);
   window.__koda = { get current() { return document.documentElement.dataset.kodaAnim || null; } };
+  if (!window.KodaDriver) { console.warn('[koda] koda-driver.js is not loaded: no sprite is drawn'); return; }
+  driver = window.KodaDriver.create({
+    paint: frame,
+    watch: ['island', 'clay', 'nusa', 'nusa-right', 'nusa-body', 'chat-body', 'engine-band', 'compact-flag'],
+  });
+  window.__kodaDriver = driver;
 })();

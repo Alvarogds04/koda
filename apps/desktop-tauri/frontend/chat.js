@@ -136,6 +136,8 @@
       for (const file of row.files) {
         const chip = document.createElement('li');
         chip.className = 'message-attachment';
+        // K3-15 T4a (S7): the same type tile as the composer's chips; the text is a grid column, name over size
+        chip.append(tile(extensionOf(file.name)));
         const name = document.createElement('span');
         name.className = 'message-attachment-name';
         name.textContent = file.name; // text, never markup
@@ -774,7 +776,9 @@
   const PAPERCLIP_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13.5 7l-5.2 5.2a1.8 1.8 0 0 0 2.5 2.5l5.7-5.7a4 4 0 0 0-5.7-5.7L5 9.1a6.2 6.2 0 0 0 8.8 8.8"/></svg>';
   const ATTACH_TOO_MANY = 'Demasiados archivos: hasta 5 por mensaje.';
   let attachments = []; // metadata only, page memory like the draft
-  const attachStrip = document.createElement('div');
+  // K3-15 T4a (S7): the strip lives ABOVE the card as the design draws it, so it is the page's own node (index.html)
+  // and not one chat.js appends to the form.
+  const attachStrip = $('chat-attachments') || document.createElement('div');
   attachStrip.id = 'chat-attachments';
   attachStrip.className = 'composer-attachments';
   attachStrip.setAttribute('role', 'list');
@@ -786,11 +790,14 @@
   pickButton.className = 'round';
   pickButton.setAttribute('aria-label', 'Adjuntar archivo');
   // Same rule as every icon: parsed from a source constant with DOMParser,
-  // never assigned as markup.
-  {
+  // never assigned as markup. Each slot gets its OWN node (the «+» menu draws the same glyph).
+  function paperclipNode() {
     const doc = svgParser.parseFromString(PAPERCLIP_SVG, 'image/svg+xml');
-    const node = doc.documentElement && doc.documentElement.nodeName === 'svg'
+    return doc.documentElement && doc.documentElement.nodeName === 'svg'
       ? document.importNode(doc.documentElement, true) : null;
+  }
+  {
+    const node = paperclipNode();
     if (node) pickButton.append(node);
   }
   const fileInput = document.createElement('input');
@@ -800,7 +807,7 @@
   fileInput.hidden = true;
   fileInput.setAttribute('tabindex', '-1');
   fileInput.setAttribute('aria-hidden', 'true');
-  form.append(attachStrip, pickButton, fileInput); // flex `order` places them
+  form.append(pickButton, fileInput); // the picker stays the one attach entry; K3-15 T4a reaches it from the «+» menu
 
   // T7.3 (design isla-chat-atterr): a refused file is shown as a display-only error chip + ONE
   // reason line. It is NOT an attachment: no id, never sent, never counted, cleared by the next
@@ -821,18 +828,50 @@
     reason.textContent = attachError.reason;
     return [chip, reason];
   }
+  // K3-15 T4a (S7, design 04 «adjuntos»): the chip of a staged file — a white type tile (or the image's own
+  // thumbnail), the name over its size, and the «×». The same tile language as the card of a sent message.
+  const EXT = /\.([A-Za-z0-9]{1,5})$/;
+  function extensionOf(name) {
+    const m = EXT.exec(typeof name === 'string' ? name : '');
+    return m ? m[1].toUpperCase() : '';
+  }
+  function tile(ext) {
+    const box = document.createElement('span');
+    box.className = 'att-ic';
+    box.setAttribute('aria-hidden', 'true');
+    if (!ext) return box;
+    const label = document.createElement('b');
+    label.textContent = ext;
+    box.append(label);
+    return box;
+  }
+  function thumbnail(url, name) {
+    const box = document.createElement('span');
+    box.className = 'thumb';
+    box.setAttribute('role', 'img');
+    box.setAttribute('aria-label', name);
+    if (url) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = url; // a data: URL the page drew from the bytes it read, never a remote or blob: source (CSP)
+      box.append(img);
+    }
+    return box;
+  }
   function renderAttachments() {
     attachStrip.replaceChildren();
     attachStrip.hidden = attachments.length === 0 && !attachError;
     for (const a of attachments) {
       const chip = document.createElement('span');
-      chip.className = 'composer-attachment';
+      chip.className = 'composer-attachment chip-att';
       chip.setAttribute('role', 'listitem');
+      chip.append(a.preview ? thumbnail(a.preview, a.name) : tile(extensionOf(a.name)));
       const name = document.createElement('span');
       name.className = 'composer-attachment-name';
       name.textContent = a.name; // text, never markup
+      name.setAttribute('title', a.name);
       const size = document.createElement('span');
-      size.className = 'composer-attachment-size';
+      size.className = 'chip-att-size';
       size.textContent = V.formatSize(a.size);
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -864,7 +903,80 @@
     setLive(reason);
   }
 
-  function addAttachment(att, since) {
+  // K3-15 T4a (S7): the image's own thumbnail. A picked file's bytes are in the page, so a small data: URL is
+  // drawn here (CSP allows data:, never blob:); a file the OS DROPPED is only a path — no bytes, no preview, the
+  // type tile stands in. A 1x1 source keeps the aspect inside 80x60, the chip shows it at 40x30.
+  const PREVIEW_MAX_PIXELS = 24000000; // 24 MP: a phone photo is 12-50 MP and this chip shows it at 40x30
+  /** The pixel size a file declares in its own header, read from the first bytes: no decode, no bitmap, no memory.
+   *  null when the format is not one of the four we can size (its thumbnail is skipped, the type tile stands in). */
+  async function declaredSize(file) {
+    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    const tag = (at, n) => String.fromCharCode(...head.subarray(at, at + n));
+    // R2-001/R3-002: each container keeps its own byte order — PNG IHDR and JPEG SOFn are BIG-endian, GIF and every
+    // WebP chunk are LITTLE-endian. Reading 400 (0x0190) as big-endian gives 36865, so a good GIF lost its thumbnail
+    // and a big one could slip under the cap. Named readers, never one shared helper.
+    const u16be = at => (head[at] << 8) | head[at + 1];
+    const u32be = at => ((head[at] << 24) | (head[at + 1] << 16) | (head[at + 2] << 8) | head[at + 3]) >>> 0;
+    const u16le = at => head[at] | (head[at + 1] << 8);
+    const u24le = at => head[at] | (head[at + 1] << 8) | (head[at + 2] << 16);
+    const u32le = at => (head[at] | (head[at + 1] << 8) | (head[at + 2] << 16) | (head[at + 3] << 24)) >>> 0;
+    if (head.length > 24 && head[0] === 0x89 && tag(1, 3) === 'PNG') return { width: u32be(16), height: u32be(20) };
+    if (head.length > 10 && tag(0, 3) === 'GIF') return { width: u16le(6), height: u16le(8) }; // logical screen, LE
+    if (head.length > 24 && tag(0, 4) === 'RIFF' && tag(8, 4) === 'WEBP') {
+      const kind = tag(12, 4);
+      // payload starts at 20. Each branch asks for the bytes IT reads: VP8L needs 25, VP8 and VP8X need 30
+      // VP8X: flags, 3 reserved bytes, then canvas-1 in 3 LE bytes at 24 and 27
+      if (kind === 'VP8X' && head.length > 29) return { width: 1 + u24le(24), height: 1 + u24le(27) };
+      // VP8: 3-byte frame tag (20-22), start code 9d 01 2a (23-25), then the 14-bit frame size LE at 26 and 28
+      if (kind === 'VP8 ' && head.length > 29) return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff };
+      // VP8L: 0x2f signature (20), then width-1 and height-1 packed in 14 bits each, LE, at 21
+      if (kind === 'VP8L' && head.length > 24) { const v = u32le(21); return { width: 1 + (v & 0x3fff), height: 1 + ((v >>> 14) & 0x3fff) }; }
+      return null;
+    }
+    if (head[0] === 0xff && head[1] === 0xd8) { // JPEG: walk the markers up to the first SOFn, which carries the size
+      let at = 2;
+      while (at + 9 < head.length) {
+        if (head[at] !== 0xff) { at += 1; continue; }
+        const marker = head[at + 1];
+        if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
+        // SOFn: precision at at+4, height at at+5, width at at+7, all BE
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: u16be(at + 7), height: u16be(at + 5) };
+        at += 2 + u16be(at + 2);
+      }
+      return null;
+    }
+    return null;
+  }
+
+  async function imagePreview(file) {
+    try {
+      if (typeof createImageBitmap !== 'function' || !file || typeof file.type !== 'string' || !file.type.startsWith('image/')) return '';
+      // R1-001: the chip shows 40x30, so a huge picture is measured from its header first and never decoded at all.
+      const size = await declaredSize(file);
+      if (!size || !size.width || !size.height || size.width * size.height > PREVIEW_MAX_PIXELS) return '';
+      const bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = 80; canvas.height = 60;
+      const ctx = canvas.getContext ? canvas.getContext('2d') : null;
+      if (!ctx || !bitmap.width || !bitmap.height) { if (bitmap.close) bitmap.close(); return ''; }
+      const scale = Math.min(canvas.width / bitmap.width, canvas.height / bitmap.height);
+      const w = Math.max(1, Math.round(bitmap.width * scale)), h = Math.max(1, Math.round(bitmap.height * scale));
+      ctx.drawImage(bitmap, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+      if (bitmap.close) bitmap.close();
+      const url = canvas.toDataURL('image/jpeg', 0.72);
+      return typeof url === 'string' && url.startsWith('data:image/') ? url : '';
+    } catch { return ''; } // a picture that cannot be drawn is never a broken chip
+  }
+
+  /** Swap a chip's type tile for its thumbnail once the decode lands (the chip is already on screen by then). */
+  function setPreview(id, url) {
+    const att = attachments.find(other => other.id === id);
+    if (!att || typeof url !== 'string' || !url) return;
+    att.preview = url;
+    renderAttachments();
+  }
+
+  function addAttachment(att, since, preview) {
     if (!att || typeof att.id !== 'string' || typeof att.name !== 'string') return;
     if (since === undefined || since === refusals) attachError = null;
     if (attachments.some(other => other.id === att.id)) return;
@@ -873,6 +985,7 @@
       name: att.name,
       mime: typeof att.mime === 'string' ? att.mime : '',
       size: att.size,
+      preview: typeof preview === 'string' ? preview : '',
     });
     renderAttachments();
     renderControls();
@@ -950,7 +1063,10 @@
       const body = new Uint8Array(header.length + bytes.length);
       body.set(header, 0);
       body.set(bytes, header.length);
-      addAttachment(await invoke('chat_attach_data', body), since);
+      const stored = await invoke('chat_attach_data', body);
+      addAttachment(stored, since, ''); // the chip with its type tile, as soon as the daemon has the file
+      // R1-001: the thumbnail is drawn and swapped in afterwards, so a slow (or refused) decode never delays the chip
+      imagePreview(file).then(url => { if (url) setPreview(stored && stored.id, url); }).catch(() => {});
     } catch (error) {
       refuse(file.name, error);
     } finally {
@@ -967,6 +1083,145 @@
     mic.addEventListener('click', e => { if (e.isTrusted === true) say('hands_free'); });
   }
   pickButton.addEventListener('click', () => fileInput.click());
+  // K3-15 T4a (S6): the green «+» opens the menu list (composer-menu.js owns the keyboard contract) and «Adjuntar
+  // archivo» runs the picker this page already had — one attach path. «Modelo» still says, in one line, that nothing is
+  // connected yet (no list of models and no per-turn model in Rust), so `items: []` is the shape a later unit fills.
+  // K3-15 T5c (S6, human 9-dic: «que si le doy abito bot me ponga una lista los disponibles que tengo instalados o puesto
+  // para que en el chat haga el @finanzas»): the bots row is «Abitobot ›» and it lists the Abitobots of the ONE model
+  // (window.AbitoBots — the same file the rail draws from: no second list, no second face, no second count) and picking one
+  // types `@<slug>` in the draft. UI ONLY: the token is plain text of the message, nothing new travels to the host.
+  const ComposerMenu = window.AbitoComposerMenu;
+  const Bots = window.AbitoBots, Rails = window.AbitoIslandRails;
+  // the mention token of a bot: its model id without the `kind:` prefix the wire uses («finanzas» → «@finanzas»). The ids are
+  // the model's data; nothing here builds a word (koda-visible-name-island-check: no token says «Abito»).
+  const slugFor = bot => String(bot && bot.id ? bot.id : '').split(':').pop();
+  /** The ONE row shape of a mention (S6): the model's face on its ring with the S3 badge — hidden at 0 — then the name. It is
+   *  the shape a rail item draws, so the menu, the picker and the rail never disagree about how a bot looks. */
+  function botFace(bot) {
+    const face = document.createElement('span');
+    face.className = 'pm-face';
+    const disc = document.createElement('span');
+    disc.className = 'ab-disc';
+    disc.textContent = Bots.avatarFor(bot);
+    disc.setAttribute('aria-hidden', 'true');
+    const ring = Bots.ringFor(bot);
+    if (ring) disc.dataset.ring = ring;
+    const unread = Bots.unreadFor(bot);
+    const badge = document.createElement('span');
+    badge.className = 'ab-badge';
+    badge.textContent = unread ? String(unread) : ''; // S3: nothing is drawn at 0, not even a «0»
+    badge.setAttribute('aria-hidden', 'true');
+    badge.hidden = !unread;
+    face.append(disc, badge);
+    return face;
+  }
+  const botItems = list => (Array.isArray(list) ? list : []).map(bot => ({ id: slugFor(bot), label: Bots.clean(bot.name, 80), node: botFace(bot) }));
+  // S6: the inline picker's own state — which rows the token offers and which one Enter would take. The ROWS are always the
+  // model's (filtered by island-rails.js searchBots), never a second list kept here.
+  let mentions = { open: false, rows: [], active: 0 };
+  const mentionBox = $('chat-mentions'), mentionRows = $('chat-mention-rows'), mentionNone = $('chat-mention-none');
+  const plusButton = $('chat-plus'), menuBox = $('composer-menu');
+  const composerMenu = ComposerMenu && plusButton && menuBox ? ComposerMenu.mount({
+    doc: document,
+    button: plusButton,
+    menu: menuBox,
+    rows: [
+      { id: 'attach', label: 'Adjuntar archivo', icon: 'paperclip' },
+      { id: 'model', label: 'Modelo', submenu: true, icon: 'chip', items: [], empty: 'Aún no hay modelos conectados' },
+      // S6: the picker offers a value to insert. The field is the page's own search (island-rails.js searchBots, the ONE
+      // filter the rail's own list uses) and only appears when the model holds more bots than the rail keeps (RAIL_VISIBLE).
+      { id: 'bot', label: 'Abitobot', submenu: true, icon: 'user', picker: true,
+        items: Bots ? botItems(Bots.bots()) : [],
+        filter: Bots && Rails && Bots.bots().length > Rails.RAIL_VISIBLE
+          ? { label: 'Buscar Minikoda', placeholder: 'Buscar', none: 'Sin resultados', apply: query => botItems(Rails.searchBots(Bots.bots(), query)) }
+          : null },
+    ],
+    // every glyph comes from a closed source: the page's own icon registry, and the paperclip constant above
+    glyph: name => (name === 'paperclip' ? paperclipNode() : iconNode(name)),
+    onSelect: id => { if (id === 'attach') pickButton.click(); },
+    // a pick becomes the mention in the draft (the composer takes the focus back from the menu)
+    onPick: (row, id) => { if (row === 'bot') insertMention(id); },
+  }) : null;
+  // the menu never outlives the chat: leaving the view closes it (and hands the focus back to the «+»)
+  if (composerMenu) document.addEventListener('island:view', event => { if (event.detail !== 'chat') { composerMenu.close(); closeMentions(); } });
+
+  // ---- S6: the mention in the draft, and the inline picker above the composer ------------------------------------------
+  /** Paint the picker's rows — the same shape the «Abitobot ›» panel draws (face + name on one 24px row). */
+  function paintMentions() {
+    if (!mentionRows || !mentionBox) return;
+    mentionRows.replaceChildren(...mentions.rows.map((bot, index) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'pm-i';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', index === mentions.active ? 'true' : 'false');
+      row.dataset.itemId = slugFor(bot);
+      const label = document.createElement('span');
+      label.className = 'pm-l';
+      const word = document.createElement('b');
+      word.textContent = Bots.clean(bot.name, 80);
+      label.append(word);
+      row.append(botFace(bot), label);
+      // the draft keeps the focus (and the caret) while the pointer is over a row: a blurred field would close the list first
+      row.addEventListener('mousedown', event => event.preventDefault());
+      row.addEventListener('click', event => { if (event.isTrusted === true) insertMention(slugFor(bot)); });
+      return row;
+    }));
+    mentionRows.hidden = mentions.rows.length === 0;
+    if (mentionNone) mentionNone.hidden = mentions.rows.length > 0;
+  }
+  /** Close it without touching the draft (Escape, a view change, a pick). */
+  function closeMentions() {
+    mentions = { open: false, rows: [], active: 0 };
+    if (mentionBox) mentionBox.hidden = true;
+    if (mentionRows) mentionRows.replaceChildren();
+    if (mentionNone) mentionNone.hidden = true;
+  }
+  /**
+   * S6: what the draft's own text says right now. The model's popupFor decides whether the caret sits inside a mention token
+   * (`@` at a word boundary) and where that token starts, so «a@b» and an address are never a mention; the rows are the
+   * model's bots filtered by the ONE search (searchBots, accents and case folded). No token → no picker.
+   */
+  function refreshMentions() {
+    if (!mentionBox || !Bots || !Rails) return;
+    const value = input.value;
+    const caret = Number.isInteger(input.selectionStart) ? input.selectionStart : value.length;
+    const popup = typeof Bots.popupFor === 'function' ? Bots.popupFor(value, caret) : null;
+    if (!popup || popup.kind !== 'mention') { closeMentions(); return; }
+    const rows = Rails.searchBots(Bots.bots(), popup.query);
+    const wasOpen = mentions.open;
+    mentions = { open: true, rows, active: wasOpen ? Math.max(0, Math.min(mentions.active, rows.length - 1)) : 0 };
+    if (composerMenu) composerMenu.close(); // one popover at a time, and the field is the one being typed into
+    paintMentions();
+    mentionBox.hidden = false;
+  }
+  /**
+   * S6: the mention a pick writes. The token is `@<slug>` and it REPLACES the half-typed one the caret sits inside, so
+   * «mostrame @fin» plus a pick is «mostrame @finanzas »: one trailing space, the caret after it, the composer focused and
+   * the draft re-measured. When no token started the caret it is simply typed there. UI ONLY: it is text, nothing else.
+   */
+  function insertMention(slug) {
+    if (!slug || !Bots) { closeMentions(); return; }
+    const value = input.value;
+    const caret = Number.isInteger(input.selectionStart) ? input.selectionStart : value.length;
+    const popup = typeof Bots.popupFor === 'function' ? Bots.popupFor(value, caret) : null;
+    const token = '@' + slug;
+    const start = popup && popup.kind === 'mention' ? popup.start : caret;
+    const end = popup && popup.kind === 'mention' ? popup.end : caret;
+    input.value = value.slice(0, start) + token + ' ' + value.slice(end);
+    const after = start + token.length + 1;
+    closeMentions();
+    input.focus();
+    if (typeof input.setSelectionRange === 'function') input.setSelectionRange(after, after);
+    autosize();
+    renderControls();
+  }
+  /** Take the active row (Enter/Tab) — one path for the keyboard and the click. */
+  function acceptMention() {
+    const bot = mentions.rows[mentions.active];
+    if (bot) insertMention(slugFor(bot));
+    else closeMentions();
+  }
   fileInput.addEventListener('change', () => {
     const files = Array.prototype.slice.call(fileInput.files || []);
     fileInput.value = '';
@@ -990,11 +1245,48 @@
     // that gap rather than papering over it with a time window, which swallows real
     // Enters (TaskView #372, parent decision 2026-10-13).
     if (event.isComposing || event.keyCode === 229) return; // IME owns the key
+    // K3-15 T5c (S6): while the mention picker is out it owns these keys — Enter TAKES the bot instead of sending the draft,
+    // Tab takes it too (a suggestion list that swallows Tab would move the focus out of the composer), Escape closes it and
+    // keeps the text and the focus exactly as they were.
+    if (mentions.open) {
+      const key = event.key;
+      if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'Home' || key === 'End') {
+        const count = mentions.rows.length;
+        if (count) {
+          const from = mentions.active < 0 ? 0 : mentions.active;
+          mentions.active = key === 'Home' ? 0 : key === 'End' ? count - 1 : key === 'ArrowDown' ? Math.min(count - 1, from + 1) : Math.max(0, from - 1);
+          paintMentions();
+        }
+        event.preventDefault();
+        return;
+      }
+      // R4-001 (native review of 952ed44): ONLY an unmodified key is the picker's. Any modifier (Shift, Ctrl, Alt, Meta)
+      // leaves Enter/Tab to its own job: Shift+Enter is a newline, Shift+Tab moves the focus back, and a modified Enter
+      // never takes a suggestion — it falls through to the draft's own handling, exactly as it does with no picker out.
+      const modified = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+      if ((key === 'Enter' || key === 'Tab') && mentions.rows.length > 0 && !modified) {
+        event.preventDefault();
+        acceptMention();
+        return;
+      }
+      if (key === 'Enter' && !event.shiftKey) closeMentions(); // nothing to take: no key is swallowed here
+      if (key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation(); // the island's own Escape (leave the field) never runs behind it
+        closeMentions();
+        return;
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       if (!send.disabled) form.requestSubmit();
     }
   });
+  // S6: the picker follows the caret — typing, moving it, clicking back into the draft. Nothing polls and nothing is measured.
+  input.addEventListener('input', refreshMentions);
+  input.addEventListener('keyup', event => { if (/^(Arrow|Home|End)/.test(event.key || '')) refreshMentions(); });
+  input.addEventListener('click', refreshMentions);
+  input.addEventListener('blur', () => { if (mentions.open) closeMentions(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!V.canSend(view, input.value, inFlight, attachments.length) || attaching > 0) {
@@ -1103,19 +1395,7 @@
   // R4 needs to know whether the ACTIVE role fixes a model: one read-only
   // `view` (the section issues the same one); the page never writes a role.
   specialistsAction({ action: 'view' }).then(applySpecialists, () => {});
-  // welcome-home (human, 16-nov): the engine/account notice («Sin cuenta», «Sin motor»…) is shown HERE, in the conversations, and no longer in the island.
-  // island.js hands over the row (display text + the settings target it already used); the button only asks Ajustes for that section, after a trusted click.
-  {
-    const note = document.getElementById('chat-engine-note'), label = document.getElementById('chat-engine-note-label'), btn = document.getElementById('chat-engine-note-btn');
-    let target = null;
-    if (note && label && btn) {
-      document.addEventListener('abito:engine-row', event => {
-        const row = event.detail && typeof event.detail === 'object' ? event.detail : null;
-        target = row && row.target ? row.target : null;
-        note.hidden = !row;
-        if (row) { label.textContent = row.label || ''; btn.textContent = row.link || ''; btn.setAttribute('aria-label', row.aria || row.link || ''); btn.hidden = !target; }
-      });
-      btn.addEventListener('click', event => { if (event.isTrusted === true && target) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: target })); });
-    }
-  }
+  // K3-15 T8 (S10): the engine/account notice («Sin cuenta», «Sin motor»…) is no longer painted from here. welcome-home put
+  // it in this view; S10 added its cause line and its in-place «Reintentar», and island.js owns both (it is the file that has
+  // the connection state AND the closed refresh verb), so the note has ONE writer and this view never fights it.
 })();

@@ -44,31 +44,42 @@
   };
   reduced.addEventListener('change', applyMotion);
 
-  // Visible geometry inside the ONE 672x340 logical native window (geometry.rs).
+  // Visible geometry inside the ONE 792x580 logical native window (geometry::ISLAND_WINDOW).
   // island-free-drag S3 (human: «que no aparezca la barra y que directamente sea nada más el circulito»): the compact island is
   // Koda's disc and nothing else — 40x32, the same box the bare pill already drew (island-layout.js COMPACT_DOT_W/H = geometry::
   // COMPACT_DOT). No activity line, no minis, no «Responder», in NO compact state. #clay is translated -50% by the vendor sheet, so
-  // clayX is its CENTRE: the disc's centre. The expanded island keeps Coucou's sizes; its shape is the floating card (r26 all round).
+  // clayX is its CENTRE: the disc's centre. The expanded island IS the design's canvas (K3-15 T10b, r20 on all four corners).
   const COMPACT = { w: 40, h: 32, r: 16, gap: 0, clay: 23, clayX: 20, drop: 1 };
   // S10 (L19): Coucou's own bot placement (core/layout.ts VIEW_LAYOUTS): overview botX 68 / diameter 58,
   // approval, question, error and finished botX 62 / diameter 56, centred on the 84pt card row
   // (cy 101 from the island top). The box is diameter * 128/112 because the engine draws ~112 of 128
   // viewBox units; only scale/position change, the engine is frozen. `cy` is the visible blob centre.
   // isla-cualquier-lado S1/S5 (human: «El nocth ya no será anclado como sale en la release 0.2»): the expanded island is a floating
-  // card, r26 on all four corners, that sits flush with its anchored edge of the native window; the 12 px between the card and the
-  // work-area edge belong to the window's placement (geometry::EDGE_GAP), so the page adds no offset of its own.
+  // card, r20 on all four corners (the canvas' own radius, K3-15 S15), that sits flush with its anchored edge of the native window; the
+  // 12 px between the card and the work-area edge belong to the window's placement (geometry::EDGE_GAP), so the page adds no offset.
   const GAP_TOP = 0; // the card's offset from the window edge it is anchored on (was S29's «flush to the screen's top edge»)
-  const OVERVIEW = { w: 720, h: 150, r: 26, gap: 0, clay: 64, clayX: 598, cy: 74 }; // HU-057 Nusa body, r26 on every corner
-  const QUESTION_H = 224; // default; a long question grows it (abito:question-size), capped by the fixed window
-  let questionH = QUESTION_H;
+  // K3-15 T10b (S15, human 9-dic verbatim: «lo quiero exactamente igual en tamaño y todo igual al canvas», choice «canvas completo,
+  // ventana crece»): the design's measured canvas IS the card's ONE size table (geometry::CANVAS_*). Every state is 504x460, the
+  // composer's «+» menu 504x520 and an Abitobot's own page 504x540; nothing grows with its content any more (the old 150/186/220/
+  // 240/255/290/300 heights are gone) and a card shorter than its content scrolls its body instead. The rails' widths (632/760/200/72)
+  // belong to T5: every state here keeps the 504-wide rest canvas.
+  const CANVAS = Object.freeze({ w: 504, h: 460, menuH: 520, pageH: 540, r: 20 });
+  // A card never shrinks below geometry::CHAT_MIN_H, and the room a short work area leaves is `availHeight - EDGE_GAP - CARD_BOTTOM_AIR`:
+  // the SAME rule as geometry::clamp_card_height, so the page and the host never disagree about the card they draw.
+  const CARD_FLOOR_H = 240, CARD_TOP_GAP = 28;
+  // clayX/cy keep the mascot in the canvas' right column, its centre on the card's own middle (the old 598/74 for the 720x150 notch).
+  const OVERVIEW = { w: CANVAS.w, h: CANVAS.h, r: CANVAS.r, gap: 0, clay: 64, clayX: 382, cy: 230 };
   let compactW = COMPACT.w; // S3: the compact island IS the disc; the layout model's width is advisory and never widens it
-  let engineBandOn = false; // S11: the engine/account band under the overview (+36px island)
-  let noticeStripOn = false; // S1 (abito-avisos-ux): the Avisos strip takes the same bottom slot (+36px island)
-  let cardH = 0; // the island height the desktop bridge approval card needs in the Nusa take-over (0 = the normal overview)
-  let finishedH = 0; // D: the island height a long «terminó» result needs (0 = the normal overview). Only honoured while the notices lane is open (HU-057: several paths clear the lane without resetting it, which left the strip outside the 150px notch)
-  // const QUESTION_H doc: // Coucou QUESTION_PICKER_H: the fixed window already has room
-  const LEGACY_CARD_H = 184; // HU-057: OVERVIEW_CARD.cy (113) was measured on the 184-high legacy overview; the question card keeps that anchor
-  const OVERVIEW_CARD = { clay: 64, clayX: 62, cy: 113 };
+  // K3-15 T10b: the two states taller than the rest canvas. Both are ONE signal the page already publishes — #composer-menu[hidden]
+  // (composer-menu.js) and #capsule[data-finanzas] (finanzas-page.js) — so nothing new is invented here.
+  let composerMenuOpen = false, finanzasOpen = false;
+  // The old per-state heights: kept as the page's own state (the CSS reads the same attributes) but they no longer size the card.
+  let engineBandOn = false; // S11: the engine/account band under the overview
+  // a take-over (Pregunta/Permiso/Terminó/Error): Koda's 104 px left gutter (island-nusa.css: left 8, width 104, top 34) inside the 504 canvas.
+  // clayX is the box CENTRE of a 64 px box, so 62 keeps the whole box inside that gutter (30…94) with 30 px of air to the card's left
+  // edge — the R6 20 px minimum that 28 broke by drawing the box 4 px outside the card — and cy 242 is the gutter's own vertical
+  // centre (34…450), the slot the drawn .koda-sprite already uses.
+  const OVERVIEW_CARD = { clay: 64, clayX: 62, cy: 242 };
   const BLOB_DROP = 10 / 140; // the drawn blob sits this fraction of the box below the box centre (measured, was drop 10 at box 140)
   // The engine draws its body ~112 viewBox units wide inside its 200x160
   // canvas (measured from the captures), so a box of 128px shows a ~70px
@@ -77,11 +88,11 @@
   const BASE_VB = [0, 20, 200, 160];
   const OVERVIEW_VB = [36, 32, 128, 128];
   // #309: the chat is a vertical COLUMN of the SAME expanded island. Its size arrives from Rust
-  // (geometry::chat_visible through __islandSetView; the height follows the work area); this is
-  // only the pre-first-push default and must match geometry::CHAT_COLUMN_W / CHAT_MIN_H.
+  // (geometry::chat_visible through __islandSetView; the height is the canvas, or the room the work area leaves); this is only the
+  // pre-first-push default and must match geometry::CANVAS_REST (K3-15 T10b: the chat IS a canvas state, 504x460).
   // §5: the character is ~40px VISIBLE in the chat header: with the tight framing
   // (128 units show ~112) a 46px box shows ~40px.
-  const CHAT = { w: 720, h: 240, r: 22, clay: 46, clayLeft: 52, clayTop: 3 }; // S10 #480: 640 wide like the overview (geometry::CHAT_COLUMN_W); clayLeft is replaced below
+  const CHAT = { w: CANVAS.w, h: CANVAS.h, r: CANVAS.r, clay: 46, clayLeft: 52, clayTop: 3 }; // T10b: the canvas, r20 like every card
 
   // Tauri IPC bridge (app.withGlobalTauri in tauri.conf.json).
   const invoke = (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke)
@@ -223,6 +234,17 @@
     m.set(key, value);
     if (key === 'viewBox') el.setAttribute(key, value); else el.style[key] = value;
   };
+  // The page runs in the WebView and in test VMs that stub only part of the DOM (the same reason every listener here is reached through
+  // `window`): a CSS custom-property write is skipped when the element's style does not offer it, so a partial stub loses the variable
+  // and never the render. #493: the last value is remembered, so an unchanged write stays a no-op.
+  const lastVar = new WeakMap();
+  const setVar = (el, name, value) => {
+    if (!el || !el.style || typeof el.style.setProperty !== 'function') return;
+    let m = lastVar.get(el); if (!m) { m = new Map(); lastVar.set(el, m); }
+    if (m.get(name) === value) return;
+    m.set(name, value);
+    el.style.setProperty(name, value);
+  };
 
   // Only transition boundaries cross IPC, never the animation's per-frame samples.
   function shapeReporter(invoke) {
@@ -245,6 +267,47 @@
     };
   }
   const reportShape = shapeReporter(invoke);
+  /** K3-15 T10b (S15): the height of the card the page draws for the state on screen. The canvas (504x460, the «+» menu 504x520, an
+   *  Abitobot's page 504x540) WHERE THE WORK AREA FITS IT, else the room it leaves with the 240 floor — geometry::clamp_card_height,
+   *  so the box the page draws and the box the host lays out are the same one. `base` is the tallest box the state asks for. */
+  function cardHeight(base) {
+    const area = window.screen ? Number(window.screen.availHeight) : 0;
+    return Number.isFinite(area) && area > 0 ? Math.min(base, Math.max(CARD_FLOOR_H, Math.floor(area) - CARD_TOP_GAP)) : base;
+  }
+  /** The two taller canvas states are signals the page already publishes: #composer-menu[hidden] and #capsule[data-finanzas]. */
+  function syncCanvasStates() {
+    const menu = $('composer-menu'), open = !!menu && menu.hidden === false, page = capsule.dataset.finanzas === 'open';
+    if (open === composerMenuOpen && page === finanzasOpen) return;
+    composerMenuOpen = open; finanzasOpen = page;
+    render();
+  }
+  /** K3-15 T5a (S1 · S15/L19): the width of the rail state, from the ONE model that owns the three columns (island-rails.js) —
+   *  72|360|72 = 504 at rest, 632 with one rail open, 760 with both. It is the same state the mount publishes as --rail-left /
+   *  --rail-right, so the drawn card and the columns it draws can never disagree. */
+  function railCard() {
+    const R = window.AbitoIslandRails;
+    const w = R && typeof R.railWidths === 'function' ? R.railWidths({ left: capsule.dataset.left, right: capsule.dataset.right }).width : CANVAS.w;
+    return Number.isFinite(w) && w > 0 ? w : CANVAS.w;
+  }
+  /** K3-15 T5a: a rail opened or closed is a card the page must draw again (632/760/504), and a wider card needs its scale
+   *  re-bounded (a 760 card at the 1.074 ceiling would be 816 in a 792 window). One function for the ONE observer below. */
+  function syncRails() { render(); applyIslandSize(lastIslandSize); }
+  if (typeof MutationObserver === 'function') {
+    const menuEl = $('composer-menu');
+    if (menuEl) new MutationObserver(syncCanvasStates).observe(menuEl, { attributes: true, attributeFilter: ['hidden'] });
+    new MutationObserver(syncCanvasStates).observe(capsule, { attributes: true, attributeFilter: ['data-finanzas'] });
+    // K3-15 T5a: a rail opened or closed is a card the page must draw again (632/760/504) — the state lives on the root, so the ONE
+    // observer that already re-renders on a canvas change re-renders on this one too (no second reporter of island_shape).
+    // T5a fix (10-dic, measured): `railsOn` ALSO depends on what takes the card AWAY — a take-over, a card, a question, the «Ver»
+    // list — and those attributes are written by other modules, so the observer watches them too: after a question the island kept
+    // the take-over's rails-less, full-width header (154..638, no rails) for 1.6 s in the Inicio until an unrelated event happened
+    // to re-render it (island-nusa-recibida-check saw that 484-wide header in the first frame after the outcome).
+    new MutationObserver(syncRails).observe(capsule, { attributes: true, attributeFilter: ['data-left', 'data-right', 'data-takeover', 'data-question', 'data-card', 'data-notice-list'] });
+  }
+  // the work area the card is clamped to is the window's own (screen.availHeight): when the screen changes, so does the card.
+  // window.addEventListener, like every other listener in this file: the page runs in the WebView and in test VMs that stub only part of
+  // `window`, so no bare global is assumed.
+  if (typeof window.addEventListener === 'function') window.addEventListener('resize', render);
   // isla-cualquier-lado S2 (human: «solo el círculo con koda pero sin que esté oculto»): the folded island is Koda's disc and it
   // never hides at the screen edge any more. The edge-hide timer, its 24px slide and the `data-edge-hidden` state are gone.
 
@@ -253,17 +316,58 @@
     // island is settled at its DISC size, which is what the compact CSS and the Koda sprite's centring key on.
     const settledCompact = p < 0.001 && q.x < 0.001;
     if ((capsule.dataset.compactDisc === 'true') !== settledCompact) capsule.dataset.compactDisc = String(settledCompact);
-    const w = lerp(compactW, lerp(OVERVIEW.w, CHAT.w, q.x), p);
+    // M1 semantics unchanged: expanded as soon as the island reached it
+    // (spring overshoot included); the chat is a VIEW of the expanded phase.
+    // #439: the settled phase latches while an animation runs — the spring's
+    // overshoot dip used to toggle expanded/expanding (and compact/collapsing)
+    // per frame, which re-applied every delayed view rule and re-fired the
+    // capsule observers mid-resize: the navigation flashes. See O.viewPhase.
+    const landed = mode !== 'idle'
+      ? (target === 1 && p >= 1 ? 'expanded' : target === 0 && p <= 0 ? 'compact' : null)
+      : null;
+    if (mode === 'idle') settledPhase = null;
+    else if (landed) settledPhase = landed;
+    const phase = O.viewPhase(p, target, mode, settledPhase);
+    const view = q.target === 1 ? 'chat' : noticeLane && noticeLane.view === 'notices' ? 'notices' : 'overview';
+    // K3-15 T5a (S1 · S15/L19): the rails own the card's columns in ONE state — the expanded overview with no card, no question and no
+    // take-over — and the SAME flag is published as data-rails so the stylesheet, the card and the native input region cannot
+    // disagree. There the card is the canvas' three columns (island-rails.js owns the tracks: 72|360|72 = 504 at rest, 632 with one
+    // rail open, 760 with both); anywhere else it is the rest canvas. The rail state is the page's own (data-left / data-right).
+    const railsOn = phase === 'expanded' && view === 'overview' && !cardShown && !questionShown && !noticeLane && !capsule.dataset.takeover
+      && capsule.dataset.noticeList !== 'open'; // the «Ver» list is a full-card overlay of its own: it owns the card, rails included
+    const ovW = railsOn ? railCard() : CANVAS.w;
+    if (capsule.dataset.rails !== (railsOn ? 'on' : 'off')) capsule.dataset.rails = railsOn ? 'on' : 'off';
+    if (capsule.dataset.view !== view) capsule.dataset.view = view;
+    if (capsule.dataset.phase !== phase) capsule.dataset.phase = phase;
+    const w = lerp(compactW, lerp(ovW, CHAT.w, q.x), p);
     const compactClayX = COMPACT.clayX;
-    const overviewHeight = questionShown ? questionH : cardShown && cardH ? cardH : (noticeLane && noticeLane.view === 'notices' ? finishedH : 0) || (engineBandOn || noticeStripOn ? OVERVIEW.h + FINISHED_BAND_H : OVERVIEW.h);
-    const h = lerp(COMPACT.h, lerp(overviewHeight, CHAT.h, q.x), p);
+    // K3-15 T10b (S15): ONE card height per state — the canvas, the «+» menu (520) or an Abitobot's page (540), clamped to the room
+    // the work area leaves (floor 240) exactly like geometry::clamp_card_height. Nothing here grows with its content.
+    const ovH = cardHeight(finanzasOpen ? CANVAS.pageH : composerMenuOpen ? CANVAS.menuH : CANVAS.h);
+    const chatH = cardHeight(composerMenuOpen ? Math.max(CHAT.h, CANVAS.menuH) : CHAT.h);
+    const h = lerp(COMPACT.h, lerp(ovH, chatH, q.x), p);
+    // K3-15 T10b (S15): the card's own height, published ONCE PER CHANGE (never per animation frame) on #capsule as `data-card-h`, with
+    // the event that announces it. A take-over drawn INSIDE the card — the question's body, notify.js — sizes itself to the card it is
+    // drawn in instead of guessing the canvas: when the work area shortens the card (the 240 floor) the take-over shortens with it and
+    // scrolls its body, so no row and no control is clipped under the island's edge. It is the height the card WOULD take (the folded
+    // disc is not a card, so it publishes the same number), and the settled target picks the view the card shows — a question can take
+    // over the chat too — so a mid-animation height is never published.
+    const drawnCardH = Math.round(q.target === 1 ? chatH : ovH);
+    if (capsule.dataset.cardH !== String(drawnCardH)) {
+      capsule.dataset.cardH = String(drawnCardH);
+      // …and as a custom property, so the card-relative positions of the stylesheet (#nusa's own height, the bottom band's top, the pager
+      // row) follow the card the page DRAWS instead of the canvas: in a 460 card they resolve to the canvas numbers (460 / 402), and in a
+      // card the host shortened (the 240 floor) they shorten with it. 460 stays the CSS fallback for a page that has not rendered yet.
+      setVar(capsule, '--card-h', `${drawnCardH}px`);
+      document.dispatchEvent(new CustomEvent('abito:card-size', { detail: { h: drawnCardH } }));
+    }
     // isla-cualquier-lado T6b: the toast box is the disc plus the toast on EITHER edge (the edge decides only where Rust anchors
     // the one input rectangle), so the reported shape does not depend on it any more.
     const QT = window.AbitoQuestionToast, withToast = (shape) => (QT && toastShown ? QT.shapeWithToast(shape, true) : shape);
     reportShape(withToast([lerp(compactW, lerp(OVERVIEW.w, CHAT.w, q.target), target),
-      lerp(COMPACT.h, lerp(overviewHeight, CHAT.h, q.target), target) + GAP_TOP]), withToast([w, h + GAP_TOP]), mode === 'idle' && q.mode === 'idle');
-    // corners (isla-cualquier-lado S1): the disc is r16 on all four corners and the floating card r26 (OVERVIEW.r) on all four;
-    // no corner is square and nothing draws ears any more.
+      lerp(COMPACT.h, lerp(ovH, chatH, q.target), target) + GAP_TOP]), withToast([w, h + GAP_TOP]), mode === 'idle' && q.mode === 'idle');
+    // corners (isla-cualquier-lado S1, K3-15 T10b): the disc is r16 on all four corners and the canvas card r20 (OVERVIEW.r) on all
+    // four; no corner is square and nothing draws ears any more.
     const radius = lerp(COMPACT.r, OVERVIEW.r, p);
     const gap = lerp(COMPACT.gap, OVERVIEW.gap, p);
     // isla-cualquier-lado T6b: in the lower half the WHOLE island stands on the window's bottom edge — the open card grows up
@@ -271,9 +375,8 @@
     // uses for the native window. In the upper half both hang from the window's top. Nothing but the window moves: the disc's
     // spot on screen is the same folded or open.
     const anchorBottom = edge === 'bottom';
-    // the question card is 148 high (200 island): the character centres on it, 15px lower than on the 108 cards
-    const ovBase = questionShown ? { ...OVERVIEW_CARD, cy: OVERVIEW_CARD.cy + (questionH - LEGACY_CARD_H) / 2 } : cardShown ? OVERVIEW_CARD : OVERVIEW;
-    // the confirmed finished-notice lane (pane starts at x=108) uses the small R6 too, or the 128px blob covers the pane
+    // the question card and every take-over centre the character on their own column (T10b: one canvas, no per-state height)
+    const ovBase = questionShown || cardShown ? OVERVIEW_CARD : OVERVIEW;    // the confirmed finished-notice lane (pane starts at x=108) uses the small R6 too, or the 128px blob covers the pane
     const ov = (noticeLane && noticeLane.view === 'notices') ? OVERVIEW_CARD : ovBase;
     const cs = lerp(COMPACT.clay, ov.clay, p);
     put(island, 'width', w + 'px');
@@ -291,9 +394,9 @@
     put(clayEl, 'viewBox', BASE_VB.map((b, i) => +(b + (OVERVIEW_VB[i] - b) * z).toFixed(2)).join(' '));
     put(clayEl, 'width', csv + 'px');
     put(clayEl, 'height', csv + 'px');
-    put(clayEl, 'left', lerp(lerp(compactClayX, ov.clayX, p), CHAT.clayLeft, q.x) + 'px'); // chat: the bot sits at the composer's left, inside the 640 island
+    put(clayEl, 'left', lerp(lerp(compactClayX, ov.clayX, p), CHAT.clayLeft, q.x) + 'px'); // chat: the bot sits at the composer's left, inside the canvas
     // Coucou companion follows the live composer, not a demo success pose.
-    put(clayEl, 'top', lerp(overviewTop, CHAT.h - 76, q.x) + 'px');
+    put(clayEl, 'top', lerp(overviewTop, chatH - 76, q.x) + 'px');
     // Coucou's badge sits on the character's top-left (core/layout.ts botPosition: centre - (20, 21)); 16px circle.
     const badge = $('clay-badge');
     if (badge) {
@@ -303,13 +406,11 @@
       badge.hidden = !kind || p < 1;
       if (badge.dataset.kind !== kind) badge.dataset.kind = kind;
       // G: the badge rides the mascot's OWN rendered box (the same left/top/size just written above), in every view
-      const clayLeft = lerp(lerp(compactClayX, ov.clayX, p), CHAT.clayLeft, q.x), clayTop = lerp(overviewTop, CHAT.h - 76, q.x);
+      const clayLeft = lerp(lerp(compactClayX, ov.clayX, p), CHAT.clayLeft, q.x), clayTop = lerp(overviewTop, chatH - 76, q.x);
       const at = window.AbitoIslandLayout && window.AbitoIslandLayout.badgePosition({ left: clayLeft, top: clayTop, size: csv });
       if (at) { badge.style.left = at.left + 'px'; badge.style.top = at.top + 'px'; }
     }
     if (capsule.dataset.edge !== edge) capsule.dataset.edge = edge;
-    const view = q.target === 1 ? 'chat' : noticeLane && noticeLane.view === 'notices' ? 'notices' : 'overview';
-    if (capsule.dataset.view !== view) capsule.dataset.view = view;
     const home = $('home-tab');
     // Coucou: the home tab is lit only on the overview itself, not behind an approval or a question card
     const homeOn = q.target === 0 && !noticeLane && !cardShown && !questionShown ? 'true' : 'false';
@@ -317,19 +418,6 @@
     const chatTab = $('open-chat');
     if (chatTab && chatTab.getAttribute('aria-pressed') !== (q.target === 1 ? 'true' : 'false'))
       chatTab.setAttribute('aria-pressed', q.target === 1 ? 'true' : 'false');
-    // M1 semantics unchanged: expanded as soon as the island reached it
-    // (spring overshoot included); the chat is a VIEW of the expanded phase.
-    // #439: the settled phase latches while an animation runs — the spring's
-    // overshoot dip used to toggle expanded/expanding (and compact/collapsing)
-    // per frame, which re-applied every delayed view rule and re-fired the
-    // capsule observers mid-resize: the navigation flashes. See O.viewPhase.
-    const landed = mode !== 'idle'
-      ? (target === 1 && p >= 1 ? 'expanded' : target === 0 && p <= 0 ? 'compact' : null)
-      : null;
-    if (mode === 'idle') settledPhase = null;
-    else if (landed) settledPhase = landed;
-    const phase = O.viewPhase(p, target, mode, settledPhase);
-    if (capsule.dataset.phase !== phase) capsule.dataset.phase = phase;
   }
 
   function tick(now) {
@@ -417,7 +505,7 @@
   const num = (n) => (Number.isFinite(Number(n)) ? Math.round(Number(n)) : 0);
   window.__islandSetShift = (disc, card) => {
     discShift = num(disc); cardShift = card === undefined ? 0 : num(card);
-    capsule.style.setProperty('--disc-shift', `${discShift}px`);
+    setVar(capsule, '--disc-shift', `${discShift}px`);
     render();
   };
   // U1: called from Rust (chathost::apply_view) with the chat height from
@@ -582,7 +670,7 @@
     const w = r.width / scale, h = r.height / scale;
     const box = { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
     const next = O.hoverScale(point, box, { reduced: motionReduced(), dragging: pressed });
-    if (next !== scale) clayEl.style.setProperty('--hover', String(next));
+    if (next !== scale) setVar(clayEl, '--hover', String(next));
     character.hover(!!point && !pressed && next > 1);
   }
   window.addEventListener('pointermove', e => {
@@ -811,15 +899,20 @@
     if (interaction) { const why = interaction.snapshot().why; if (capsule.dataset.autoClose !== why) capsule.dataset.autoClose = why; }
     paintPin();
   }
-  // HU-057 S9: S/M/L/Auto. The scale is AbitoNusa.sizeScale(setting, work-area width) published as --nusa-size on #capsule
-  // (the expanded notch scales as one piece, origin top-centre). The native window is 752 wide and the notch 720, so anything
-  // above 752/720 is clamped: the notch can never outgrow the window it is drawn in (geometry::ISLAND_WINDOW is untouched).
-  const NUSA_MAX_SCALE = 752 / 720;
+  // HU-057 S9: S/M/L/Auto. The scale is AbitoNusa.sizeScale(setting, work-area width, 0, the drawn card's width) published as --nusa-size on
+  // #capsule (the expanded card scales as one piece, origin on its anchored edge).
+  // K3-15 T10b: the native window is 792x580 and the model bounds BOTH axes — k <= 580/540 (the tallest canvas state), and
+  // K3-15 T5a: k * card <= 792 too, so a 760 card with both rails open can never be scaled out of the window (it is 760 x 1.04 at
+  // most); the rest canvas keeps the 1.074 ceiling it measured with. geometry::ISLAND_WINDOW is untouched.
+  const NUSA_MAX_SCALE = 792 / 504;
+  let lastIslandSize = 'auto';
   function applyIslandSize(setting) {
     const N = window.AbitoNusa; if (!N || !capsule) return;
+    lastIslandSize = N.SIZES.some(x => x.id === setting) ? setting : 'auto';
     const area = (window.screen && Number(window.screen.availWidth)) || 0;
-    const k = Math.min(N.sizeScale(N.SIZES.some(x => x.id === setting) ? setting : 'auto', area, 0), NUSA_MAX_SCALE);
-    capsule.style.setProperty('--nusa-size', String(+k.toFixed(4)));
+    const drawnW = island && island.clientWidth > 0 ? Math.max(CANVAS.w, island.clientWidth) : CANVAS.w;
+    const k = Math.min(N.sizeScale(lastIslandSize, area, 0, drawnW), NUSA_MAX_SCALE);
+    setVar(capsule, '--nusa-size', String(+k.toFixed(4)));
   }
   function applyInteractionPrefs(p) {
     if (!interaction || !p) return;
@@ -866,11 +959,118 @@
   const OMIT_KEY = 'abito.engineOmit';
   const omitted = () => { try { return localStorage.getItem(OMIT_KEY); } catch { return null; } };
   const setOmitted = v => { try { if (v) localStorage.setItem(OMIT_KEY, v); else localStorage.removeItem(OMIT_KEY); } catch { /* storage may be unavailable */ } };
+  // ---- K3-15 T8 (S10) -------------------------------------------------------------------------------------------------------
+  // The human, 6-dic: «aqui que sea mas claro cual es el error». welcome-home left this ONE engine/account notice in the chat
+  // (the island draws no band), so this is where S10's three answers live: WHAT failed (the row's own word), WHY (the cause
+  // Ajustes already owns for that same state, read from settings-view, never restated here) and, only where the state really
+  // has a verb, «Reintentar» IN PLACE with it. No host command is added: `retryPayload` is the connection's own closed
+  // `refresh` (settingshost::agent_action), and a state without one (the account gap) gets no button at all.
+  const noteEl = $('chat-engine-note'), noteLabel = $('chat-engine-note-label'), noteCause = $('chat-engine-note-cause'),
+    noteLink = $('chat-engine-note-btn'), noteRetry = $('chat-engine-note-retry');
+  const RETRY_WORD = 'Reintentar', RETRY_BUSY = 'Reintentando…';
+  // the causes the island knows as a FACT of its own projection: the socket hands it `connection` + `accounts` only, so the
+  // Ajustes-only refinements (`last_error`, `retry_in`) never reach here and are never guessed at
+  const NOTE_CAUSE = Object.freeze({
+    down: 'El motor todavía no respondió.', // no state at all yet: a wait, said plainly
+    account: 'El motor está conectado, pero no hay ninguna cuenta configurada.',
+    sessions: 'El motor no devolvió la lista de sesiones.',
+  });
+  const NOTE_RETRYABLE = { engine: true, down: true }; // the states whose failure the connection's own `refresh` re-attempts
+  let noteSig = '', noteMovedAt = 0, noteFailed = '';
+  // T8b (R4-001) + T8b2 (R4-002/R3-002): the in-flight flag belongs to the REFRESH, not to the note; only a GENUINELY newer
+  // frame supersedes an answer on the wire (the ticker repeats the same snapshot every 2 s, and a repeat is not news).
+  let retryBusy = false, retryVersion = 0, acceptedSig = '';
+  // What decides WHAT/CAUSE the note shows, from the fields a frame really carries: today connection, accounts and the sessions
+  // the ticker adds; the engine's status, error code and countdown are read when a frame brings them.
+  function accountSig(a) {
+    if (!a) return '0';
+    if (a.configured) return '1';
+    return a.local ? 'l' : '0';
+  }
+  const stateSig = () => {
+    if (!piState) return 'none';
+    const error = piState.last_error && typeof piState.last_error.code === 'string' ? piState.last_error.code : '';
+    const countdown = Number.isInteger(piState.retry_in) ? piState.retry_in : '';
+    const accounts = (Array.isArray(piState.accounts) ? piState.accounts : []).map(accountSig).join('');
+    return [piState.connection || '', piState.engine || '', error, countdown, piState.sessions || '', accounts].join('|');
+  };
+  const retryPayload = () => {
+    const S = window.AbitoSettings;
+    const payload = S && typeof S.retryPayload === 'function' ? S.retryPayload() : null;
+    return payload && payload.action === 'refresh' ? payload : null;
+  };
+  // WHY, in one short line: the engine's/Ajustes' own sentence for that connection, cut at its first sentence (the whole
+  // sentence is one click away in Ajustes — the row's own link opens it); a state of our projection says its own clause; a
+  // retry that reached nothing says that, and nothing else.
+  function engineCause(row) {
+    if (noteFailed) return noteFailed;
+    if (Object.prototype.hasOwnProperty.call(NOTE_CAUSE, row.kind)) return NOTE_CAUSE[row.kind];
+    const S = window.AbitoSettings;
+    const said = S && typeof S.connectionCause === 'function' && piState ? S.connectionCause(piState) : '';
+    return String(said || '').split(/(?<=[.!?])\s/)[0] || '';
+  }
+  function paintNote(row) {
+    if (!noteEl || !noteLabel || !noteCause || !noteLink || !noteRetry) return;
+    noteEl.hidden = !row;
+    // only what the note ITSELF owns is reset here: the refresh on the wire and the failed line outlive a frame that hides it
+    if (!row) { noteSig = ''; noteMovedAt = 0; return; }
+    const cause = engineCause(row);
+    const verb = NOTE_RETRYABLE[row.kind] ? retryPayload() : null;
+    noteLabel.textContent = row.label || '';
+    noteCause.textContent = cause; noteCause.hidden = !cause;
+    noteLink.textContent = row.link || ''; noteLink.setAttribute('aria-label', row.aria || row.link || ''); noteLink.hidden = !row.target;
+    noteRetry.hidden = !verb;
+    noteRetry.setAttribute('aria-disabled', retryBusy ? 'true' : 'false');
+    noteRetry.setAttribute('aria-busy', retryBusy ? 'true' : 'false');
+    noteRetry.textContent = retryBusy ? RETRY_BUSY : RETRY_WORD;
+    // ONE movement guard, the island's own (island-nusa `hoyGuardOpen`, the same rule the Hoy rows follow): a new cause
+    // rewraps the two controls under the pointer, so a click only lands once the note's OWN words have been still for that
+    // guard's window. It is keyed on the content, not on the box: the island scales under the pointer on hover and a spring
+    // is not something the human clicked.
+    const sig = `${row.label}|${cause}|${row.link}|${retryBusy}`;
+    if (noteSig && sig !== noteSig) noteMovedAt = Date.now();
+    noteSig = sig;
+  }
+  // The result is never judged by this click: the connection's answer IS a state, so it is applied exactly as the ticker's
+  // next frame applies one (same row model, same cause), and a state that fails to arrive leaves the error ON SCREEN. An
+  // answer to a refresh that a newer state already superseded is dropped (T8b/R4-001).
+  async function retryEngine() {
+    const verb = retryPayload();
+    if (!verb || retryBusy || !engineRow || !invoke) return;
+    retryBusy = true; noteFailed = '';
+    const version = retryVersion;
+    paintNote(engineRow);
+    let next = null;
+    try { next = await invoke('agent_action', { payload: verb }); } catch { next = null; }
+    retryBusy = false;
+    if (version !== retryVersion) { paintNote(engineRow); return; } // superseded: a newer state already landed
+    retryVersion += 1;
+    if (next && typeof next === 'object') {
+      const accounts = Array.isArray(next.accounts) ? next.accounts.map(a => ({ configured: !!a && a.configured === true, local: !!a && a.local === true })) : null;
+      piState = { connection: typeof next.connection === 'string' ? next.connection : null, accounts, sessions: piState && piState.sessions };
+      acceptedSig = stateSig(); // this answer IS the state now: the next identical frame is not news
+      retryVersion += 1;
+      paintEngine();
+      return;
+    }
+    noteFailed = 'No se pudo reintentar: el motor no respondió.';
+    paintNote(engineRow);
+  }
+  if (noteRetry) noteRetry.addEventListener('click', event => {
+    if (event.isTrusted !== true || retryBusy) return;
+    const guard = window.AbitoNusa && window.AbitoNusa.hoyGuardOpen;
+    if (typeof guard === 'function' && !guard(noteMovedAt, Date.now())) return; // the note moved this instant: this click may be another control
+    retryEngine().catch(() => {});
+  });
+  if (noteLink) noteLink.addEventListener('click', event => {
+    if (event.isTrusted === true && engineRow && engineRow.target) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target }));
+  });
   function paintEngine() {
     engineRow = O.engineRowView(lastConn, piState);
-    // the chat shows this notice (the island does not): hand it the row, display text only. The old island band's «Omitir» (localStorage OMIT_KEY) does NOT
-    // apply here: that band is gone and the chat note is now the one place the notice lives (the human, on his real Koda: «si le escribo no me sale eso»).
-    document.dispatchEvent(new CustomEvent('abito:engine-row', { detail: engineRow ? { kind: engineRow.kind, label: engineRow.label, link: engineRow.link, target: engineRow.target, aria: engineRow.aria } : null }));
+    // K3-15 T8 (S10): the chat's note is painted from here — the ONE engine/account notice the island draws, and now the one
+    // place its cause and its «Reintentar» live. The old island band's «Omitir» (localStorage OMIT_KEY) does NOT apply to it:
+    // that band is gone (welcome-home) and a problem that is stated with its cause and its verb is not one to skip.
+    paintNote(engineRow);
     const centreEl = $('col-centre'); if (centreEl) centreEl.dataset.engine = engineRow ? 'on' : 'off';
     // the in-centre rows stay in the DOM (state + tests) but are never drawn: the band below is the one place this is shown
     for (const [box, label, link] of [['overview-engine', 'overview-engine-label', 'overview-engine-link'], ['overview-engine-live', 'overview-engine-live-label', 'overview-engine-live-link']]) {
@@ -883,7 +1083,7 @@
     if (!engineRow && omitted()) setOmitted(null);
     // welcome-home (human, 16-nov): an engine/account notice in the island («Sin motor», «Sin cuenta») only confuses a new user, so the island never draws the
     // band (not on the Inicio, not on Agentes or Avisos). The notice belongs inside the chat. The band's markup and model stay for now (nothing shows them), so
-    // data-engine-band is 'hidden' while there is a problem and 'off' otherwise, Koda is never put in the error pose by it, and the island stays 150.
+    // data-engine-band is 'hidden' while there is a problem and 'off' otherwise, Koda is never put in the error pose by it, and the card keeps the canvas height (T10b: it no longer grows).
     const band = $('engine-band'), on = false;
     capsule.dataset.engineBand = engineRow ? 'hidden' : 'off';
     if (band) {
@@ -902,7 +1102,18 @@
   if (linkEngine) linkEngine.addEventListener('click', event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); });
   const openPiSection = event => { if (event.isTrusted === true && engineRow) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: engineRow.target })); };
   for (const id of ['overview-engine-link', 'overview-engine-live-link']) { const b = $(id); if (b) b.addEventListener('click', openPiSection); }
-  document.addEventListener('abito:pi-state', event => { piState = event.detail || null; paintEngine(); });
+  // T8b2 (R4-002/R3-002/R2-002): only a frame whose signature really differs is a NEW state — it supersedes an answer on the
+  // wire and clears a failed retry's line; an identical repeated snapshot does neither.
+  document.addEventListener('abito:pi-state', event => {
+    piState = event.detail || null;
+    const sig = stateSig();
+    if (sig !== acceptedSig) {
+      acceptedSig = sig;
+      retryVersion += 1;
+      if (noteFailed) noteFailed = '';
+    }
+    paintEngine();
+  });
   connectionEl.addEventListener('click', event => { if (event.isTrusted === true && lastConn && lastConn.action) document.dispatchEvent(new CustomEvent('abito:settings-select', { detail: lastConn.action.target })); });
   const noticeTitle = $('notice-title');
   const noticeDetail = $('notice-detail');
@@ -1160,7 +1371,7 @@
     noticePill.hidden = !view || noticeListOpen;
     // S1 (abito-avisos-ux): the Avisos band lives in the bottom slot «Sin cuenta» uses (a compact 32px strip), never over the sessions
     const strip = !!view && !noticeListOpen ? 'on' : 'off';
-    if (capsule.dataset.noticeStrip !== strip) { capsule.dataset.noticeStrip = strip; noticeStripOn = strip === 'on'; render(); }
+    if (capsule.dataset.noticeStrip !== strip) { capsule.dataset.noticeStrip = strip; render(); }
     if (view) {
       noticePill.setAttribute('aria-label', view.aria);
       noticeTitle.textContent = view.title;
@@ -1201,23 +1412,9 @@
   const noticeCard = $('notice-card'), noticeCardOk = $('notice-card-ok');
   // A+E CTA of the calm centre: it presses the header's own «+» (a new conversation), exactly as the human would
   document.addEventListener('abito:centre-new', () => { const plus = $('open-new'); if (plus && !plus.disabled) plus.click(); });
-  // D: the finished result wraps (never a truncated line), so the card may need more than the 108px overview card. It asks the island
-  // for the height it needs (capped like a question, then it scrolls inside); the window grows through the existing on-demand verb.
-  // S10 (10 «Pi terminó», B): the notice is a fixed 32px band UNDER the overview, so the island is 36px taller while it shows.
-  const FINISHED_BAND_H = 36;
-  // HU-063 (human, 29-oct): in the Nusa take-over the island ADJUSTS to the card: 36px header strip + the card as tall as its wrapped
-  // message needs + a 16px bottom air, never above the frozen 340 window less its 16px air. Other cases keep the fixed overview height.
-  const FINISHED_HEAD = 36, FINISHED_AIR = 16, FINISHED_MAX = 340 - 16;
-  function fitFinished(shown) {
-    let next = shown || capsule.dataset.noticeBand === 'true' ? OVERVIEW.h + FINISHED_BAND_H : 0;
-    if (next && shown && capsule.dataset.takeover && noticeCard && !noticeCard.hidden && noticeCard.offsetHeight > 0)
-      next = Math.min(FINISHED_MAX, Math.max(OVERVIEW.h - 2, Math.ceil(FINISHED_HEAD + noticeCard.offsetHeight + FINISHED_AIR)));
-    if (next !== finishedH) { finishedH = next; render(); }
-  }
-  if (noticeCard && typeof ResizeObserver === 'function') {
-    new ResizeObserver(() => { if (noticeLane?.view === 'notices') fitFinished(true); }).observe(noticeCard);
-    new MutationObserver(() => { if (noticeLane?.view === 'notices') fitFinished(true); }).observe(capsule, { attributes: true, attributeFilter: ['data-takeover'] });
-  }
+  // K3-15 T10b (S15): the «terminó» / error card is ONE canvas state like every other — 504x460 — so the island no longer asks for
+  // a height of its own (the old 36px band and the measured 36 + card + 16 growth are gone). A card shorter than its content scrolls
+  // its body instead (island-nusa.css).
   // the band appears when an agent finished and goes away while THAT agent runs again (human note: «aparece y se oculta dependiendo si terminó, o si está corriendo»)
   let runningNow = [];
   document.addEventListener('abito:layout', event => {
@@ -1239,7 +1436,6 @@
     capsule.dataset.noticeBand = 'false';
     document.dispatchEvent(new CustomEvent('abito:finished-shown', { detail: { shown: !!v && noticeLane?.view === 'notices' } }));
     if (!v) {
-      fitFinished(false);
       // «un "Terminó" nunca debe mostrarse sin contenido»: the lane is only open while its card is shown; close it like the other lane exits (end / question-open)
       if (noticeLane?.view === 'notices') {
         noticeLane = null; delete capsule.dataset.noticeView;
@@ -1254,7 +1450,6 @@
     const whole = window.AbitoNusa && v.message && /…$/.test(v.message) && v.full && v.full.length > v.message.length ? v.full : v.message;
     msg.textContent = whole; msg.hidden = !v.message; msg.setAttribute('data-tip', v.full);
     const t = $('notice-card-terminal'); t.disabled = !v.terminal.available;
-    fitFinished(noticeLane?.view === 'notices');
   }
   // «Ver» selects only the displayed notice id; the host owns and revalidates its terminal origin.
   // The closed host verb `focus_host {target:'terminal', origin:'notice', id}` (focushost.rs): no command, path or window id
@@ -1523,20 +1718,9 @@
     flag.setAttribute('aria-label', questionWaiting && !waiting ? 'Pi espera tu respuesta' : waiting ? 'Algo espera tu decisión' : (bridgeDown ? 'Sin puente' : 'Avisos caídos'));
     putIcon($('compact-flag-icon'), (waiting || questionWaiting) ? dotNode() : iconNode(icon('triangle')));
   }
-  // The bridge approval card (#permission) ADJUSTS the island like the finished card: the lowest control + a 16px air, never above the
-  // frozen 340 window less its 16px air. Only in the Nusa «waiting» take-over; everything else keeps the fixed overview height.
-  function fitCard() {
-    let next = 0;
-    const perm = $('permission');
-    if (cardShown && perm && !perm.hidden && capsule.dataset.takeover === 'waiting' && capsule.dataset.phase === 'expanded') {
-      const top = island.getBoundingClientRect().top; let low = 0;
-      for (const id of ['allow', 'deny', 'card-fold', 'card-actions']) { const e = $(id); if (e && e.offsetHeight > 0) low = Math.max(low, e.getBoundingClientRect().bottom - top); }
-      if (low > 0) next = Math.min(FINISHED_MAX, Math.max(OVERVIEW.h, Math.ceil(low + FINISHED_AIR)));
-    }
-    if (next !== cardH) { cardH = next; render(); }
-  }
-  for (const id of ['operation', 'card-actions']) { const e = $(id); if (e && typeof ResizeObserver === 'function') new ResizeObserver(() => fitCard()).observe(e); }
-  new MutationObserver(() => fitCard()).observe(capsule, { attributes: true, attributeFilter: ['data-takeover', 'data-phase'] });
+  // K3-15 T10b (S15): the bridge approval card is ONE canvas state (504x460) like every other, so it no longer ADJUSTS the island
+  // (the old «lowest control + 16px air, capped by the frozen 340 window» growth is gone). A card shorter than its content scrolls
+  // its body instead (island-nusa.css), which keeps every control reachable.
   function renderCard() {
     syncCountdownTimer();
     paintCompactFlag();
@@ -1579,7 +1763,6 @@
     allow.disabled = deny.disabled = Boolean(reason || cardFlight);
     const wait = $('card-wait'); // T7.3: «Espera tu respuesta» only while the human may still decide
     if (wait) wait.hidden = Boolean(reason);
-    fitCard();
   }
   const cardInfo = $('card-info');
   if (cardInfo) cardInfo.addEventListener('click', () => {
@@ -1703,15 +1886,13 @@
     if (badge) { badge.hidden = !v.badge; badge.dataset.kind = v.badge || ''; }
     render();
   });
-  document.addEventListener('abito:question-size', event => {
-    const h = Number(event.detail && event.detail.islandH);
-    const next = Number.isFinite(h) && h >= QUESTION_H ? h : QUESTION_H;
-    if (next !== questionH) { questionH = next; render(); }
+  document.addEventListener('abito:question-size', () => {
+    // K3-15 T10b (S15): the question card IS the canvas, so the size the page measures no longer decides an island height. The event
+    // is still consumed — notify.js publishes its layout through this one channel — and the card's body scrolls if it ever needs more.
   });
   document.addEventListener('abito:question', event => {
     const show = !!(event.detail && event.detail.show);
     if (show) finishedCycle?.cancel(); // never cover a pending question with finished content
-    if (!show) questionH = QUESTION_H; // closing the question resets the island height regardless of the size event
     if (show !== questionShown) { questionShown = show; render(); }
     paintCompactFlag();
     if (event.detail && event.detail.reveal) {

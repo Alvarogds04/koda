@@ -1,7 +1,8 @@
 'use strict';
-/* HU-063 T2 «Ajustes · página Isla» (S2). Pure model, no DOM writes, no IPC: the live preview of the notch scale (it reuses the island's own
-   AbitoNusa.sizeScale, never a copy) and the card filters that MOVE the «Isla» card and «Colores de identidad» out of General without losing
-   a control. The browser mount is settings-isla-mount.js. Classic script (window.AbitoSettingsIsla) and test-node module. */
+/* HU-063 T2 «Ajustes · página Isla» (S2). Pure model, no DOM writes, no IPC: the live preview of the island's scale — the CANVAS card since
+   K3-15 T10b/S15 — (it reuses the island's own AbitoNusa.sizeScale, never a copy) and the card filters that MOVE the «Isla» card and «Colores
+   de identidad» out of General without losing a control. The browser mount is settings-isla-mount.js. Classic script
+   (window.AbitoSettingsIsla) and test-node module. */
 (function (root, factory) {
   const api = factory(root);
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -9,7 +10,10 @@
 })(typeof self !== 'undefined' ? self : this, root => {
   const nusa = () => (typeof module === 'object' && module.exports ? require('./island-nusa.js') : root.AbitoNusa);
   const IDS = Object.freeze(['s', 'm', 'l', 'auto']);
-  const PREVIEW_BASE = 144; // px of the preview notch at scale 1 (the real one is 752 px wide in its window)
+  // K3-15 T10b (S15): the preview draws the CANVAS card (504x460, r20) at 1/5, the same scale the retired 720x150 notch used, so the box is
+  // 100.8 x 92 with r4 — one place for those numbers, and settings-nusa.css draws the same 504/5, 460/5 and 20/5.
+  const PREVIEW = Object.freeze({ cardW: 504, cardH: 460, radius: 20, scale: 5 });
+  const PREVIEW_BASE = PREVIEW.cardW / PREVIEW.scale; // 100.8 px of the preview card at scale 1
   const clean = size => (typeof size === 'string' && IDS.includes(size) ? size : 'auto');
 
   // scale k the island will really use for `size` on a screen `areaW` css px wide (the island's own pure model decides)

@@ -18,6 +18,19 @@ test('the only prefs verbs the header can send are the existing sound ones', () 
   for (const p of [{ sound: true }, { sound: false }]) assert.ok(['sound_on', 'sound_off'].includes(H.soundView(p).action));
 });
 
+test('K3-15 T3b: the CLI registry — three own glyphs in ICON_NAMES, each with a size and a stroke, mapped from the agent slug', () => {
+  for (const name of ['cliClaude', 'cliCodex', 'cliPi']) {
+    assert.ok(H.ICON_NAMES.includes(name), `${name} is part of the closed allowlist`);
+    assert.equal(typeof H.CLI_PATHS[name], 'string', `${name} has its own path (never a brand logo, never data)`);
+    assert.ok(!/[<>]/.test(H.CLI_PATHS[name]), `${name} is a plain path on the 24px grid`);
+    assert.ok(H.STROKE[name] > 0, `${name} is stroked with currentColor`);
+    assert.ok(new RegExp(`${name}: \\d+`).test(read('island-header.js')), `${name} has a size`);
+  }
+  assert.equal(new Set(Object.values(H.CLI_PATHS)).size, 3, 'three distinct glyphs');
+  assert.equal(H.cliIconFor('claude-code'), 'cliClaude'); assert.equal(H.cliIconFor('codex'), 'cliCodex'); assert.equal(H.cliIconFor('pi'), 'cliPi');
+  for (const bad of ['opencode', 'gemini', 'nope', '', null, undefined, 7, {}]) assert.equal(H.cliIconFor(bad), null, `no glyph for ${JSON.stringify(bad)}`);
+});
+
 test('markup: home / chat / + on the left, gear / mute on the right, each with an accessible name, drawn from Coucou icon names', () => {
   const html = read('index.html');
   const header = html.slice(html.indexOf('<header id="island-header"'), html.indexOf('</header>', html.indexOf('<header id="island-header"')));
@@ -232,14 +245,15 @@ test('chat wears Coucou\'s tokens: bubble .13 r12 6/10 12.5px, reply #b0b5be, in
 });
 
 // ---- #480: the chat in the island's own visual language -------------------------------------------------------------
-test('chat: keeps every id and verb; the island header stays on top at the island width (720); body is a Coucou card; controls are Coucou tabs/discs with 44px hits', () => {
+test('chat: keeps every id and verb; the island header stays on top at the card width (the canvas body); body is a Coucou card; controls are Coucou tabs/discs with 44px hits', () => {
   const html = read('index.html');
   for (const id of ['chat-header', 'chat-title', 'chat-target-chip', 'chat-specialist', 'open-screen-settings', 'chat-back', 'chat-state', 'chat-history-controls', 'chat-load-earlier', 'chat-history-label', 'chat-log', 'chat-model-line', 'chat-composer', 'chat-input', 'chat-mic', 'chat-send', 'chat-cancel'])
     assert.match(html, new RegExp(`id="${id}"`), id + ' is still there');
   const isl = read('vendor/coucou/island/island.css').replace(/\/\*[\s\S]*?\*\//g, '');
   const from = isl.indexOf('#capsule[data-phase="expanded"][data-view="chat"] #island-header');
   assert.ok(from > 0, 'the chat block exists'); const blk = isl.slice(from);
-  assert.match(blk, /#island-header \{\s*opacity: 1; visibility: visible; pointer-events: auto; left: calc\(50% - 360px\); width: 720px; right: auto;/);
+  // K3-15 T10b (S15): the header spans the canvas body (10px of air each side), no longer Coucou's 720px shell
+  assert.match(blk, /#island-header \{\s*opacity: 1; visibility: visible; pointer-events: auto; left: 10px; right: 10px; width: auto;/);
   assert.match(blk, /#chat \{ padding: 42px 10px 10px; \}/, 'the card starts under the 34px header');
   assert.match(blk, /#chat-title::before \{ content: ""; width: 8px; height: 8px; border-radius: 50%; background: #fff;/, 'the who-row dot');
   assert.match(blk, /#chat-body \{ background: var\(--card\); border: 1px solid var\(--hairline\); border-radius: 20px;/);

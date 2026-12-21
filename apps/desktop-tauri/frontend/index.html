@@ -24,6 +24,8 @@
   <script defer src="clay-engine.js"></script>
   <script defer src="koda-catalog.js"></script>
   <script defer src="koda-logic.js"></script>
+  <!-- K3-15 T2 (S12): one shared driver per window (~90 ms, paused while hidden, cached placement) for every Koda sprite. -->
+  <script defer src="koda-driver.js"></script>
   <script defer src="koda-skin.js"></script>
   <!-- window.desktop facade must exist before the island boots. -->
   <script defer src="desktop.js"></script>
@@ -50,6 +52,17 @@
   <script defer src="island-nusa.js"></script>
   <script defer src="island-nusa-bodies.js"></script>
   <script defer src="island-nusa-mount.js"></script>
+  <!-- K3-15 T5a (S1/L16, ODD L16): the Abitobots slice imported verbatim from bca0437 (PROVENANCE in island-abitobots-mount.js).
+       The MODEL first — it is the ONE source of the Abitobots list the island's left rail is drawn from (island-rails-mount.js).
+       Its own K3-12 view (island-abitobots-mount.js) is imported with it and stays inert until that view (#bots) exists. -->
+  <script defer src="island-abitobots.js"></script>
+  <!-- K3-15 T1 (S1/S3) · T5a: the two rails of the island and the fold to Koda. The pure model first (the canvas' 72|360|200
+       tracks live in it), then its mount. No host verb is added: the fold is the same window.desktop.close / .expand the
+       header and Escape already use. -->
+  <script defer src="island-rails.js"></script>
+  <script defer src="island-rails-mount.js"></script>
+  <!-- K3-15 T6 (S8): the Abitobot page (Finanzas). Its own entry point, no host verb and no rail: T5 wires the click. -->
+  <script defer src="finanzas-page.js"></script>
   <script defer src="paused.js"></script>
   <script defer src="spotify-view.js"></script>
   <!-- K2-10 T5 (S12): the Gmail card of the icon row — read-only mail, shown only while Gmail is really connected (S3). -->
@@ -86,6 +99,7 @@
   <script defer src="chat-markdown.js"></script>
   <script defer src="chat-view.js"></script>
   <script defer src="chat-cards.js"></script>
+  <script defer src="composer-menu.js"></script>
   <script defer src="chat.js"></script>
   <!-- #306: settings panel (providers, connectors, general). -->
   <script defer src="specialists-view.js"></script>
@@ -178,14 +192,61 @@
           <button id="nusa-tab-avisos" type="button" role="tab" data-tab="avisos" aria-selected="false" aria-label="Avisos" tabindex="-1"><i class="nd"></i><span class="ni" aria-hidden="true"></span></button>
         </div>
       </section>
-      <!-- K2-13 T6b-1 «Hoy»: the island's day, from the daemon's folded `hoy` items (agentclient.rs). It is a SIBLING of
-           #nusa — the notch keeps its own three-tab pager — and shows only in the idle expanded overview. Rows and their
-           Aprobar / Rechazar buttons are built at runtime by island-nusa-bodies.js with textContent: the item text comes
-           from models and Telegram posts, so it is NEVER markup, and a row without a real pending proposal has no button
-           to press. Three tabs (Propuestas · Resultados · Errores) with roving focus. -->
+      <!-- K3-15 T1 (S1 · S3) · T5a (S1/L16/L19): the island's two rails ARE the canvas' three columns — left 72|200 (Abitobots),
+           centre 360, right 72|200 (the queue) — so the card is 504 at rest, 632 with one rail open and 760 with both. Each rail is a
+           real column: the toggle of each one lives in its own header, the fold in the queue's foot (the design's action cluster), and
+           the Abitobots list (#abitobots-list) is drawn by island-rails-mount.js from the ONE model (window.AbitoBots, the file
+           imported verbatim from bca0437) — no second list, no second face, no second count. The state lives on #capsule as
+           data-left / data-right (open|min) and data-fold (on|off); the keys are [ ] \ (island-rails.js is the model). Labels are
+           accessible names only (S11): the icons come from the header's closed registry and the toggles' counters are the island's
+           own (AbitoIslandLayout.statusCounts), drawn only when N > 0. -->
+      <div id="island-rails" role="group" aria-label="Barras de la isla">
+        <div id="abitobots-rail" class="island-rail" aria-label="Minikodas" data-overflow="false" data-scroll-end="false">
+          <div class="rail-top">
+            <button id="rail-left" class="rail-btn" type="button" aria-controls="abitobots-rail" aria-expanded="true" aria-label="Minimizar Minikodas"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-left-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+          </div>
+          <div class='rail-scroll'>
+            <div id='abitobots-list' class='rail-list'></div>
+          </div>
+          <!-- S2 (K3-15 T5b): «+N más» (hidden while nothing is hidden) opens the search list of every Abitobot, and «Nuevo»
+               stays pinned at the foot. Both are rows of this column — never inside the scrolling list — and the search panel is
+               drawn INSIDE the card beside the rail (island-nusa.css). -->
+          <button id='abitobots-more' class='ab-more' type='button' aria-expanded='false' aria-controls='abitobots-search' aria-haspopup='listbox' hidden>
+            <span class='ab-ico'><span class='ab-disc' aria-hidden='true'></span></span>
+            <span class='ab-name'></span>
+          </button>
+          <button id='abitobots-new' class='ab-new' type='button' aria-label='Nuevo Minikoda' title='Nuevo Minikoda' aria-disabled='true'>
+            <span class='ab-ico'><span class='ab-disc' aria-hidden='true'><span class='ico' data-cc-icon='plus'></span></span></span>
+            <span class='ab-name'>Nuevo</span>
+          </button>
+          <div id='abitobots-search' class='ab-search' hidden>
+            <input id='abitobots-find' class='ab-find-in' type='search' role='combobox' autocomplete='off' spellcheck='false' placeholder='Buscar' aria-label='Buscar Minikoda' aria-controls='abitobots-found' aria-autocomplete='list' aria-expanded='false'>
+            <div id='abitobots-found' class='ab-found' role='listbox' aria-label='Todos los Minikodas' hidden></div>
+            <p id='abitobots-none' class='ab-none' hidden>Sin resultados</p>
+          </div>
+        </div>
+        <div id="queue-rail" class="island-rail" aria-label="Cola">
+          <div class="rail-top">
+            <button id="rail-right" class="rail-btn" type="button" aria-controls="queue-rail" aria-expanded="true" aria-label="Minimizar la cola"><span class="ico" data-cc-icon="chevronUp"></span><span id="rail-right-badge" class="rail-bdg" aria-hidden="true" hidden></span></button>
+          </div>
+          <div class="rail-foot">
+            <button id="rail-fold" class="rail-btn" type="button" aria-expanded="true" aria-label="Minimizar todo a Koda"><span class="ico" data-cc-icon="chevronUp"></span></button>
+          </div>
+        </div>
+      </div>
+      <!-- K2-13 T6b-1 «Hoy» + K3-15 T7 (S9/S10 · ODD L7/L9): the island's day. It is a SIBLING of #nusa — the notch keeps its
+           own three-tab pager — and shows only in the idle expanded overview. S9 (human, 6-dic): «me gustaría más que la
+           pantalla hoy sea de noticias y resultados», «¿cómo se muestra los errores?»: the FEED (Resultados) is the landing
+           tab and the proposals that wait ride BELOW it in their own section; the Errores tab says, per error, what failed,
+           the cause and the two actions. Rows, their Aprobar / Rechazar pair and the error actions are built at runtime by
+           island-nusa-bodies.js with textContent: the item text comes from models and Telegram posts, so it is NEVER markup.
+           FRONTEND AND TEST DATA ONLY: while the page has no day, the feed is drawn from the model's closed test set
+           (island-nusa.js HOY_DEMO) under the visible «Datos de prueba» pill, with no credential, no traffic and no
+           server; the real connection and the live proof stay with K3-14. Three tabs with roving focus. -->
       <section id="hoy" aria-label="Hoy">
         <div id="hoy-head">
           <span id="hoy-summary"></span>
+          <p id="hoy-demo" role="note" hidden></p>
           <span id="hoy-problem" role="status" hidden></span>
         </div>
         <div id="hoy-tabs" role="tablist" aria-label="Qué ver en «Hoy»">
@@ -196,9 +257,53 @@
         <div id="hoy-panel" role="tabpanel" aria-labelledby="hoy-tab-propuestas" tabindex="-1">
           <ul id="hoy-list" aria-label="Lo de hoy"></ul>
           <p id="hoy-empty" hidden></p>
+          <!-- S9: proposals are secondary. This group exists only while a proposal waits, and only under the feed. -->
+          <div id="hoy-secondary" role="group" aria-labelledby="hoy-secondary-title" hidden>
+            <h3 id="hoy-secondary-title">Propuestas <span id="hoy-secondary-n" class="hoy-n" aria-hidden="true">0</span></h3>
+            <ul id="hoy-props"></ul>
+          </div>
+          <!-- S9/S10: the honest note of the two error actions while this story wires neither (exact words, from the model) -->
+          <p id="hoy-fix-note" hidden></p>
         </div>
         <p id="hoy-foot" hidden></p>
         <p id="hoy-live" class="sr-only" role="status" aria-live="polite"></p>
+      </section>
+      <!-- K3-15 T6 (S8 · ODD L7/L9; design/isla-consola/02 «Finanzas · la página del Abitobot»): the main page of an
+           Abitobot, Finanzas first — header with back, name and @handle, this month's balance, a six-month chart, the last
+           movements, three quick actions and the composer with the mention already in it. FRONTEND AND TEST DATA ONLY:
+           «Datos de prueba» is visible on the page itself, and there is no credential, no traffic and no host, daemon or
+           network call behind it — it is drawn from its own fixture (finanzas-page.js) with no server at all. The real
+           connection, the server response handling and the live proof stay with K3-13; opening it from the Abitobot rail
+           is T5, so the page exposes its own entry point (window.AbitoFinanzasPage.open()/close()). Its rows, its bars and
+           its quick actions are built at runtime with textContent: nothing here is markup from data. -->
+      <section id="finanzas-page" aria-labelledby="finanzas-title">
+        <header id="finanzas-head">
+          <button id="finanzas-back" type="button" aria-label="Volver a Inicio"><span class="ico" data-icon="arrow-left"></span></button>
+          <h2 id="finanzas-title"></h2>
+          <span id="finanzas-handle" aria-hidden="true"></span>
+          <span class="finanzas-spacer" aria-hidden="true"></span>
+          <p id="finanzas-demo" role="note">Datos de prueba</p>
+        </header>
+        <div id="finanzas-body">
+          <div id="finanzas-balance" role="group" aria-labelledby="finanzas-balance-label">
+            <span id="finanzas-balance-label"></span>
+            <b id="finanzas-balance-value"></b>
+            <span id="finanzas-balance-note"></span>
+          </div>
+          <div id="finanzas-chart"></div>
+          <ul id="finanzas-movements" aria-label="Últimos movimientos"></ul>
+          <div id="finanzas-quick" role="group" aria-label="Acciones rápidas" aria-describedby="finanzas-quick-note"></div>
+          <!-- R2-001: the quick actions are placeholders until K3-13 wires the real connection. They are announced as
+               unavailable (aria-disabled, set by finanzas-page.js) and this one line says why, so a click that does nothing
+               reads as a known state and never as a bug. -->
+          <p id="finanzas-quick-note">Disponible cuando Finanzas esté conectado</p>
+        </div>
+        <form id="finanzas-composer" novalidate>
+          <label for="finanzas-input" class="sr-only">Mensaje para Finanzas</label>
+          <textarea id="finanzas-input" rows="1" maxlength="2000" spellcheck="true" aria-describedby="finanzas-help"></textarea>
+          <span id="finanzas-help" class="sr-only">Esta página muestra datos de prueba: no se envía nada.</span>
+          <button id="finanzas-send" type="submit" aria-label="Enviar" disabled><span class="ico" data-icon="arrow-up"></span></button>
+        </form>
       </section>
       <section id="overview-view" aria-label="Vista general">
         <div class="card card-left">
@@ -299,7 +404,10 @@
            All text is written with textContent. -->
       <div id="question" class="card full wash" inert aria-label="Pi pregunta">
         <div id="question-head">
-          <span id="question-asker" class="chip"><span class="dot" aria-hidden="true"></span><strong id="question-asker-name"></strong><span id="question-asker-verb">pregunta</span><span id="question-queue" hidden></span></span>
+          <!-- S5 (K3-15 T3b): the asker chip IS the CLI chip — the asking CLI's own mark (a closed glyph set, never data), its
+               name, and the quiet way to go and read the question where it already waits: the agent's own terminal. Both are
+               painted by notify.js from the view-model (no markup sink, nothing executes from here). -->
+          <span id="question-asker" class="chip"><span class="dot" aria-hidden="true"></span><span id="question-cli" aria-hidden="true" hidden></span><strong id="question-asker-name"></strong><span id="question-asker-verb">pregunta</span><span id="question-queue" hidden></span><button id="question-terminal" type="button" aria-label="Ver en la terminal" hidden>Ver en la terminal</button></span>
           <span id="question-expiry" class="chip" role="img"><span class="ico" data-icon="clock"></span><time class="word" id="question-expiry-word"></time></span>
           <span id="question-state" class="chip" role="img" hidden><span class="ico" id="question-state-icon"></span><span class="word" id="question-state-word"></span></span>
           <p id="question-body"></p>
@@ -353,20 +461,51 @@
           </div>
           <ol id="chat-log" tabindex="0" aria-label="Historial de la conversación"></ol>
           <button id="chat-new" type="button" hidden aria-label="Ir al final" title="Ir al final"><span class="ico" data-icon="arrow-down"></span><span class="dot"></span></button>
-          <!-- K2-05 U5c: which model the engine answers with — read-only text (chat:state.engine_model), hidden while
-               unknown. No button, no picker: the engine owns the model. -->
-          <p id="chat-model-line" hidden></p>
-          <!-- welcome-home (human, 16-nov): the engine/account notice lives here, in the chat, not in the island. Filled from abito:engine-row (island.js). -->
-          <div id="chat-engine-note" role="status" hidden><span id="chat-engine-note-label"></span><button id="chat-engine-note-btn" type="button"></button></div>
+          <!-- welcome-home (human, 16-nov): the engine/account notice lives here, in the chat, not in the island.
+               K3-15 T8 (S10, human: «aqui que sea mas claro cual es el error»): the same note now says WHAT failed, WHY
+               (its cause, when the state really knows one) and, where the connection already HAS a retry verb,
+               «Reintentar» in place — a real button, filled and guarded by island.js with that same closed verb. -->
+          <div id="chat-engine-note" role="status" hidden>
+            <span id="chat-engine-note-label"></span>
+            <span id="chat-engine-note-cause" hidden></span>
+            <button id="chat-engine-note-retry" type="button" aria-label="Reintentar la conexión con el motor ahora" aria-disabled="false" aria-busy="false" hidden>Reintentar</button>
+            <button id="chat-engine-note-btn" type="button"></button>
+          </div>
+          <!-- K3-15 T4a (S7, design 04 «adjuntos»): the files staged for the next message, ABOVE the card, as a column
+               of chips. chat.js fills it (createElement + textContent only) and asks the daemon to delete what is removed. -->
+          <div id="chat-attachments" class="composer-attachments" role="list" aria-label="Archivos adjuntos" hidden></div>
+          <!-- K3-15 T4a (S6, design 04 D1): Clave 04's composer — ONE card, the draft on top and the bar under it:
+               green «+» (the menu list), the engine's read-only model, the microphone and the green send disc. -->
           <form id="chat-composer" novalidate>
             <label for="chat-input" class="sr-only">Mensaje para Koda</label>
             <textarea id="chat-input" rows="1" maxlength="8000" spellcheck="true"
               aria-describedby="chat-help chat-problem" placeholder="Escribí…"></textarea>
             <span id="chat-draft-word" class="chip" data-tone="red" hidden></span>
             <span id="chat-help" class="sr-only">Enter envía. Mayúsculas más Enter agrega una línea. Escape sale del campo; otro Escape pliega la isla.</span>
-            <button id="chat-cancel" class="round" type="button" hidden aria-label="Cancelar"><span class="ico" data-icon="square"></span></button>
-            <button id="chat-mic" class="round" type="button" hidden aria-label="Dictar con el micrófono"><span class="ico" data-icon="mic"></span></button>
-            <button id="chat-send" class="round" type="submit" disabled aria-label="Enviar"><span class="ico" data-icon="arrow-up"></span></button>
+            <div id="composer-bar">
+              <button id="chat-plus" class="round" type="button" aria-label="Adjuntar archivo, elegir modelo o mencionar una Minikoda"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="composer-menu"><span class="ico" data-icon="plus"></span></button>
+              <span class="composer-spacer" aria-hidden="true"></span>
+              <!-- K2-05 U5c: which model the engine answers with — read-only text (chat:state.engine_model), hidden while
+                   unknown. No button, no picker: the engine owns the model. K3-15 T4a dresses it as the bar's chip. -->
+              <p id="chat-model-line" hidden></p>
+              <button id="chat-cancel" class="round" type="button" hidden aria-label="Cancelar"><span class="ico" data-icon="square"></span></button>
+              <button id="chat-mic" class="round" type="button" hidden aria-label="Dictar con el micrófono"><span class="ico" data-icon="mic"></span></button>
+              <button id="chat-send" class="round" type="submit" disabled aria-label="Enviar"><span class="ico" data-icon="arrow-up"></span></button>
+            </div>
+            <!-- K3-15 T4a (S6, design 04 D2): the «+» menu, a LIST above the card. composer-menu.js builds it from the
+                 closed descriptor chat.js hands over; role=menu + menuitem, nothing from the data. T5c: the bots row reads
+                 «Abitobot ›» — the human's own copy (ODD L16, koda-visible-name-island-check allows that ONE exact string) —
+                 and opens the list of the Abitobots the ONE model has installed; picking one types `@<slug>` in the draft. -->
+            <div id="composer-menu" role="menu" aria-label="Opciones del mensaje" hidden></div>
+            <!-- K3-15 T5c (S6, human 9-dic: «que si le doy abito bot me ponga una lista los disponibles que tengo
+                 instalados o puesto para que en el chat haga el @finanzas»): the SAME list, inline: it opens above the
+                 composer while the caret sits inside a mention token and filters as you type. chat.js draws the rows from
+                 the one model; Enter/Tab take the active one and Escape closes it without touching the draft. -->
+            <div id="chat-mentions" class="mention-picker" hidden>
+              <div id="chat-mention-rows" role="listbox" aria-label="Mencionar una Minikoda"></div>
+              <p id="chat-mention-none" class="pm-empty" hidden>Sin resultados</p>
+            </div>
           </form>
           <p id="chat-problem" class="sr-only" aria-live="polite"></p>
         </div>

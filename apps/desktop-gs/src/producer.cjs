@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const { createHash } = require('node:crypto');
 const { GsSource, BACKOFF_MS } = require('./gs.cjs');
 const { askQuestion, sendNotice } = require('./island.cjs');
+const { wireCwd } = require('./normalize.cjs');
 const { displayFields, sessionToken } = require('../../desktop-harness/src/identity.cjs');
 
 const AGENT = 'gentle-shell';
@@ -84,6 +85,7 @@ class GsProducer {
     this.pendingClears = new Map();
     this.queue = [];
     this.inflight = null;
+    this.cwdState = { endpoint: null, supported: true }; // R1-002: resolved socket path where cwd was refused
     this.stopped = false;
     this.source = new GsSource({ web, clock, log, ...(readTimeoutMs ? { readTimeoutMs } : {}), ...(refresh ? { refresh } : {}), handlers: {
       sessionWaiting: entry => this.onSessionWaiting(entry),
@@ -132,7 +134,8 @@ class GsProducer {
     if (record.noticeTimer !== undefined) { this.clock.clearTimer(record.noticeTimer); record.noticeTimer = undefined; }
     record.noticePending = true;
     sendNotice({ ...this.island, clock: this.clock, kind: 'attention', project: record.scope.project,
-      sessionId: record.scope.sessionId, title: ATTENTION_TITLE, detail: record.detail, display: record.display })
+      sessionId: record.scope.sessionId, title: ATTENTION_TITLE, detail: record.detail, display: record.display,
+      cwd: wireCwd(record.info.machine, record.info.cwd), cwdState: this.cwdState })
       .then(result => {
         record.noticePending = false;
         if (result.status === 'sent') {
@@ -284,7 +287,8 @@ class GsProducer {
     ask.state = 'inflight';
     this.inflight = ask;
     const handle = askQuestion({ ...this.island, clock: this.clock, project: ask.scope.project,
-      sessionId: ask.scope.sessionId, request: ask.request, display: ask.display });
+      sessionId: ask.scope.sessionId, request: ask.request, display: ask.display,
+      cwd: wireCwd(ask.question.machine, ask.question.cwd), cwdState: this.cwdState });
     ask.cancel = handle.cancel;
     handle.promise.then(result => this.onAskResult(ask, result));
   }

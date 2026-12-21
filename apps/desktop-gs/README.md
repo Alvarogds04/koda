@@ -74,6 +74,7 @@ answer is retried until the dialog deadline (never dropped on a transient probe 
 - Reconnect backoff for both SSE streams: 1, 2, 4, 8, 16, 30 s (capped), reset after a 200 response. The
   SSE idle timeout is 30 s, above Gentle Shell's 15 s `: keep-alive`.
 - Bot vs session identity is **not** in the Gentle Shell web payloads; it is never invented here.
+- **The session folder (AVISOS-03 T7):** the local (`id: "this"`) session `cwd` rides the QP/1 `attention`/`question` frames as the additive, optional `cwd` field (absolute, ≤2048 UTF-8 bytes, no control characters — `wireCwd`). The capability is negotiated, not guessed: the producer opts in with `"cwd":1` in `hello` (notice lane) or `questions_hello` (question lane) and sends `cwd` only when the ready reply grants it with `"cwd":true`; a plain reply gets baseline frames. An old island that refuses the unknown opt-in key closes the socket before any notice or question is sent, so the producer reconnects ONCE with the baseline handshake and remembers the resolved socket path (`p-XXXXXX/s`) as cwd-less until a new socket appears.
 
 ## What it answers (T3)
 

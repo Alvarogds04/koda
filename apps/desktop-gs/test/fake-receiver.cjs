@@ -7,7 +7,8 @@ const path = require('node:path');
 const net = require('node:net');
 const { EventEmitter } = require('node:events');
 
-async function fakeReceiver(t, { refuseQuestions = false, dropReady = 0 } = {}) {
+async function fakeReceiver(t, { refuseQuestions = false, cwdCapability = true, dropReady = 0 } = {}) {
+  const grantsCwd = frame => cwdCapability && frame.cwd === 1;
   const runtime = fs.mkdtempSync(path.join(path.resolve(__dirname, '..'), '.test-'));
   fs.chmodSync(runtime, 0o700);
   const directory = fs.mkdtempSync(path.join(runtime, 'p-'));
@@ -25,14 +26,18 @@ async function fakeReceiver(t, { refuseQuestions = false, dropReady = 0 } = {}) 
       while ((end = bytes.indexOf('\n')) >= 0) {
         const raw = bytes.slice(0, end); rawFrames.push(raw + '\n');
         bytes = bytes.slice(end + 1);
-        const frame = JSON.parse(raw); frames.push(frame); events.emit('frame', frame);
+        const frame = JSON.parse(raw);
+        // A baseline (pre-T7) receiver refuses any frame carrying the unknown `cwd` key and closes the socket.
+        if (!cwdCapability && Object.hasOwn(frame, 'cwd')) return socket.destroy();
+        frames.push(frame); events.emit('frame', frame);
         if (frame.type === 'hello') {
-          if (dropReady > 0) { dropReady -= 1; socket.write('{"v":1,"type":"ready"}\n', () => socket.destroy()); return; }
-          socket.write('{"v":1,"type":"ready"}\n');
+          const ready = grantsCwd(frame) ? '{"v":1,"type":"ready","cwd":true}\n' : '{"v":1,"type":"ready"}\n';
+          if (dropReady > 0) { dropReady -= 1; socket.write(ready, () => socket.destroy()); return; }
+          socket.write(ready);
         }
         if (frame.type === 'questions_hello') {
           if (refuseQuestions) { socket.destroy(); return; }
-          socket.write(JSON.stringify({ v: 1, type: 'questions_ready', questionVersion: 1 }) + '\n');
+          socket.write(JSON.stringify({ v: 1, type: 'questions_ready', questionVersion: 1, ...(grantsCwd(frame) ? { cwd: true } : {}) }) + '\n');
         }
       }
     });

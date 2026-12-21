@@ -2971,6 +2971,21 @@ fn without_comments(text: &str) -> String {
         .join("\n")
 }
 
+/// AVISOS-03 T5 (S3, S1; AC-08 amended): the host's QP/1 question lane is ON by default now so producers
+/// (`desktop-gs`, `desktop-pi`, harness hooks) get `questions_ready` and can ask/answer through the island.
+/// Only the exact value `0` opts out; unset, empty, `1`, `true` and every near-miss stay ON. The startup OFF
+/// line names that exact opt-out so whoever turns the lane off knows how it happened.
+#[test]
+fn chathost_av03_the_legacy_agent_requests_switch_is_off_only_for_the_exact_value_zero() {
+    assert!(crate::legacy_agent_requests_switch(None), "unset: ON");
+    assert!(!crate::legacy_agent_requests_switch(Some("0")), "exact zero: OFF");
+    for on in ["1", "", "true", "false", "off", "00", " 0"] {
+        assert!(crate::legacy_agent_requests_switch(Some(on)), "{on:?}: only the exact value \"0\" turns the lane off");
+    }
+    let main = without_comments(include_str!("main.rs"));
+    assert!(main.contains("KODA_LEGACY_AGENT_REQUESTS=0"), "the startup OFF line names the exact opt-out");
+}
+
 /// K3-09 M6b-1: Koda STOPPED publishing `<runtime>/endpoint.json` — the legacy QP/1 handoff installed hooks
 /// and producers read — and with it the standby watcher (no foreign owner can exist once nobody publishes).
 /// The QP/1 QUESTION lane is M7's to remove and keeps its one reversible switch, so the startup must keep

@@ -55,9 +55,12 @@ pub(crate) fn set_size(win: &WebviewWindow, w: i32, h: i32) -> tauri::Result<()>
             crate::probe::mark(format!("native set_size {w}x{h} applied"));
             let apply = || -> Result<(), String> {
                 let scale = window.scale_factor().map_err(|e| e.to_string())?;
-                let (lw, lh) = logical_size(w, h, scale).map_err(str::to_string)?;
+                logical_size(w, h, scale).map_err(str::to_string)?;
                 let gtk = window.gtk_window().map_err(|e| e.to_string())?;
-                gtk.set_size_request(lw, lh); // fixed main-window minimum, in logical pixels
+                // AVISOS-03 T6 (S4): the window is user-resizable, so the GTK size request is the native 760x460
+                // floor (it still suppresses NO_CONTENT_CHILD_NAT); the requested size stays the host's default.
+                let (min_w, min_h) = koda_island::geometry::MIN_WINDOW;
+                gtk.set_size_request(min_w, min_h);
                 window
                     .set_size(tauri::PhysicalSize::new(w as u32, h as u32))
                     .map_err(|e| e.to_string())
@@ -69,6 +72,34 @@ pub(crate) fn set_size(win: &WebviewWindow, w: i32, h: i32) -> tauri::Result<()>
             }
         })
     })
+}
+
+/// AVISOS-03 T6 (S4): the native minimum size floor of the island window, logical px (geometry::MIN_WINDOW,
+/// 760x460). Linux applies it as the GTK widget's explicit size request (the same request that suppresses the
+/// empty-child WM hints); every other target asks Tauri for the equivalent floor.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_min_size(win: &WebviewWindow, min: (i32, i32)) -> tauri::Result<()> {
+    let window = win.clone();
+    win.run_on_main_thread(move || {
+        defer(move || {
+            let apply = || -> Result<(), String> {
+                let gtk = window.gtk_window().map_err(|e| e.to_string())?;
+                gtk.set_size_request(min.0, min.1);
+                Ok(())
+            };
+            if let Err(error) = apply() {
+                eprintln!("native min_size({}, {}) failed: {error}", min.0, min.1);
+            }
+        })
+    })
+}
+
+/// Every non-Linux target asks Tauri for the same physical floor (S4).
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn set_min_size(win: &WebviewWindow, min: (i32, i32)) -> tauri::Result<()> {
+    let scale = win.scale_factor()?;
+    let (w, h) = koda_island::geometry::scaled_size(min, scale);
+    win.set_min_size(Some(tauri::PhysicalSize::new(w as u32, h as u32)))
 }
 
 /// D3: Windows uses a real plain resize; the GTK logical hint only suppresses

@@ -1,6 +1,7 @@
 'use strict';
-/* S10 (10 «Pi terminó», B) — RE-POINTED by HU-057: the finished notice is a take-over card that sizes the 720px notch (36 + card + 16, <= 324); the message is not cut,
-   buttons [Ver] [OK] receive their clicks, and while that agent runs again there is no finished card, only the 186px Avisos strip. Real layout. */
+/* S10 (10 «Pi terminó», B) — RE-POINTED by HU-057 and re-measured by K3-15 T10b (S15): the finished notice is a take-over card inside
+   the ONE canvas (504x460), so it no longer sizes the island (36 + card + 16 is gone); the message is not cut, buttons [Ver] [OK] receive
+   their clicks, and while that agent runs again there is no finished card, only the Avisos strip in the same canvas. Real layout. */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED island-s10-check: no playwright — NOT a pass'); process.exit(0); }
@@ -8,14 +9,12 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-s10-check: no playwright 
   {
     const r = await H.open({ finishedCard: 'pi', finishedText: 'Migración aplicada, 14 tests pasan y el despliegue de staging quedó verificado sin errores.' });
     try {
-      // HU-057 RE-POINT (odd/tasks/isla-nusa.md): the finished notice is now a TAKE-OVER of the 720-wide notch, not a 32px band under a 184px overview (that design,
-      // the 220px island and the visible legacy overview are gone on purpose). The intent holds on real layout: the island is exactly as tall as its card
-      // (36 head + card + 16 air, fitFinished, never past the 324 cap), the card sits whole inside it, the message is not cut, and [Ver] [OK] receive their clicks.
+      // HU-057 RE-POINT (odd/tasks/isla-nusa.md), K3-15 T10b: the finished notice is a TAKE-OVER of the canvas card. The intent holds on real layout:
+      // the island IS the canvas (504x460) whatever the card needs, the card sits whole inside it, the message is not cut, and [Ver] [OK] receive their clicks.
       const isl = (await r.measure('#island'))[0];
       const band = (await r.measure('#notices'))[0], card = (await r.measure('#notice-card'))[0];
       assert.ok(band.shown && card.shown, 'the finished card is drawn');
-      assert.ok(isl.h <= 324.5, `finished take-over never exceeds the 324 cap (${isl.h})`);
-      assert.ok(Math.abs(isl.h - (36 + card.h + 16)) <= 1.5, `island height fits its card: 36 + ${card.h} + 16 = ${36 + card.h + 16}, measured ${isl.h}`);
+      assert.ok(Math.abs(isl.w - 504) <= 1 && Math.abs(isl.h - 460) <= 1, `the finished take-over IS the canvas (${isl.w}x${isl.h})`);
       assert.ok(card.top >= 36 - 1 && card.bottom <= isl.bottom - 14 && card.left >= isl.left && card.right <= isl.right, `the card is whole inside the island: ${JSON.stringify({ card, isl })}`);
       assert.ok(band.top >= 0 && band.bottom <= isl.bottom + 0.5, 'the notices box is inside the island');
       assert.ok(!(await r.measure('#overview-view'))[0].shown, 'the take-over replaces the legacy overview (it is not drawn under the card)');
@@ -31,8 +30,9 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-s10-check: no playwright 
     const r = await H.open({ finishedCard: 'claude-code' });
     try {
       const isl = (await r.measure('#island'))[0];
-      // The finished BAND is gone while the agent runs. The retained notice itself is still listed as the «Avisos · N» strip under the 150px notch (HU-057: 150 + 36 = 186, was 184 + 36 = 220).
-      assert.equal(Math.round(isl.h), 186, 'claude-code runs (api): no finished band, only the Avisos strip slot (150 + 36)');
+      // The finished BAND is gone while the agent runs. The retained notice itself is still listed as the «Avisos · N» strip (HU-057), and that strip no
+      // longer grows the island: K3-15 T10b, the card is the canvas (504x460) whatever rides on it.
+      assert.equal(Math.round(isl.h), 460, 'claude-code runs (api): no finished card, and the Avisos strip does not grow the canvas');
 
       assert.equal(await r.page.locator('#notice-title').textContent(), 'Avisos · 1', 'the retained notice is the Avisos strip');
       assert.ok(!(await r.measure('#notice-card'))[0].shown, 'the band is hidden while it runs');
@@ -47,8 +47,8 @@ if (!H.findPlaywright()) { console.log('SKIPPED island-s10-check: no playwright 
         const n = document.getElementById('notices').getBoundingClientRect(), isl = document.getElementById('island').getBoundingClientRect(), msg = document.getElementById('notice-card-message');
         return { h: isl.height, band: [n.top - isl.top, n.height, n.width], capsule: ['notice-row', 'notice-pill', 'notice-list'].filter(id => document.getElementById(id) && vis(document.getElementById(id))), card: vis(document.getElementById('notice-card')),
           msg: msg.textContent, fits: msg.scrollWidth <= msg.clientWidth + 1, tip: msg.getAttribute('data-tip') }; });
-      // 150 (HU-057 notch, was 184) + the 36px Avisos strip (abito-avisos-ux S1, edb3bd76) = 186: no finished BAND, the strip is the one thing in that slot
-      assert.equal(Math.round(m.h), 186, 'retained history does not add a competing finished band');
+      // K3-15 T10b: no finished BAND and no strip slot that grows the card — one canvas, 504x460, in every one of these states
+      assert.equal(Math.round(m.h), 460, 'retained history does not add a competing finished band, nor a taller card');
       assert.ok(m.capsule.includes('notice-pill')); assert.equal(m.card, false);
       assert.equal(await r.page.locator('#notice-title').textContent(), 'Avisos · 1');
       await r.page.locator('#notice-action').click();

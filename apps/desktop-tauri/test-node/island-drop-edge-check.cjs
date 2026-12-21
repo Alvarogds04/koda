@@ -46,11 +46,11 @@ test('T6b: the click region and the page stand on the edge the placement used, f
 });
 
 test('T5b R3-drop-card-height: the drop spot uses the height the page DRAWS, not a guess', () => {
-  assert.match(geometry, /pub fn visible_card_height\(reported: Option<i32>, chat: bool, chat_height: i32\) -> i32 \{/,
+  assert.match(geometry, /pub fn visible_card_height\(reported: Option<i32>, area_h_phys: i32, scale: f64\) -> i32 \{/,
     'one pure rule for the card height');
-  assert.match(geometry, /Some\(h\) if h > COMPACT_DOT\.1 => h/, 'a real card report wins (150 mail, 240 chat, a taller take-over)');
+  assert.match(geometry, /fn reported_card_height\(reported: Option<i32>\) -> Option<i32> \{ reported\.filter\(\|&h\| h > COMPACT_DOT\.1\) \}/, 'a real card report wins (150 mail, 240 chat, a taller take-over)');
   const end = between(main, 'fn island_move_end(', 'fn open_chat_url');
-  assert.match(end, /geometry::visible_card_height\(reported, core\.chat, core\.chat_height\(\)\)/, 'island_move_end asks that rule');
+  assert.match(end, /geometry::visible_card_height\(reported, area\.h, io\.scale\(\)\)/, 'island_move_end asks that rule');
   assert.doesNotMatch(end, /core\.chat_height\(\) \} else \{ geometry::OVERVIEW_VISIBLE\.1 \}/, 'the old 150 guess is gone');
   assert.match(shape, /pub\(crate\) fn last_visible_height\(\) -> Option<i32>/, 'the page report is the source');
   assert.match(shape, /fn report_height\(state: &\(\(i32, i32\), Report\)\) -> Option<i32>/, 'and only a settled card report counts');

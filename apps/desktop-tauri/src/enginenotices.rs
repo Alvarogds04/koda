@@ -400,7 +400,8 @@ pub fn fold(store: &mut EngineNotices, event: Event<'_>, now: u64) -> bool {
 /// The island's ONE notice list (`desktop::Snapshot.notices`): the legacy lane's rows EXACTLY as they are — its own
 /// order, its own dedupe, its own expiry — and then the engine's own notices, oldest first.
 ///
-/// The two lanes coexist on purpose (the QP/1 question lane stays behind `KODA_LEGACY_AGENT_REQUESTS=1` until M7;
+/// The two lanes coexist on purpose (the QP/1 question lane is ON by default since AVISOS-03 T5, opt-out exact
+/// `KODA_LEGACY_AGENT_REQUESTS=0`; it stays behind that switch until M7;
 /// the `<runtime>/endpoint.json` that announced it is gone since M6b-1) and they share NO id space:
 /// the engine derives its `id` from project + session + producer id, the legacy lane carries the producer's own, so the
 /// island cannot recognise «the same event» across them. What it does here is what M5e did: never let the engine's rows
@@ -408,7 +409,8 @@ pub fn fold(store: &mut EngineNotices, event: Event<'_>, now: u64) -> bool {
 ///
 /// M5f keyed a cross-lane suppression on the producer's session token; review R4-001 rolled it back, because one session
 /// carries MANY notices and a token match hid a DIFFERENT legacy event of it. The lanes are merged with NO cross-lane
-/// suppression: one agent event fed to both can show twice — known debt (L49-1: no event identity exists; legacy OFF).
+/// suppression: one agent event fed to both can show twice — known debt (L49-1: no event identity exists; legacy ON
+/// by default since AVISOS-03 T5).
 pub fn merge(legacy: Vec<Value>, engine: Vec<Value>) -> Vec<Value> {
     let mut all = legacy;
     all.extend(engine);

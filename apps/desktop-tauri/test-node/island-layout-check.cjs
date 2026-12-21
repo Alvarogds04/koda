@@ -459,7 +459,9 @@ test('wiring D/E/I: the centre is fed by island-layout.js; CSS lets the finished
   assert.equal(decls('#notice-card #notice-card-message')['white-space'], 'nowrap', 'S10: the finished message is ONE line in the band (full text in the tooltip)');
   assert.equal(decls('#notice-card #notice-card-message')['text-overflow'], 'ellipsis');
   const isl = fs.readFileSync(path.join(frontend, 'island.js'), 'utf8');
-  assert.match(isl, /FINISHED_BAND_H = 36/, 'S10: the island is 36px taller while the band shows');
+  // K3-15 T10b (S15): no band grows the island any more — the finished card rides the ONE canvas card, so the old 36px growth is gone
+  assert.doesNotMatch(isl, /FINISHED_BAND_H/, 'the finished band no longer adds 36px to the island');
+  assert.match(isl, /const CANVAS = Object\.freeze\(\{ w: 504, h: 460/, 'the card is the canvas table, whatever rides on it');
   assert.match(isl, /abito:centre-new/, 'the CTA opens a new conversation through the existing «+»');
 });
 

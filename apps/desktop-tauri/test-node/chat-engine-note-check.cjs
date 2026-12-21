@@ -1,11 +1,13 @@
 'use strict';
 /* welcome-home (human, 16-nov: «eso solo tiene que salir si entro en conversaciones»): the engine/account notice is NOT drawn in the island any more; it lives inside
    the chat. With no account the chat shows «Sin cuenta» and a «Configurar» button that opens the account settings; with a healthy engine it shows nothing.
-   Real DOM, real layout. The button is clicked FOR REAL (a script's click is not trusted). */
+   Real DOM, real layout. The button is clicked FOR REAL (a script's click is not trusted).
+   K3-15 T8 (S10) added the cause line and the in-place «Reintentar» to the same note, so the Ajustes link is read by ITS id
+   (it is no longer the note's only button); the cause/cause/retry contract is measured in island-errors-check.cjs. */
 const assert = require('node:assert/strict');
 const H = require('./island-geometry-harness.cjs');
 if (!H.findPlaywright()) { console.log('SKIPPED chat-engine-note-check: no playwright — NOT a pass'); process.exit(0); }
-const read = r => r.page.evaluate(() => { const n = document.getElementById('chat-engine-note'); if (!n) return null; const b = n.querySelector('button'), s = getComputedStyle(n);
+const read = r => r.page.evaluate(() => { const n = document.getElementById('chat-engine-note'); if (!n) return null; const b = document.getElementById('chat-engine-note-btn'), s = getComputedStyle(n);
   return { hidden: n.hidden, display: s.display, text: n.textContent.replace(/\s+/g, ' ').trim(), btn: b ? b.textContent.trim() : null, aria: b ? b.getAttribute('aria-label') : null }; });
 (async () => {
   for (const [engine, label, btn] of [['account', 'Sin cuenta', 'Configurar'], ['down', 'Sin motor', 'Revisar']]) {
@@ -20,7 +22,7 @@ const read = r => r.page.evaluate(() => { const n = document.getElementById('cha
       assert.ok(n.aria && n.aria.length > 3, `${engine}: the button has an accessible name`);
       if (engine === 'account') { // the button works: a real click asks Ajustes → Proveedores, with no spy and no preventDefault
         await r.page.evaluate(() => { window.__sel = []; document.addEventListener('abito:settings-select', e => window.__sel.push(e.detail)); const n = document.getElementById('chat-engine-note'); document.body.appendChild(n); Object.assign(n.style, { position: 'fixed', left: '20px', top: '20px', zIndex: '99999' }); }); // the chat panel is closed in this harness: lift the note itself, listeners stay on its button
-        await r.page.click('#chat-engine-note button'); await r.page.waitForTimeout(300);
+        await r.page.click('#chat-engine-note-btn'); await r.page.waitForTimeout(300);
         assert.deepEqual(await r.page.evaluate(() => window.__sel), ['accounts:proveedores'], 'the button asks for the providers settings');
       }
     } finally { await r.close(); }

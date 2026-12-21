@@ -20,7 +20,8 @@
 
   // Direction B (HU-063 S3): the accent is the ASKER's colour; amber = permission / waiting for a yes, red = error outcome, neutral = finished.
   // Closed hex tables (same values as island-nusa AGENT_HEX / --sun / --red-11): nothing from the data ever reaches a style.
-  const AGENT_ACCENT = Object.freeze({ pi: '#2dffac', 'claude-code': '#b04dff', codex: '#f472b6' });
+  // K3-15 L6: Claude's identity is Claude orange #d97757 (never the system purple, never the Compras orange).
+  const AGENT_ACCENT = Object.freeze({ pi: '#2dffac', 'claude-code': '#d97757', codex: '#f472b6' });
   const DEFAULT_ACCENT = '#4d9fff';
   const ROLE_ACCENT = Object.freeze({ sun: '#ffe100', red: '#ff5c75', neutral: '#d4d4d8', agent: DEFAULT_ACCENT });
   // SN1: the TITLE is coloured by STATE (the Abito palette: --sun waiting for a yes, --go finished, --red-11 error); the asker's colour stays secondary (dot, bar).
@@ -280,7 +281,11 @@ function mount(T) {
   const dot = mk('i', 'q-toast-dot'); dot.setAttribute('aria-hidden', 'true');
   const title = mk('span', 'q-toast-title'), queue = mk('span', 'q-toast-queue');
   const bar = mk('span', 'q-toast-progress'); bar.setAttribute('aria-hidden', 'true');
-  header.append(badge, title, queue, dot, bar); // dot is painted before the title by CSS order (the title stays child 1)
+  // S5 (K3-15 T3b): the asking CLI's own mark, the same closed glyph the island card draws (island-header.js ICON_NAMES),
+  // in the asker's colour (the toast's own --q-accent). Appended LAST so every existing header child keeps its index; the
+  // stylesheet's `order` puts it right after the dot.
+  const cli = mk('span', 'q-toast-cli'); cli.setAttribute('aria-hidden', 'true'); cli.hidden = true;
+  header.append(badge, title, queue, dot, bar, cli); // dot is painted before the title by CSS order (the title stays child 1)
   // S13: a polite live region announces the toast once (the toast itself is a button with its own label)
   const live = mk('p', 'sr-only'); live.id = 'question-toast-live'; live.setAttribute('role', 'status'); live.setAttribute('aria-live', 'polite');
   const content = mk('span', 'q-toast-content'); const bodyText = mk('span', 'q-toast-body'); content.append(bodyText);
@@ -293,8 +298,9 @@ function mount(T) {
   // R1: a request the toast cannot show whole offers NO decision, only this one button: it opens the island card (same event as the toast click)
   const viewAllBtn = mk('button', 'q-toast-act q-toast-viewall', 'Ver todo'); viewAllBtn.type = 'button'; viewAllBtn.hidden = true;
   // SN1: the numbered rows of the reference. The ordinals are DECORATIVE siblings (aria-hidden, no pointer, no shortcut), not part of the buttons:
-  // the buttons keep their exact label text and handlers. «1.» sits on Aprobar, «2.» on Rechazar, in the same grid cell as their button.
-  const ordApprove = mk('span', 'q-toast-ord q-toast-ord-approve', '1.'), ordReject = mk('span', 'q-toast-ord q-toast-ord-reject', '2.');
+  // the buttons keep their exact label text and handlers. The toast offers NO digit shortcut (Q1), so the ordinals follow the READING ORDER
+  // the human asked for on every pair — «1.» on Rechazar (left, red) and «2.» on Aprobar (right, green).
+  const ordApprove = mk('span', 'q-toast-ord q-toast-ord-approve', '2.'), ordReject = mk('span', 'q-toast-ord q-toast-ord-reject', '1.');
   ordApprove.setAttribute('aria-hidden', 'true'); ordReject.setAttribute('aria-hidden', 'true'); ordApprove.hidden = ordReject.hidden = true;
   actions.append(rejectBtn, approveBtn, viewAllBtn, ordApprove, ordReject);
   capsule.append(toast, actions, live);
@@ -315,6 +321,23 @@ function mount(T) {
     actions.dataset.busy = inFlight ? 'true' : 'false';
   }
   let transientView = null, transientTimer = 0, serial = 0;
+  // S5 (K3-15 T3b): the CLI mark of whoever asks, painted from island-header.js's closed registry (never from data). A page
+  // without that registry, a DOM without SVG or an agent this app has no glyph for paints NOTHING here — never a generic mark.
+  function paintCli(agent) {
+    const H = window.AbitoIslandHeader;
+    const name = H && typeof H.cliIconFor === 'function' ? H.cliIconFor(agent) : null;
+    const glyph = name && H.CLI_PATHS ? H.CLI_PATHS[name] : null;
+    if (!glyph || typeof doc.createElementNS !== 'function' || typeof cli.replaceChildren !== 'function') { // R3-001: never leave the previous asker's mark behind
+      if (typeof cli.replaceChildren === 'function') cli.replaceChildren(); // mirrors notify.js: a DOM without it clears through textContent
+      else cli.textContent = '';
+      cli.hidden = true; return;
+    }
+    const svg = sv('svg', { viewBox: '0 0 24 24', width: '13', height: '13', 'aria-hidden': 'true' });
+    svg.append(sv('path', { d: glyph, fill: 'none', stroke: 'currentColor', 'stroke-width': String((H.STROKE && H.STROKE[name]) || 1.6),
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    cli.replaceChildren(svg);
+    cli.hidden = false;
+  }
   let snapshot = null, view = null, dismissedId = null, shownId = null, expandTimer = 0, collapseTimer = 0, hot = false;
   // S3 + island-free-drag S5: only the EXPANDED island shows the question card, and it paints above every view (R23). Compact is
   // Koda's disc: it carries the question as its state signal, so no compact pill shows the card any more (the card on screen wins).
@@ -437,6 +460,7 @@ function mount(T) {
     toast.style.setProperty('--q-accent', next.accent); toast.style.setProperty('--q-title', T.titleColour(next)); toast.dataset.role = next.role; // closed hex table: never data
     toast.dataset.state = next.tone; toast.dataset.kind = next.kind; toast.dataset.actionable = next.actionable ? 'true' : 'false';
     title.textContent = next.title; queue.textContent = next.queue || ''; queue.hidden = !next.queue; bodyText.textContent = decision && sendError === decision.id ? 'No se pudo enviar.' : next.body;
+    paintCli(next.agent);
     toast.setAttribute('aria-label', decision ? `${next.title}: ${next.body}. Abrir la isla, o decidir con Aprobar o Rechazar.` : fullView ? `${next.title}: ${next.body}. Es largo: abrir la isla para leerlo todo y decidir allí.` : next.aria);
     // the badge is the Koda slot (koda-skin.js paints it); nothing in this module paints a character
     const fresh = shownId !== next.id;

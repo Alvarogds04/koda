@@ -46,16 +46,31 @@ fn input_rect(report: Report, window: (i32, i32), protected: bool) -> (i32,i32,i
 }
 
 /// S29 + HU-057 + island-free-drag S3: the compact island is Koda's disc (40x32, r16 on all four corners — the same box, so it also
-/// covers the hidden strip); isla-cualquier-lado S1: the expanded island is the floating card, r26 on all four corners (island.js
-/// OVERVIEW.r), at the window top or, anchored on its bottom edge, at the window bottom. T6b: the folded disc and the question toast
-/// above it follow the same anchor. So the transparent corner pixels inside the reported rectangle must pass clicks. The input region
-/// is that box as horizontal bands: per pixel row the corner arc's inset is rounded UP, so no pixel outside the drawn shell ever
-/// takes a click (at most one drawn pixel per side per row is given up). Only a settled report that IS one island box is rounded: a
-/// transition (union of two endpoints plus spring air) and the question toast with the compact disc are not a single box and stay
-/// one rectangle, exactly as before.
+/// covers the hidden strip); isla-cualquier-lado S1: the open island is the floating card; K3-15 T10a (S15) the card IS the design's
+/// canvas, r20 on all four corners (geometry::CANVAS_RADIUS, was 26), at the window top or, anchored on its bottom edge, at the
+/// window bottom. T6b: the folded disc and the question toast above it follow the same anchor. So the transparent corner pixels
+/// inside the reported rectangle must pass clicks. The input region is that box as horizontal bands: per pixel row the corner arc's
+/// inset is rounded UP, so no pixel outside the drawn shell ever takes a click (at most one drawn pixel per side per row is given
+/// up). Only a settled report that IS one island box is rounded: a transition (union of two endpoints plus spring air) and the
+/// question toast with the compact disc are not a single box and stay one rectangle, exactly as before.
 #[cfg(test)]
 pub(crate) fn input_rects(report: Report, window: (i32, i32), protected: bool) -> Vec<(i32, i32, i32, i32)> {
     input_rects_anchored(report, window, protected, false)
+}
+/// The shortest box that is still a canvas card: geometry's short-screen floor (a card is never shorter than that), so the 292 the
+/// host lays out on a 320 px work area is a card and not a bare rectangle (R1-001).
+const CARD_MIN_H: i32 = koda_island::geometry::CHAT_MIN_H;
+/// K3-15 T10a (S15): is a settled report ONE canvas card? The approved canvas runs 72…760 wide (the narrowest is the island folded
+/// with both rails at their minimum, the widest is both rails open) and is never shorter than CARD_MIN_H, so a settled report that
+/// reaches both is a card and takes the canvas' own r20 wherever the rails are, whatever a short work area shortened it to. The OLD
+/// gate was «wider than 640», which the 504 rest island, the 632 left rail open and the 200/72 folded island would all have missed. K3-15
+/// T10b deleted its temporary r26 branch: the page draws the canvas now, so a report that is not one island box (the 350x128 question
+/// toast over the disc, a transition union, a report the window had to clamp) stays one plain rectangle.
+fn is_canvas_card(report: Report, h: i32, window: (i32, i32)) -> bool {
+    report.settled
+        && report.w >= koda_island::geometry::CANVAS_FOLD_MIN.0
+        && report.h >= CARD_MIN_H
+        && h == report.h.clamp(koda_island::geometry::COMPACT_DOT.1, window.1.max(0))
 }
 /// `input_rects` for the island anchored on the window's top (`bottom` false) or bottom edge. The whole island moves with the
 /// anchor — the open card, the folded disc and the question toast above it (geometry::island_window_rect_placed decides it, and
@@ -64,10 +79,11 @@ pub(crate) fn input_rects_anchored(report: Report, window: (i32, i32), protected
     let compact = report.w == koda_island::geometry::COMPACT_DOT.0;
     let (x, y, w, h) = anchored(input_rect(report, window, protected), window, bottom);
     // (radius, box top): the hidden strip shows only the bottom `h` px of the disc's own 32 px box, so its box top is above it
+    let radius = koda_island::geometry::CANVAS_RADIUS as f64;
     let (radius_top, radius_bottom, top) = if report.settled && compact && report.h <= koda_island::geometry::COMPACT_DOT.1 {
         (16.0, 16.0, if protected || report.h >= koda_island::geometry::COMPACT_DOT.1 || h >= koda_island::geometry::COMPACT_DOT.1 { 0 } else { report.h - koda_island::geometry::COMPACT_DOT.1 })
-    } else if report.settled && report.w >= 640 && h == report.h.clamp(koda_island::geometry::COMPACT_DOT.1, window.1.max(0)) {
-        (26.0, 26.0, 0)
+    } else if is_canvas_card(report, h, window) {
+        (radius, radius, 0)
     } else { return vec![(x, y, w, h)] };
     let box_h = if top < 0 { koda_island::geometry::COMPACT_DOT.1 } else { h };
     let mut rects: Vec<(i32, i32, i32, i32)> = Vec::new();
@@ -235,13 +251,14 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn edge_input_tracks_four_pixel_strip_and_protected_cards_refuse_it() {
-    // island-free-drag S3: the compact strip is the DISC's width (40), centred in the fixed 752 window
+    // island-free-drag S3: the compact strip is the DISC's width (40), centred in the one 792 px window
+    let window = koda_island::geometry::ISLAND_WINDOW;
     let w = koda_island::geometry::COMPACT_DOT.0;
-    let x = (752 - w) / 2;
+    let x = (window.0 - w) / 2;
     let strip = Report { w, h:4, settled:true };
-    assert_eq!(input_rect(strip, (752,340), false), (x,0,w,4));
-    assert_eq!(input_rect(strip, (752,340), true), (x,0,w,32));
-    assert_eq!(input_rect(Report {h:-1,..strip}, (752,340), false), (x,0,w,32));
+    assert_eq!(input_rect(strip, window, false), (x,0,w,4));
+    assert_eq!(input_rect(strip, window, true), (x,0,w,32));
+    assert_eq!(input_rect(Report {h:-1,..strip}, window, false), (x,0,w,32));
 }
 
 #[cfg(test)]
@@ -249,27 +266,28 @@ fn edge_input_tracks_four_pixel_strip_and_protected_cards_refuse_it() {
 fn the_hidden_strip_input_zone_is_the_drawn_8px_of_the_disc_and_never_wider_than_it() {
     // S1 + island-free-drag S3: the compact island is the DISC (40x32 in every compact state); the hidden strip is 24 px up, leaving
     // an 8 px activation zone exactly as wide as the disc.
+    let window = koda_island::geometry::ISLAND_WINDOW;
     let w = koda_island::geometry::COMPACT_DOT.0;
     let strip = Report { w, h: 8, settled: true };
-    let (x, y, rw, rh) = input_rect(strip, (752, 340), false);
+    let (x, y, rw, rh) = input_rect(strip, window, false);
     assert_eq!((rw, rh), (w, 8), "zone {w} wide, 8 px tall");
-    assert_eq!((x, y), ((752 - w) / 2, 0), "centred, at the very top");
-    assert_eq!(input_rect(strip, (752, 340), true), (x, 0, w, 32), "a protected ask refuses the thin strip too");
-    assert_eq!(input_rect(Report { settled: false, ..strip }, (752, 340), false).3, 32, "moving: never the thin zone");
+    assert_eq!((x, y), ((window.0 - w) / 2, 0), "centred, at the very top");
+    assert_eq!(input_rect(strip, window, true), (x, 0, w, 32), "a protected ask refuses the thin strip too");
+    assert_eq!(input_rect(Report { settled: false, ..strip }, window, false).3, 32, "moving: never the thin zone");
     // a box that is NOT the disc keeps the ordinary rule; the retired bar widths are NOT strips any more
-    assert_eq!(input_rect(Report { w: 40, h: 32, settled: true }, (752, 340), false), (356, 0, 40, 32));
-    assert_eq!(input_rect(Report { w: 720, h: 8, settled: true }, (752, 340), false).3, 32, "only the disc's width can be a strip");
-    assert_eq!(input_rect(Report { w: 288, h: 8, settled: true }, (752, 340), false).3, 32, "the old 288 bar is gone: not a strip");
-    assert_eq!(input_rect(Report { w: 440, h: 8, settled: true }, (752, 340), false).3, 32, "the old 440 bar is gone: not a strip");
-    assert_eq!(input_rect(Report { w: 560, h: 8, settled: true }, (752, 340), false).3, 32, "the old 560 «Responder» pill is gone: not a strip");
+    assert_eq!(input_rect(Report { w: 40, h: 32, settled: true }, window, false), ((window.0 - 40) / 2, 0, 40, 32));
+    assert_eq!(input_rect(Report { w: 720, h: 8, settled: true }, window, false).3, 32, "only the disc's width can be a strip");
+    assert_eq!(input_rect(Report { w: 288, h: 8, settled: true }, window, false).3, 32, "the old 288 bar is gone: not a strip");
+    assert_eq!(input_rect(Report { w: 440, h: 8, settled: true }, window, false).3, 32, "the old 440 bar is gone: not a strip");
+    assert_eq!(input_rect(Report { w: 560, h: 8, settled: true }, window, false).3, 32, "the old 560 «Responder» pill is gone: not a strip");
 }
 
 #[cfg(test)]
 #[test]
 fn the_input_region_covers_exactly_what_is_drawn_for_every_native_size_of_the_island() {
-    // The island's full size list (logical px, inside the fixed 752x340 window): the compact disc 40x32 (S3: in every compact
-    // state); hidden strip: 40x8; expanded 720x184, 720x220 with the «terminó»/problem band; question 224; chat 720 x 240..300.
-    let window = (752, 340);
+    // The island's full size list (logical px, inside the one 792x580 window): the compact disc 40x32 (S3: in every compact state);
+    // hidden strip 40x8; and the approved CANVAS table of K3-15 T10a, which is every card the page draws now.
+    let window = koda_island::geometry::ISLAND_WINDOW;
     let centred = |w: i32| (window.0 - w) / 2;
     let (w, h) = koda_island::geometry::COMPACT_DOT;
     assert_eq!(input_rect(Report { w, h, settled: true }, window, false), (centred(w), 0, w, h), "compact disc {w}x{h}");
@@ -277,17 +295,20 @@ fn the_input_region_covers_exactly_what_is_drawn_for_every_native_size_of_the_is
     // a click just BELOW the drawn strip (y = 8) is outside the region, so it passes through to the app underneath
     let (_, y, _, hh) = input_rect(Report { w, h: 8, settled: true }, window, false);
     assert!(8 >= y + hh, "y=8 is below the {w} strip's zone");
-    for (w, h) in [(720, 150), (720, 220), (720, 224), (720, 208), (720, 240), (720, 270), (720, 300)] {
-        assert_eq!(input_rect(Report { w, h, settled: true }, window, false), (centred(w), 0, w, h), "expanded {w}x{h} is fully clickable and nothing more");
+    use koda_island::geometry::{CANVAS_FOLD, CANVAS_FOLD_MIN, CANVAS_REST, CANVAS_LEFT_OPEN, CANVAS_BOTH_OPEN, CANVAS_MENU_H, CANVAS_PAGE_H};
+    let canvas = [CANVAS_FOLD_MIN, CANVAS_FOLD, CANVAS_REST, CANVAS_LEFT_OPEN, CANVAS_BOTH_OPEN,
+        (CANVAS_REST.0, CANVAS_MENU_H), (CANVAS_REST.0, CANVAS_PAGE_H), (CANVAS_BOTH_OPEN.0, CANVAS_PAGE_H)];
+    for (w, h) in canvas {
+        assert_eq!(input_rect(Report { w, h, settled: true }, window, false), (centred(w), 0, w, h), "canvas {w}x{h} is fully clickable and nothing more");
         assert_eq!(input_rect(Report { w, h, settled: true }, window, true), (centred(w), 0, w, h), "a protected ask changes nothing for a drawn card");
     }
     // whatever the page reports is clamped into the window: never an input region bigger than the native window
-    assert_eq!(input_rect(Report { w: 10_000, h: 10_000, settled: true }, window, false), (0, 0, 752, 340));
-    // placement: the logical window is 752x340 at every scale, the input region is in LOGICAL px (GDK scales it with the window)
+    assert_eq!(input_rect(Report { w: 10_000, h: 10_000, settled: true }, window, false), (0, 0, window.0, window.1));
+    // placement: the logical window is 792x580 at every scale, the input region is in LOGICAL px (GDK scales it with the window)
     for (scale, monitor_w) in [(1.0, 1920), (2.0, 3072), (2.0, 3840)] {
         let monitor = koda_island::geometry::Rect { x: 0, y: 0, w: monitor_w, h: monitor_w * 9 / 16 };
-        let r = koda_island::geometry::island_window_rect_for(Some(monitor), monitor, scale, 340).unwrap();
-        assert_eq!((r.w as f64 / scale, r.h as f64 / scale), (752.0, 340.0), "scale {scale}");
+        let r = koda_island::geometry::island_window_rect_for(Some(monitor), monitor, scale, window.1).unwrap();
+        assert_eq!((r.w as f64 / scale, r.h as f64 / scale), (window.0 as f64, window.1 as f64), "scale {scale}");
         assert_eq!(r.x + r.w / 2, monitor_w / 2, "centred at scale {scale}");
     }
 }
@@ -296,7 +317,7 @@ fn the_input_region_covers_exactly_what_is_drawn_for_every_native_size_of_the_is
 #[cfg(test)]
 mod corners {
     use super::*;
-    const W: (i32, i32) = (752, 340);
+    const W: (i32, i32) = koda_island::geometry::ISLAND_WINDOW;
     fn covers(rects: &[(i32, i32, i32, i32)], x: i32, y: i32) -> bool { rects.iter().any(|&(rx, ry, rw, rh)| x >= rx && x < rx + rw && y >= ry && y < ry + rh) }
     /// Is the CENTRE of pixel (x, y) inside the box (bx, by, bw, bh) with radius rt on the top corners and rb on the bottom ones?
     fn inside(x: i32, y: i32, (bx, by, bw, bh): (i32, i32, i32, i32), (rt_r, rb_r): (f64, f64)) -> bool {
@@ -316,11 +337,49 @@ mod corners {
         let mut out = vec![];
         let (dw, dh) = koda_island::geometry::COMPACT_DOT;
         out.push((Report { w: dw, h: dh, settled: true }, (centred(dw), 0, dw, dh), (16.0, 16.0))); // the disc: r16 on all four corners
-        // isla-cualquier-lado S1: the floating card is r26 on ALL four corners (was the notch: square on top, r26 at the bottom)
-        for (w, h) in [(720, 150), (720, 220), (720, 208), (720, 224), (720, 240), (720, 300)] { out.push((Report { w, h, settled: true }, (centred(w), 0, w, h), (26.0, 26.0))); }
+        // K3-15 T10a: every canvas card is r20 on ALL four corners (was r26); the disc keeps r16 (below)
+        use koda_island::geometry::{CANVAS_BOTH_OPEN, CANVAS_FOLD, CANVAS_FOLD_MIN, CANVAS_REST, CANVAS_LEFT_OPEN, CANVAS_MENU_H, CANVAS_PAGE_H};
+        for (w, h) in [CANVAS_FOLD_MIN, CANVAS_FOLD, CANVAS_REST, CANVAS_LEFT_OPEN, CANVAS_BOTH_OPEN,
+            (CANVAS_REST.0, CANVAS_MENU_H), (CANVAS_REST.0, CANVAS_PAGE_H), (CANVAS_BOTH_OPEN.0, CANVAS_PAGE_H)] {
+            out.push((Report { w, h, settled: true }, (centred(w), 0, w, h), (20.0, 20.0)));
+        }
         // hidden: the disc (32 tall) sits 24 px up, so only its bottom 8 px (with its rounded bottom corners) show
         out.push((Report { w: dw, h: 8, settled: true }, (centred(dw), -24, dw, dh), (16.0, 16.0)));
         out
+    }
+
+    /// K3-15 T10a (S15): every canvas state is ONE rounded card — r20 (was 26), the canvas' own radius — and the folded disc
+    /// keeps r16. The gate follows the canvas: the narrowest canvas is 72 px wide and the shortest 460 px tall, so a settled
+    /// report inside that table is a card however far the rails are open. The old gate (wider than 640) would have missed the
+    /// 504 and 632 canvases and left them square-cornered.
+    #[test]
+    fn every_canvas_card_is_one_rounded_r20_box_and_the_disc_stays_r16() {
+        let canvas = [(72, 460), (200, 460), (504, 460), (504, 520), (504, 540), (632, 460), (760, 460), (760, 540)];
+        for (w, h) in canvas {
+            let report = Report { w, h, settled: true };
+            let rects = input_rects(report, W, false);
+            assert!(rects.len() > 1, "{w}x{h}: a canvas card is rounded, not one plain rectangle");
+            let box_ = ((W.0 - w) / 2, 0, w, h);
+            for y in 0..W.1 { for x in 0..W.0 {
+                if covers(&rects, x, y) { assert!(inside(x, y, box_, (20.0, 20.0)), "{w}x{h}: ({x},{y}) takes clicks outside the r20 card"); }
+            } }
+            let (bx, _by, _bw, _bh) = box_;
+            for (cx, cy) in [(bx, 0), (bx + w - 1, 0)] { assert!(!covers(&rects, cx, cy), "{w}x{h}: the top corner ({cx},{cy}) passes clicks"); }
+            for (cx, cy) in [(bx, h - 1), (bx + w - 1, h - 1)] { assert!(!covers(&rects, cx, cy), "{w}x{h}: the bottom corner ({cx},{cy}) passes clicks"); }
+            assert!(covers(&rects, bx + w / 2, 0), "{w}x{h}: the card's top edge takes clicks");
+            assert!(covers(&rects, bx + w / 2, h / 2), "{w}x{h}: and its middle");
+            assert!(!covers(&rects, bx - 1, h / 2) && !covers(&rects, bx + w, h / 2), "{w}x{h}: nothing outside the card");
+            // the whole card is inside the window (never taller than the native window it lives in)
+            assert!(h <= W.1 && w <= W.0, "{w}x{h} does not fit the {W:?} window");
+        }
+        // the disc is NOT a canvas card: it keeps r16 on all four corners, untouched by the card's r20
+        let (dw, dh) = koda_island::geometry::COMPACT_DOT;
+        let disc = input_rects(Report { w: dw, h: dh, settled: true }, W, false);
+        for y in 0..dh { for x in 0..W.0 {
+            if covers(&disc, x, y) { assert!(inside(x, y, ((W.0 - dw) / 2, 0, dw, dh), (16.0, 16.0)), "({x},{y}) takes clicks outside the r16 disc"); }
+        } }
+        assert!(!covers(&disc, (W.0 - dw) / 2, 0), "the disc's rounded corner passes clicks");
+        assert!(covers(&disc, W.0 / 2, dh - 1), "the disc's middle takes clicks");
     }
 
     #[test]
@@ -346,7 +405,7 @@ mod corners {
         for (report, (bx, by, bw, bh), _) in sizes() {
             let rects = input_rects(report, W, false);
             let (top, bottom) = (by.max(0), by + bh - 1);
-            // every drawn box is round on all four corners (the disc r16, the card r26); the hidden strip's top is off the window
+            // every drawn box is round on all four corners (the disc r16, the canvas card r20); the hidden strip's top is off the window
             if by >= 0 { for (x, y) in [(bx, top), (bx + bw - 1, top)] { assert!(!covers(&rects, x, y), "{report:?}: top corner ({x},{y}) must pass clicks"); } }
             for (x, y) in [(bx, bottom), (bx + bw - 1, bottom)] { assert!(!covers(&rects, x, y), "{report:?}: bottom corner ({x},{y}) must pass clicks"); }
             let (mx, my) = (bx + bw / 2, (top + bottom) / 2);
@@ -362,22 +421,62 @@ mod corners {
         // a transition (unsettled) holds both endpoints plus spring air: a plain rectangle, as before
         let moving = input_rects(Report { w: 640, h: 160, settled: false }, window, false);
         assert_eq!(moving.len(), 1, "one rectangle while it moves");
-        // a question toast under the compact pill (350 or 440/560 wide, 128 tall) is not a single rounded box: rectangular
+        // a question toast under the compact pill (350 or 440/560 wide, 128 tall) is not a canvas card: rectangular, as before
         for w in [350, 440, 560] { assert_eq!(input_rects(Report { w, h: 128, settled: true }, window, false).len(), 1, "toast shape {w}x128"); }
+        // a settled report SHORTER than a card is not one: 240 is the short-screen floor (geometry::CHAT_MIN_H), so a report that
+        // reaches it IS a card (R1-001). Below it nothing is round any more (K3-15 T10b deleted the old 720x150 r26 card).
+        for (w, h) in [(504, 150), (504, 239), (600, 200), (720, 150)] { assert_eq!(input_rects(Report { w, h, settled: true }, window, false).len(), 1, "{w}x{h}"); }
+        for (w, h) in [(504, 240), (760, 300)] { assert!(input_rects(Report { w, h, settled: true }, window, false).len() > 1, "{w}x{h} reaches the 240 floor: a card, rounded"); }
         // the bounding rectangle is what it always was
-        assert_eq!(input_rect(Report { w: 720, h: 150, settled: true }, window, false), (16, 0, 720, 150));
+        assert_eq!(input_rect(Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_REST.1, settled: true }, window, false),
+            ((W.0 - koda_island::geometry::CANVAS_REST.0) / 2, 0, koda_island::geometry::CANVAS_REST.0, koda_island::geometry::CANVAS_REST.1));
+    }
+
+    /// R1-001: the gate must round every canvas card the work area SHORTENS (504x292 on a 320 px screen, 504x372 on a 400 px one: r20),
+    /// so no transparent corner swallows a click. K3-15 T10b deleted the old 720x150 r26 branch with its card: a 150-tall report is
+    /// no island any more and stays a plain rectangle (asserted in `what_is_not_one_island_box_stays_rectangular`).
+    #[test]
+    fn a_shortened_canvas_card_is_a_rounded_box_not_a_rectangle() {
+        // shortened canvas cards: 504x292 (a 320 px work area) and 504x372 (400 px) are cards, r20 on all four corners
+        for h in [292, 372] {
+            let rects = input_rects(Report { w: 504, h, settled: true }, W, false);
+            assert!(rects.len() > 1, "504x{h} is a card, not a plain rectangle");
+            let bx = (W.0 - 504) / 2;
+            for y in 0..W.1 { for x in 0..W.0 {
+                if covers(&rects, x, y) { assert!(inside(x, y, (bx, 0, 504, h), (20.0, 20.0)), "504x{h}: ({x},{y}) takes clicks outside the r20 card"); }
+            } }
+            for (x, y) in [(bx, 0), (bx + 503, 0), (bx, h - 1), (bx + 503, h - 1)] {
+                assert!(!covers(&rects, x, y), "504x{h}: the transparent corner ({x},{y}) passes clicks");
+            }
+            assert!(covers(&rects, bx + 252, 0) && covers(&rects, bx + 252, h / 2), "504x{h}: the top edge and the middle take clicks");
+            assert!(!covers(&rects, bx - 1, h / 2) && !covers(&rects, bx + 504, h / 2), "504x{h}: nothing outside the card");
+        }
+    }
+    /// R1-001: what is NOT a card is unchanged — the 350x128 toast, the disc (r16), the hidden strip, and a report the window clamped.
+    #[test]
+    fn a_toast_the_disc_the_strip_and_a_window_clamped_report_keep_their_regions() {
+        assert_eq!(input_rects(Report { w: 350, h: 128, settled: true }, W, false), vec![((W.0 - 350) / 2, 0, 350, 128)], "the question toast stays one plain rectangle");
+        let (dw, dh) = koda_island::geometry::COMPACT_DOT;
+        let disc = input_rects(Report { w: dw, h: dh, settled: true }, W, false);
+        assert!(!covers(&disc, (W.0 - dw) / 2, 0) && covers(&disc, W.0 / 2, dh - 1), "the disc keeps its own r16 corners and its middle");
+        assert_eq!(input_rect(Report { w: dw, h: 8, settled: true }, W, false), ((W.0 - dw) / 2, 0, dw, 8), "the hidden strip's box is unchanged");
+        assert!(!covers(&input_rects(Report { w: dw, h: 8, settled: true }, W, false), (W.0 - dw) / 2, 0), "and its bottom arc still passes clicks");
+        // (d) a report the window had to clamp keeps its behaviour: the window's own card, rounded as before
+        assert_eq!(input_rects(Report { w: 504, h: 700, settled: true }, W, false), input_rects(Report { w: 504, h: 580, settled: true }, W, false), "a clamped report is the window's card");
+        assert!(!covers(&input_rects(Report { w: 10_000, h: 10_000, settled: true }, W, false), 0, 0), "the clamped window's corner still passes clicks");
     }
 
     /// isla-cualquier-lado S1: a card in the lower half of its screen stands on the window's BOTTOM edge and grows up, so its click
-    /// region is the same rounded r26 box, mirrored to the bottom of the window; nothing above it takes a click.
+    /// region is the same rounded r20 box, mirrored to the bottom of the window; nothing above it takes a click.
     #[test]
     fn a_bottom_anchored_card_takes_clicks_at_the_bottom_of_the_window_and_nowhere_else() {
-        for (w, h) in [(720, 150), (720, 186), (720, 240), (720, 300)] {
+        use koda_island::geometry::{CANVAS_BOTH_OPEN, CANVAS_REST, CANVAS_MENU_H, CANVAS_PAGE_H};
+        for (w, h) in [CANVAS_REST, (CANVAS_REST.0, CANVAS_MENU_H), (CANVAS_REST.0, CANVAS_PAGE_H), CANVAS_BOTH_OPEN] {
             let report = Report { w, h, settled: true };
             let rects = input_rects_anchored(report, W, false, true);
             let box_ = ((W.0 - w) / 2, W.1 - h, w, h);
             for y in 0..W.1 { for x in 0..W.0 {
-                if covers(&rects, x, y) { assert!(inside(x, y, box_, (26.0, 26.0)), "{w}x{h}: ({x},{y}) takes clicks outside the card at the window bottom"); }
+                if covers(&rects, x, y) { assert!(inside(x, y, box_, (20.0, 20.0)), "{w}x{h}: ({x},{y}) takes clicks outside the card at the window bottom"); }
             } }
             let (bx, by) = (box_.0, box_.1);
             assert!(covers(&rects, bx + w / 2, by + h / 2), "{w}x{h}: the card's middle takes clicks");
@@ -386,11 +485,11 @@ mod corners {
             for (x, y) in [(bx, by), (bx + w - 1, by), (bx, W.1 - 1), (bx + w - 1, W.1 - 1)] { assert!(!covers(&rects, x, y), "{w}x{h}: corner ({x},{y}) passes clicks"); }
         }
         // the top anchor is the ordinary region; a transition stays one plain rectangle, also at the bottom
-        let card = Report { w: 720, h: 150, settled: true };
+        let card = Report { w: CANVAS_REST.0, h: CANVAS_REST.1, settled: true };
         assert_eq!(input_rects_anchored(card, W, false, false), input_rects(card, W, false));
-        assert_eq!(input_rects_anchored(Report { w: 752, h: 166, settled: false }, W, false, true), vec![(0, W.1 - 166, 752, 166)]);
+        assert_eq!(input_rects_anchored(Report { w: 536, h: 476, settled: false }, W, false, true), vec![(128, W.1 - 476, 536, 476)], "the canvas transition union (disc + rest canvas + spring air) at the window bottom");
         // a window grown for a long question keeps the card on its bottom edge
-        let tall = input_rects_anchored(Report { w: 720, h: 255, settled: true }, (752, 500), false, true);
+        let tall = input_rects_anchored(Report { w: CANVAS_REST.0, h: 255, settled: true }, (W.0, 500), false, true);
         assert!(tall.iter().all(|r| r.1 >= 500 - 255 && r.1 + r.3 <= 500), "{tall:?}");
     }
     /// isla-cualquier-lado T6b: the folded island follows the SAME edge rule as the open card, so in the lower half its disc sits
@@ -461,7 +560,7 @@ mod corners {
         // and with the disc in the upper half the same region is anchored at the window top: one rule, two edges
         assert_eq!(input_rects_anchored(report, W, false, false), vec![((W.0 - 350) / 2, 0, 350, 128)]);
         // a window grown for a long question keeps the whole region on its bottom edge
-        let tall = input_rects_anchored(report, (752, 500), false, true);
+        let tall = input_rects_anchored(report, (W.0, 500), false, true);
         assert_eq!(tall, vec![((W.0 - 350) / 2, 500 - 128, 350, 128)]);
     }
 
@@ -470,18 +569,19 @@ mod corners {
         // island_move_end asks for the height the page DRAWS; the shipped default report (288x32, the retired bar) is not a card
         let bar = ((288, 32), Report { w: 288, h: 32, settled: true });
         assert_eq!(report_height(&bar), None, "the seeded bar height is not a card");
-        let card = ((720, 150), Report { w: 720, h: 240, settled: true });
-        assert_eq!(report_height(&card), Some(240), "a 240 chat card");
-        let moving = ((720, 150), Report { w: 640, h: 300, settled: false });
+        let card = ((koda_island::geometry::CANVAS_REST.0, 460), Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_PAGE_H, settled: true });
+        assert_eq!(report_height(&card), Some(koda_island::geometry::CANVAS_PAGE_H), "the Finanzas page card tells its own height");
+        let moving = ((koda_island::geometry::CANVAS_REST.0, 460), Report { w: 536, h: 476, settled: false });
         assert_eq!(report_height(&moving), None, "a transition is not a laid-out card");
     }
 
     #[test]
     fn the_anchor_is_read_from_the_shared_state_so_every_platform_follows_the_edge() {
+        let (w, h) = koda_island::geometry::CANVAS_REST;
         let mut state = ((40, 32), Report { w: 40, h: 32, settled: true });
-        let at_bottom = shape_rects_anchored(&mut state, Some(Report { w: 720, h: 150, settled: true }), W, false, true);
-        assert!(at_bottom.iter().all(|r| r.1 >= W.1 - 150), "bottom-anchored card: {at_bottom:?}");
-        assert!(shape_rects_anchored(&mut state, None, W, false, false).iter().all(|r| r.1 + r.3 <= 150), "the same report, top anchor");
+        let at_bottom = shape_rects_anchored(&mut state, Some(Report { w, h, settled: true }), W, false, true);
+        assert!(at_bottom.iter().all(|r| r.1 >= W.1 - h), "bottom-anchored card: {at_bottom:?}");
+        assert!(shape_rects_anchored(&mut state, None, W, false, false).iter().all(|r| r.1 + r.3 <= h), "the same report, top anchor");
     }
 
     #[test]
@@ -495,8 +595,9 @@ mod corners {
     #[test]
     fn the_shape_is_the_same_logical_one_at_any_scale_because_gdk_scales_the_region_with_the_window() {
         // the region is in LOGICAL px (GDK applies the window scale), so the numbers do not depend on the scale
-        let a = input_rects(Report { w: 720, h: 150, settled: true }, W, false);
-        assert_eq!(a, input_rects(Report { w: 720, h: 150, settled: true }, W, false));
+        let card = Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_REST.1, settled: true };
+        let a = input_rects(card, W, false);
+        assert_eq!(a, input_rects(card, W, false));
         assert!(a.len() < 120, "a handful of row bands, not a pixel list ({})", a.len());
     }
 }
@@ -507,7 +608,7 @@ mod corners {
 #[cfg(test)]
 mod shared_rects {
     use super::*;
-    const W: (i32, i32) = (752, 340);
+    const W: (i32, i32) = koda_island::geometry::ISLAND_WINDOW;
     /// What the Linux `apply` computed inline before this change, kept verbatim as the reference.
     fn reference(state: &mut ((i32, i32), Report), report: Option<Report>, protected: bool) -> Vec<(i32, i32, i32, i32)> {
         use koda_island::geometry;
@@ -519,12 +620,12 @@ mod shared_rects {
     }
     #[test]
     fn the_shared_computation_is_exactly_what_the_linux_apply_computed_inline() {
-        let start = ((288, 32), Report { w: 288, h: 32, settled: true });
+        let start = ((40, 32), Report { w: 40, h: 32, settled: true });
         let sequence = [
-            (Some(Report { w: 288, h: 32, settled: true }), false), (Some(Report { w: 440, h: 32, settled: true }), false),
-            (Some(Report { w: 640, h: 160, settled: false }), false), (Some(Report { w: 720, h: 150, settled: true }), false),
-            (None, false), (Some(Report { w: 288, h: 8, settled: true }), false), (Some(Report { w: 288, h: 8, settled: true }), true),
-            (Some(Report { w: 560, h: 128, settled: false }), true), (Some(Report { w: 10_000, h: 10_000, settled: true }), false), (None, true),
+            (Some(Report { w: 40, h: 8, settled: true }), false), (Some(Report { w: 504, h: 460, settled: true }), false),
+            (Some(Report { w: 536, h: 476, settled: false }), false), (Some(Report { w: 632, h: 460, settled: true }), false),
+            (None, false), (Some(Report { w: 40, h: 8, settled: true }), false), (Some(Report { w: 40, h: 8, settled: true }), true),
+            (Some(Report { w: 350, h: 128, settled: false }), true), (Some(Report { w: 10_000, h: 10_000, settled: true }), false), (None, true),
         ];
         let (mut shared, mut expected) = (start, start);
         for (report, protected) in sequence {
@@ -534,8 +635,8 @@ mod shared_rects {
     }
     #[test]
     fn a_report_is_remembered_so_a_repaint_without_one_keeps_the_last_shape() {
-        let mut state = ((288, 32), Report { w: 288, h: 32, settled: true });
-        let first = shape_rects(&mut state, Some(Report { w: 440, h: 32, settled: true }), W, false);
+        let mut state = ((40, 32), Report { w: 40, h: 32, settled: true });
+        let first = shape_rects(&mut state, Some(Report { w: 504, h: 460, settled: true }), W, false);
         assert_eq!(shape_rects(&mut state, None, W, false), first);
     }
 }
@@ -566,14 +667,15 @@ mod shifted_rects {
     fn a_transition_union_is_moved_whole_and_clipped_to_the_window() {
         let union = vec![(100, 0, 552, 200)];
         assert_eq!(shifted(union.clone(), -200, W), vec![(0, 0, 452, 200)], "clipped at the left");
-        assert_eq!(shifted(union.clone(), 200, W), vec![(300, 0, 452, 200)], "clipped at the right");
+        assert_eq!(shifted(union.clone(), 200, W), vec![(300, 0, W.0 - 300, 200)], "clipped at the right");
         assert_eq!(shifted(vec![(0, 0, 40, 32)], -100, W), Vec::<(i32, i32, i32, i32)>::new(), "a rect fully outside is dropped");
     }
     #[test]
     fn a_window_with_no_width_keeps_the_rects_instead_of_dropping_them() {
         let disc = input_rects_anchored(disc(), W, false, false);
-        assert_eq!(shifted(disc.clone(), -356, (0, 340)), disc, "nothing to clip against: unshifted, never an empty click-through region");
-        assert_eq!(shifted(disc.clone(), -356, (-5, 340)), disc);
+        let side = (W.0 - 40) / 2;
+        assert_eq!(shifted(disc.clone(), -side, (0, W.1)), disc, "nothing to clip against: unshifted, never an empty click-through region");
+        assert_eq!(shifted(disc.clone(), -side, (-5, W.1)), disc);
     }
     #[test]
     fn a_bottom_anchored_folded_disc_takes_clicks_shifted_at_the_window_bottom() {
@@ -587,17 +689,19 @@ mod shifted_rects {
     }
     #[test]
     fn only_the_settled_disc_is_shifted_never_the_card() {
-        let card = Report { w: 720, h: 150, settled: true };
+        let card = Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_REST.1, settled: true };
+        let side = (W.0 - 40) / 2;
         let mut state = ((40, 32), disc());
         let centred = input_rects_anchored(card, W, false, false);
-        assert_eq!(shape_rects_shifted(&mut state, Some(card), W, false, false, -356), centred, "a stale shift never moves the open card");
+        assert_eq!(shape_rects_shifted(&mut state, Some(card), W, false, false, -side), centred, "a stale shift never moves the open card");
     }
     #[test]
     fn a_transition_takes_clicks_centred_and_shifted_whatever_the_shift_does_meanwhile() {
-        // folding from the card to a disc at the left edge: the host sets the shift (ensure_island_window) before the page settles
+        // folding from the rest canvas to a disc at the left edge: the host sets the shift (ensure_island_window) before the page settles
         let side = (W.0 - 40) / 2;
-        let moving = Report { w: 200, h: 80, settled: false };
-        let mut state = ((720, 150), Report { w: 720, h: 150, settled: true });
+        let moving = Report { w: 536, h: 476, settled: false };
+        let mut state = ((koda_island::geometry::CANVAS_REST.0, koda_island::geometry::CANVAS_REST.1),
+            Report { w: koda_island::geometry::CANVAS_REST.0, h: koda_island::geometry::CANVAS_REST.1, settled: true });
         let mut plain = state;
         let centred = shape_rects_anchored(&mut plain, Some(moving), W, false, false);
         let rects = shape_rects_shifted(&mut state, Some(moving), W, false, false, -side);

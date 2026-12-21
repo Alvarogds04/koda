@@ -13,14 +13,19 @@ const I = require('../frontend/settings-isla.js');
 const N = require('../frontend/island-nusa.js');
 
 // ---- pure model: the preview reuses the island's own scale ----
-for (const [size, w, k] of [['s', 1920, 0.85], ['m', 1920, 1], ['l', 1920, 1.25], ['auto', 1920, 1.1], ['auto', 2560, 1.25], ['auto', 1400, 1], ['l', 900, 1.2]]) {
+// K3-15 T10b (S15): island-nusa.js BASE_WINDOW_W is the ONE window, 792 wide (it was 752). Its correction bounds the scale by the
+// window's HEIGHT too, so the ceiling min(792/504, 580/540) = 580/540 (~1.0741) is what «l» and the wide-screen Auto now read: the
+// preview rounds it to two decimals (1.07) and every pin below follows that one rule.
+const CEILING = Math.round(N.sizeScale('l', 2560, 0) * 100) / 100; // 1.07 — 1.0741 rounded, read from the model itself
+for (const [size, w, k] of [['s', 1920, 0.85], ['m', 1920, 1], ['l', 1920, CEILING], ['auto', 1920, CEILING], ['auto', 2560, CEILING], ['auto', 1400, 1], ['l', 900, CEILING]]) {
   const p = I.preview(size, w);
   assert.equal(p.k, Math.round(N.sizeScale(size, w, 0) * 100) / 100, `${size}@${w} equals AbitoNusa.sizeScale`);
   assert.equal(p.k, k, `${size}@${w}`);
   assert.equal(p.width, Math.round(I.PREVIEW_BASE * p.k));
 }
+assert.equal(CEILING, 1.07, 'the canvas ceiling is 580/540 = 1.0741, rounded to 1.07 in the preview');
 assert.equal(I.preview('s', 1920).caption, 'S · ×0.85');
-assert.equal(I.preview('auto', 2560).caption, 'Auto · ×1.25 en esta pantalla');
+assert.equal(I.preview('auto', 2560).caption, 'Auto · ×1.07 en esta pantalla');
 for (const bad of ['', 'xl', null, undefined, 3, '__proto__', {}]) assert.equal(I.preview(bad, 1920).id, 'auto', `foreign ${String(bad)} reads as Auto`);
 assert.ok(I.preview('s', 1920).width < I.preview('m', 1920).width && I.preview('m', 1920).width < I.preview('l', 1920).width);
 assert.deepEqual([...I.IDS], N.SIZES.map(s => s.id), 'same closed set as the island and prefs.rs');
@@ -145,10 +150,10 @@ assert.deepEqual([...I.IDS], N.SIZES.map(s => s.id), 'same closed set as the isl
   calls.length = 0; seg('l').fire('click', false); await tick(); assert.deepEqual(calls, [], 'a synthetic click never changes the size');
   seg('m').fire('click'); await tick(); assert.deepEqual(calls, [], 'the same size sends nothing');
   seg('l').fire('click'); await tick(); assert.deepEqual(calls, [['prefs_action', { action: 'set_island_size', island_size: 'l' }]]);
-  assert.deepEqual(checked(), ['island-size-l']); assert.equal(by('isla-preview-caption').textContent, 'L · ×1.25'); assert.ok(text(page).includes('Tamaño de la isla guardado.'));
+  assert.deepEqual(checked(), ['island-size-l']); assert.equal(by('isla-preview-caption').textContent, 'L · ×1.07'); assert.ok(text(page).includes('Tamaño de la isla guardado.'));
   failSize = true; calls.length = 0; seg('s').fire('click'); await tick(); failSize = false;
   assert.deepEqual(checked(), ['island-size-l'], 'a failed save keeps the previous size'); assert.ok(text(page).includes('No se pudo guardar. El tamaño sigue sin cambios'));
-  seg('auto').fire('click'); await tick(); assert.equal(by('isla-preview-caption').textContent, 'Auto · ×1.1 en esta pantalla');
+  seg('auto').fire('click'); await tick(); assert.equal(by('isla-preview-caption').textContent, 'Auto · ×1.07 en esta pantalla');
 
   // the rail follows the vendor: another page selected -> ours drops .on and the page is disposed
   vendor[1].className = 'hub-item on'; rail.cb();
@@ -175,8 +180,8 @@ assert.deepEqual([...I.IDS], N.SIZES.map(s => s.id), 'same closed set as the isl
   for (const f of ['settings-isla.js', 'settings-isla-mount.js']) { const src = read(`frontend/${f}`); assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|setAttribute\('style'/.test(src), `${f}: no HTML injection`); }
   assert.ok(/setProperty\('--k'/.test(read('frontend/settings-isla-mount.js')));
   assert.ok(/isla-notch/.test(read('frontend/settings-nusa.css')) && !/url\(\s*['"]?https?:/.test(read('frontend/settings-nusa.css')));
-  // S3 (04 ajustes 1): the preview is the floating CARD — r26 on all four corners at the same 1/5 scale as its box, hairline, centred.
-  // It used to hang from the top as the retired notch (r0 0 14 14, margin -8).
+  // K3-15 T10b (S15): the preview is the CANVAS card — 504x460 r20 — at the same 1/5 scale as before, so 100.8 x 92 r4. It replaced the
+  // 720x150 r26 notch (144 x 30 r5.2). The stage grows with the card instead of clipping it, and it is still centred with a hairline.
   {
     const css = read('frontend/settings-nusa.css').replace(/\/\*[\s\S]*?\*\//g, '');
     const decls = sel => {
@@ -189,9 +194,11 @@ assert.deepEqual([...I.IDS], N.SIZES.map(s => s.id), 'same closed set as the isl
     };
     const stage = decls('body.hub-window .isla-stage'), card = decls('body.hub-window .isla-notch');
     assert.equal(stage['align-items'], 'center', 'the card floats in the middle of the box, not at its top');
+    assert.equal(stage.height, 'auto', 'the stage grows with the canvas card instead of clipping it (a 92px card in a 64px box)');
     assert.equal(card['margin-top'], '0', 'nothing hangs from the stage top any more');
-    assert.equal(card.height, 'calc(var(--k) * 30px)', '150/5 = 30: the card drawn at 1/5');
-    assert.equal(card['border-radius'], 'calc(var(--k) * 5.2px)', 'r26/5 = 5.2 on ALL four corners');
+    assert.equal(card.width, 'calc(var(--k) * 100.8px)', '504/5 = 100.8: the canvas card drawn at 1/5');
+    assert.equal(card.height, 'calc(var(--k) * 92px)', '460/5 = 92: the canvas card drawn at 1/5');
+    assert.equal(card['border-radius'], 'calc(var(--k) * 4px)', 'r20/5 = 4 on ALL four corners');
     assert.match(card['box-shadow'], /0 0 0 1px var\(--win-line\)/, 'the hairline');
   }
   assert.equal(require('../frontend/settings-nusa.js').pageVoice('isla').phrase, require('../frontend/settings-nusa.js').pageVoice('island').phrase, 'the Isla rail id has its own Koda phrase');

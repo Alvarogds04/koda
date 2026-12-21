@@ -31,14 +31,18 @@ pub const STRUCTURED_FRAME_BYTES: usize = 16384;
 /// Most questions in one questionnaire frame; it occupies ONE queue slot.
 pub const MAX_FORM_ITEMS: usize = 4;
 /// The `questions_ready` line for the capabilities the receiver grants. Legacy combinations are the
-/// exact constants above; key order is `busyReason` then `structured`.
-pub fn questions_ready_line(busy_reason: bool, structured: bool) -> Vec<u8> {
-    match (busy_reason, structured) {
-        (false, false) => QUESTIONS_READY_LINE.to_vec(),
-        (true, false) => QUESTIONS_BUSY_REASON_READY_LINE.to_vec(),
-        (false, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"structured\":1}\n".to_vec(),
-        (true, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1}\n".to_vec(),
-    }
+/// exact constants above; key order is `busyReason`, `structured` then the opt-in `cwd` (AVISOS-03 T7).
+pub fn questions_ready_line(busy_reason: bool, structured: bool, cwd: bool) -> Vec<u8> {
+    let base: &[u8] = match (busy_reason, structured) {
+        (false, false) => QUESTIONS_READY_LINE,
+        (true, false) => QUESTIONS_BUSY_REASON_READY_LINE,
+        (false, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"structured\":1}\n",
+        (true, true) => b"{\"v\":1,\"type\":\"questions_ready\",\"questionVersion\":1,\"busyReason\":1,\"structured\":1}\n",
+    };
+    if !cwd { return base.to_vec(); }
+    let mut line = base[..base.len() - 2].to_vec(); // drop `}\n`
+    line.extend_from_slice(b",\"cwd\":true}\n");
+    line
 }
 /// Text limits by negotiated mode (characters; the frame cap bounds bytes on top of these).
 struct Limits { text: usize, label: usize, desc: usize, header: usize, free: usize, frame: usize }
@@ -124,6 +128,9 @@ pub struct Question {
     agent: String,
     /// OPTIONAL display name of the asking session's project (S3); never an identity.
     project_name: Option<String>,
+    /// AVISOS-03 T7: OPTIONAL local session folder (absolute, bounded, no control characters); host-only, never
+    /// serialized to the page (the page only learns `folder_open` from the pending view).
+    cwd: Option<String>,
     /// The connection negotiated `structured:1`: larger limits and frame cap apply to this question.
     structured: bool,
     /// The human may pick several options (answer: a list of offered values).
@@ -156,6 +163,8 @@ impl Question {
     pub fn free_text_max(&self) -> usize { limits(self.structured).free }
     /// The asking session's project name, when the producer sent a valid one.
     pub fn project_name(&self) -> Option<&str> { self.project_name.as_deref() }
+    /// The asking session's local folder, when the producer sent a valid one (host-only).
+    pub fn cwd(&self) -> Option<&str> { self.cwd.as_deref() }
     /// The wire identity of the asking agent (`pi` by default).
     pub fn agent(&self) -> &str { &self.agent }
     /// The human-facing name: the four known agents have their proper spelling, any other
@@ -187,7 +196,7 @@ impl Resolved {
     pub fn status(&self) -> ResolutionStatus { self.status }
 }
 pub enum Inbound {
-    Hello, HelloBusyReason, HelloStructured { busy_reason: bool }, Question(Question), Cancel(Cancel), AnswerRejected(AnswerRejected), Resolved(Resolved),
+    Hello { busy_reason: bool, structured: bool, cwd: bool }, Question(Question), Cancel(Cancel), AnswerRejected(AnswerRejected), Resolved(Resolved),
 }
 
 // No flatten/Value intermediate: serde's struct visitor rejects duplicates,
@@ -204,6 +213,9 @@ enum Wire {
         /// Capability level 1, exact like `busyReason`: absent or the integer 1.
         #[serde(default, deserialize_with = "busy_reason_capability")]
         structured: bool,
+        /// AVISOS-03 T7: accepts the optional `cwd` (exact 1, like `structured`); the reply grants `"cwd":true`.
+        #[serde(default, deserialize_with = "busy_reason_capability")]
+        cwd: bool,
     },
     #[serde(rename = "question")]
     Question {
@@ -216,6 +228,8 @@ enum Wire {
         #[serde(default, deserialize_with = "present_string")] agent: Option<String>,
         /// OPTIONAL (S3): display name of the project, same grammar as `settled` (`project_name_ok`).
         #[serde(default, rename = "projectName", deserialize_with = "present_string")] project_name: Option<String>,
+        /// OPTIONAL (AVISOS-03 T7): the local session folder, validated by `protocol::cwd_ok`.
+        #[serde(default, rename = "cwd", deserialize_with = "present_string")] cwd: Option<String>,
         /// STRUCTURED only: several options may be chosen.
         #[serde(default, rename = "multiSelect", deserialize_with = "present::<_, bool>")] multi_select: Option<bool>,
         /// STRUCTURED only: a questionnaire of 1-4 questions in one frame.
@@ -267,13 +281,12 @@ pub fn decode_with(body: &[u8], identity: &Identity, now: u64, structured: bool)
     if body.len() > limits(structured).frame { return Err(Error::FrameTooLarge); }
     let wire: Wire = serde_json::from_slice(body).map_err(|_| Error::InvalidFrame)?;
     let (v, version, base, inbound) = match wire {
-        Wire::Hello { v, question_version, project, session_id, at, busy_reason, structured: wants } => {
+        Wire::Hello { v, question_version, project, session_id, at, busy_reason, structured: wants, cwd } => {
             (v, question_version, Base { project, session_id, at },
-             if wants { Inbound::HelloStructured { busy_reason } }
-             else if busy_reason { Inbound::HelloBusyReason } else { Inbound::Hello })
+             Inbound::Hello { busy_reason, structured: wants, cwd })
         }
         Wire::Question { v, question_version, project, session_id, at, id, kind, text,
-                         options, allow_free_text, expires_at, agent, project_name, multi_select, questions } => {
+                         options, allow_free_text, expires_at, agent, project_name, cwd, multi_select, questions } => {
             if !structured && (multi_select.is_some() || questions.is_some()) { return Err(Error::InvalidSchema); }
             let base = Base { project, session_id, at };
             let agent = match agent {
@@ -284,10 +297,13 @@ pub fn decode_with(body: &[u8], identity: &Identity, now: u64, structured: bool)
             if project_name.as_deref().is_some_and(|n| !crate::protocol::project_name_ok(n)) {
                 return Err(Error::InvalidQuestion);
             }
+            if cwd.as_deref().is_some_and(|c| !crate::protocol::cwd_ok(c)) {
+                return Err(Error::InvalidQuestion);
+            }
             let form = questions.map(|items| items.into_iter().map(|i| Item {
                 header: i.header, text: i.text, options: i.options, multi_select: i.multi_select, allow_free_text: i.allow_free_text,
             }).collect());
-            let question = Question { base: base.clone(), id, kind, text, options, allow_free_text, expires_at, agent, project_name,
+            let question = Question { base: base.clone(), id, kind, text, options, allow_free_text, expires_at, agent, project_name, cwd,
                 structured, multi_select: multi_select.unwrap_or(false), form };
             validate_question(&question, now)?;
             (v, question_version, base, Inbound::Question(question))

@@ -17,13 +17,13 @@ const test = (name, fn) => {
 
 test('Ajustes: bundled_runtime_invalid reads «Instalación dañada» with the exact reinstall sentence, no install advice', () => {
   assert.deepEqual(S.connectionView(state('bundled_runtime_invalid')),
-    { kind: 'no_daemon', word: 'Instalación dañada', icon: 'plug-off', tone: 'faint', aria: `Instalación dañada: ${SENTENCE}` });
+    { kind: 'no_daemon', word: 'Instalación dañada', icon: 'plug-off', tone: 'faint', cause: SENTENCE, aria: `Instalación dañada: ${SENTENCE}` });
 });
 test('Ajustes: node_missing, pi_missing (Koda\'s own engine, no npm advice) and a plain no_daemon keep their own words', () => {
   assert.deepEqual(S.connectionView(state('node_missing')),
-    { kind: 'no_daemon', word: 'Falta Node.js', icon: 'plug-off', tone: 'faint', aria: 'Falta Node.js: instalalo desde nodejs.org.' });
+    { kind: 'no_daemon', word: 'Falta Node.js', icon: 'plug-off', tone: 'faint', cause: 'instalalo desde nodejs.org.', aria: 'Falta Node.js: instalalo desde nodejs.org.' });
   assert.deepEqual(S.connectionView(state('pi_missing')),
-    { kind: 'no_daemon', word: 'Falta el motor de Koda', icon: 'plug-off', tone: 'faint', aria: 'Falta el motor de Koda: La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda.' });
+    { kind: 'no_daemon', word: 'Falta el motor de Koda', icon: 'plug-off', tone: 'faint', cause: 'La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda.', aria: 'Falta el motor de Koda: La instalación de Koda está incompleta: falta el motor propio de Koda; volvé a instalar Koda.' });
   assert.equal(S.connectionView(state(null)).word, 'Sin motor');
   assert.equal(S.connectionView({ connection: 'lost', last_error: { code: 'bundled_runtime_invalid' } }).word, 'Motor caído', 'only a no_daemon start failure is a broken install');
   assert.equal(S.connectionView({ connection: 'connected', last_error: { code: 'bundled_runtime_invalid' } }), null);

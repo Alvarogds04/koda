@@ -68,10 +68,10 @@ async function descBackgrounds(page) {
   const scenarios = [
     ['permission', { question: 'approvalPi' }],
     ['question', { question: 'plain' }],
-    ['question multi', { question: 'multi', windowCap: 340 }],
-    ['question form', { question: 'form', windowCap: 340 }],
-    ['question multi picked', { question: 'multi', windowCap: 340, pick: true }], // «Hecho» enabled: its face must pass too
-    ['question form picked', { question: 'form', windowCap: 340, pick: true }], // «Siguiente» enabled
+    ['question multi', { question: 'multi', windowCap: 580 }],
+    ['question form', { question: 'form', windowCap: 580 }],
+    ['question multi picked', { question: 'multi', windowCap: 580, pick: true }], // «Hecho» enabled: its face must pass too
+    ['question form picked', { question: 'form', windowCap: 580, pick: true }], // «Siguiente» enabled
     ['finished', { finishedCard: 'pi', sessions: [], quick: true }],
     ['engine band', { engine: 'down' }],
   ];

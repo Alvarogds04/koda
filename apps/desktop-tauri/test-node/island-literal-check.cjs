@@ -32,9 +32,10 @@ test('Coucou palette tokens (style.css :root) are defined with the reference val
     assert.equal(root[k], v, k);
 });
 
-test('header: 720x34 at y=8, tabs left (30x22 r11 visual), settings right; tabs pitch 35', () => {
+test('header: the canvas body at y=8 (10px of air each side), tabs left (30x22 r11 visual), settings right; tabs pitch 35', () => {
   const h = decls('#island-header');
-  assert.equal(h.top, '8px'); assert.equal(h.width, '720px'); assert.equal(h.height, '34px');
+  // K3-15 T10b (S15): Coucou's 720px shell is the 504px canvas' body now — left/right 10px instead of a fixed 720 width
+  assert.equal(h.top, '8px'); assert.equal(h.left, '10px'); assert.equal(h.right, '10px'); assert.equal(h.width, 'auto'); assert.equal(h.height, '34px');
   assert.equal(h['flex-direction'], 'row'); assert.equal(h['justify-content'], 'space-between');
   const v = decls('#island-header .tab::after, #island-header .hdr-action::after');
   assert.equal(v.inset, '11px 7px', '44x44 hit -> 30x22 visual');
@@ -51,6 +52,10 @@ test('overview (A+E): row at y=42 of 132px; main card 518 (status 108 + centre 4
   const o = decls('#overview-view');
   assert.equal(o.top, '42px'); assert.equal(o.height, '132px'); assert.equal(o.width, '700px');
   assert.equal(o.left, 'calc(50% - 350px)');
+  // K3-15 T10b (S15): that 700px shell is Coucou's own; the canvas pins every card body to the 504px card at runtime (island-nusa.css)
+  const nusa = fs.readFileSync(path.join(dir, 'island-nusa.css'), 'utf8');
+  assert.match(nusa, /#capsule\[data-phase="expanded"\] :is\(#question, #permission, #engine-band, #overview-view, #notices\) \{ left: 10px; right: 10px; width: auto; \}/,
+    'the canvas overrides the vendor shell: every card body spans the card, 10px of air each side');
   assert.equal(decls('.card-left').width, '518px');
   assert.equal(decls('#blobs').left, 'calc(50% + 176px)');
   assert.equal(decls('#blobs').width, '174px');

@@ -135,8 +135,8 @@ fn number(output: &str, label: &str) -> i32 {
         .expect("xwininfo numeric field")
 }
 
-// The native contract is LOGICAL: one 672x340 window for compact, overview and chat.
-// Physical scale varies between sessions: real GTK/Tauri factors 2 and 1
+// The native contract is LOGICAL (AVISOS-03 T6, S4): one default 792x580 window for compact, overview and chat,
+// user-resizable with a native 760x460 floor. Physical scale varies between sessions: real GTK/Tauri factors 2 and 1
 // were observed, without attributing the difference to an environment cause.
 // Use this run's SDK scale, never fixed physical dimensions. NOAUDIT is a
 // separate observer-off check whose factor must come from the same environment's
@@ -395,9 +395,10 @@ fn normal_compact_matches_actual_runtime_scale() {
     } else {
         row["tauri_scale"].as_f64().expect("actual Tauri scale")
     };
+    let (island_w, island_h) = koda_island::geometry::ISLAND_WINDOW;
     let expected = [
-        (304.0 * scale).round() as i32,
-        (44.0 * scale).round() as i32,
+        (f64::from(island_w) * scale).round() as i32,
+        (f64::from(island_h) * scale).round() as i32,
     ];
     let report = json!({"pid": pid, "window": id, "endpoint_bytes": endpoint_bytes,
         "actual": actual, "position": position, "expected": expected,
@@ -424,11 +425,11 @@ fn normal_compact_matches_actual_runtime_scale() {
             json!(socket_identity.expect("own private UDS"))
         );
         for (generation, view, logical) in [
-            (0, "compact", (304, 44)),
-            (1, "overview", (672, 176)),
-            (2, "chat", (672, 256)), // #309/#480: the chat island, as wide as the overview; its height follows the work area (1048 logical here)
-            (3, "overview", (672, 176)),
-            (4, "compact", (304, 44)),
+            (0, "compact", (island_w, island_h)),
+            (1, "overview", (island_w, island_h)),
+            (2, "chat", (island_w, island_h)), // K3-15 T10a: one native window for every view; the canvas card fits inside
+            (3, "overview", (island_w, island_h)),
+            (4, "compact", (island_w, island_h)),
         ] {
             let scene = rows
                 .iter()
@@ -443,11 +444,16 @@ fn normal_compact_matches_actual_runtime_scale() {
             assert_eq!(scene["tauri_inner"], json!(size));
             assert_eq!(scene["x11"][3], size[0]);
             assert_eq!(scene["x11"][4], size[1]);
+            let min = koda_island::geometry::MIN_WINDOW;
             assert_eq!(
                 scene["widgets"][0]["request"],
-                json!([logical.0, logical.1])
+                json!([min.0, min.1]),
+                "S4: the GTK size request is the 760x460 native floor, never the requested size"
             );
-            assert_eq!(scene["resizable"], false);
+            assert_eq!(
+                scene["resizable"], true,
+                "S4: the native island window is user-resizable"
+            );
             assert!(
                 samples
                     .iter()
@@ -462,6 +468,6 @@ fn normal_compact_matches_actual_runtime_scale() {
     assert!(!endpoint.parent().unwrap().exists(), "own leaf cleanup");
     assert_eq!(
         actual, expected,
-        "NORMAL compact native contract: logical 304x44 * actual runtime scale"
+        "NORMAL compact native contract: logical 792x580 * actual runtime scale"
     );
 }

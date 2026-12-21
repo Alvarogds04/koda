@@ -578,23 +578,28 @@ unmodified. (The adapter's own opt-in loader would only accept the legacy
 `.runtime` or the Preview's root; the harness passes the runtime explicitly,
 which is what a Pi session wiring would do through `KODA_DESKTOP_SOCKET`.)
 
-### AC-08 — the legacy QP/1 question lane is OFF by default (one reversible switch)
+### AC-08 — the QP/1 question lane is ON by default (one reversible opt-out)
 
-AC-08 (S2, S6; human decision, 21 Nov): Koda answers agent requests through
-**jesscore**, so the OLD engine path is **disabled, not deleted**. The switch
+AC-08 (S2, S6; human decision, 21 Nov) disabled the QP/1 question lane, not
+deleted it. **AVISOS-03 T5 (S3, S1) flipped the HOST default back to ON** so
+producers (`apps/desktop-gs`, `apps/desktop-pi`, the `desktop-harness` hooks)
+get `questions_ready` and can ask/answer through the island. The switch
 `KODA_LEGACY_AGENT_REQUESTS` decides the QP/1 question lane inside the receiver
-(`TransportOptions::legacy_questions`, default `false`):
+(host: `legacy_agent_requests_enabled()` → `TransportOptions::legacy_questions`):
 
-- **Off (default).** A `questions_hello` is never decoded and is refused
-exactly like an unsubscribed question — no `questions_ready`, connection
-closed. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on the
-same socket is untouched, so notices keep working. The frontend needs no switch
-of its own: with no question ever admitted there is no pending card, no toast
-and no tray indicator to change.
-- **`KODA_LEGACY_AGENT_REQUESTS=1`.** The QP/1 handshake and question admission
-come back exactly as they were. Only the exact value `1` turns them on; unset,
-empty, `0` or `true` are off. At startup the binary prints one line saying the
-legacy path is off and how to re-enable it.
+- **On (default).** `questions_hello` is answered with `questions_ready`, the
+connection is marked question-ready and a question is admitted. Unset, empty,
+`1`, `true`, `false` and every value other than the exact `0` are ON.
+- **`KODA_LEGACY_AGENT_REQUESTS=0` (exact value).** A `questions_hello` is never
+decoded and is refused exactly like an unsubscribed question — no
+`questions_ready`, connection closed — so the producer keeps its own terminal
+prompt. At startup the binary prints one line saying the lane is off and naming
+that opt-out. The v1 notice lane (`hello` → `ready` → `settled`/`attention`) on
+the same socket is untouched either way, so notices keep working.
+- **Library default unchanged.** `TransportOptions::new` keeps
+`legacy_questions: false` (explicit opt-in for tests and embedders); the host
+binary passes the switch result, so the shipped host is ON and the receiver
+suite keeps testing both sides of the gate.
 
 **K3-09 M6b-1 — Koda no longer publishes `<runtime>/endpoint.json`.** The
 legacy handoff that installed hooks and producers read to discover the island's
@@ -605,10 +610,12 @@ that file):
 - **The engine is the only publisher** of agent-notice endpoints now, so Koda
 never competes for `endpoint.json` and there is no standby watcher any more
 (the publication that produced a `Standby` outcome no longer exists).
-- **Hooks that are already installed keep behaving exactly as they do today:**
-with the legacy switch off — the shipped state — they find no endpoint and exit
-`0` silently, leaving the agent on its own terminal prompt. Nothing is
-uninstalled and nothing on disk is touched.
+- **Installed hooks still need an endpoint.** Koda publishes no
+`endpoint.json` whichever value the switch has; a hook that only reads that
+file finds none and exits `0` silently, leaving the agent on its own terminal
+prompt. A producer with an explicit `KODA_DESKTOP_SOCKET` (tests, live kits)
+reaches the receiver, where the lane is ON by default since AVISOS-03 T5.
+Nothing is uninstalled and nothing on disk is touched.
 - **Honest next step:** reinstalling those hooks through the engine is a later
 unit (M6b-2), and the QP/1 question lane itself is removed in M7. Until then
 the lane above keeps working behind its switch.
@@ -620,8 +627,9 @@ this change.
 
 Human decision (22 Nov, carried from jesscore): Koda stops installing and
 managing `~/.pi/agent/extensions/koda-island` (and retiring a 0.1
-`abito-island`). **Retired, not deleted**, exactly like the switch above — one
-variable, `KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1`:
+`abito-island`). **Retired, not deleted**, in the same reversible shape as the
+switch above but with its OWN exact-`1` rule: one variable,
+`KODA_LEGACY_PI_EXTENSION`, ON only for the exact value `1`:
 
 - **Off (default).** `koda-hook install pi` answers the closed code
   `legacy_pi_extension_off` and produces **no plan**, so no plan hash exists and
@@ -663,11 +671,13 @@ default refusal at unit level: what remains then is the Rust suites above and
 the Windows smoke step, which still exercises the installer with the switch set
 to `1`; that step is UNVERIFIED on Windows from here.
 
-Tests: `tests/transport_receiver.rs` covers the default refusal, the untouched
-notice lane and the explicit opt-in; `src/handoff_tests.rs` covers the switch
-values and the publish decision. The QP/1 suites (`question_receiver`,
-`question_producer`, the QP cases in `transport_receiver`) opt in with
-`.legacy_questions(true)` so the legacy lane keeps its own coverage.
+Tests: `tests/transport_receiver.rs` covers the default admission (env unset),
+the exact-`0` refusal, `1` and every other value staying ON, the untouched
+notice lane and the library's explicit `.legacy_questions(true)` opt-in;
+`src/chathost_tests.rs` covers the switch values and pins the host wiring. The
+QP/1 suites (`question_receiver`, `question_producer`, the QP cases in
+`transport_receiver`) opt in with `.legacy_questions(true)` so the legacy lane
+keeps its own coverage.
 
 ## What M3 proves (and what it does not)
 
@@ -1843,7 +1853,8 @@ removes exactly our files and the entry. Tests: `test-node/install-check.cjs`
   packages).
 ## #368 / F099 — closed, gated focus of terminal / agent session / editor
 
-- **One command, closed enum:** `focus_host` accepts exactly `{"target": "terminal" | "session" | "editor"}`. The payload never carries a command, a path or a window id, so a caller can only ask for a class of window the closed allowlists already accept (`src/focushost.rs`: `TERMINAL_CLASSES`, `EDITOR_CLASSES`, boundary-exact match — `codesign` never matches `code`).
+- **One command, closed enum:** `focus_host` accepts exactly `{"target": "terminal" | "session" | "editor" | "gentle-shell"}`. The payload never carries a command, a path or a window id, so a caller can only ask for a class of window the closed allowlists already accept (`src/focushost.rs`: `TERMINAL_CLASSES`, `EDITOR_CLASSES`, boundary-exact match — `codesign` never matches `code`).
+- **AVISOS-03 T7 — `gentle-shell` opens the PROJECT FOLDER, never a session id:** Gentle Shell Desktop cannot open a session by id (RESULT.md §5), so `{"target": "gentle-shell", "origin": "pending" | "notice", "id": "<live uuid>"}` launches `gentle-shell-gpui <folder>` (the CLI's FOLDER argument, no shell, one argv item) on the session's folder. The page supplies no path: the folder comes from the host's own record of the id (`transport::cwd_for`), carried on the optional QP/1 `cwd` field (attention and question frames: absolute, ≤2048 bytes, no control characters, refused otherwise); the snapshots publish only `folderOpen`/`folder_open`, never the path. Before any launch the path is re-validated (absolute, existing directory, no control characters) and a detached, reaped child is spawned best-effort, logging one redacted line (`island: gentle-shell folder open: spawned|unknown_folder|folder_gone|no_app|failed`). Unknown folder, missing app or a failed spawn answer a public Spanish reason and open nothing; `KODA_GENTLE_SHELL_DESKTOP` names a different executable as an ABSOLUTE path to an existing file (tests use a fake script that records argv); a bare name or relative path in the override is refused (spawns nothing, answers the missing-app reason, logs `no_app`), and the fixed `gentle-shell-gpui` name is resolved from every PATH entry (a relative entry is resolved against the host's current directory to an absolute path) and spawned by that absolute path, so `Command::new` never searches PATH. Linux first: `gentle-shell-gpui` on PATH; Windows/macOS are UNVERIFIED.
 - **Gate order mirrors `open_chat_url`:** sender → payload validation → rate limiter → effect. A rejected call returns a public Spanish reason, spends no rate budget and reaches no effect.
 - **`session` semantics:** an agent-session window is a terminal-class window whose title carries the standalone agent tokens `pi` / `herdr` (token match: `pip install` is NOT a session window). A plain `terminal` ask accepts any terminal-class window; `editor` wins even when the title mentions the agent.
 - **Resolution is wmctrl/xdotool-FREE:** `_NET_CLIENT_LIST_STACKING` + `WM_CLASS` + `_NET_WM_NAME` over the existing x11rb dependency; the TOPMOST match is focused with the EWMH `_NET_ACTIVE_WINDOW` client message (`set_input_focus` fallback). No process is spawned with a caller-influenced argument. On GNOME/Wayland this sees XWayland windows only; a native-Wayland window that is not found is an honest per-target Spanish reason ("No encontré una ventana de terminal/sesión de agente/editor abierta."), never a guess; a connect or activation failure is the platform reason.
@@ -2703,3 +2714,27 @@ the UI sends these asks.
   are `cargo check` only, **UNVERIFIED**. A key pressed with the focus on the page body answers the card (that is the notification
   layer's rule) but is not *on* a control, so this fold treats it as engagement and the island stays open: fail-safe, and the focus
   rules put «Rechazar» or the row itself under the keyboard anyway.
+
+## AVISOS-03 T6 — the native island window is resizable with a 760×460 floor (S4, L10)
+
+- **Contract.** `tauri.conf.json` declares `resizable: true`, `minWidth: 760`, `minHeight: 460`; `geometry::MIN_WINDOW`
+  is the same `(760, 460)` logical floor (pinned by test-node and by geometry unit tests). The default window is still
+  `geometry::ISLAND_WINDOW` (792×580); the compact disc (40×32), the 504×460 rest card and every drawn canvas card
+  size are unchanged.
+- **Native enforcement.** Linux calls `gtk.set_size_request` with the 760×460 floor (instead of pinning the requested
+  size) and `nativewindow::set_min_size` installs it at setup; other targets call Tauri's `set_min_size` with the
+  equivalent physical floor (`cargo check` only, UNVERIFIED at runtime on Windows/macOS).
+- **The funnel only grows (never infers who resized).** There is no `Resized` event classification, no remembered
+  user size and no pending host-request queue: a `Resized` event is only a redraw/sample trigger. On every placement
+  `ensure_island_window` reads the native window's CURRENT size and the size the view NEEDS (default `ISLAND_WINDOW`
+  792×580, or the taller height of a long question) and asks `geometry::grow_only_window_size` for the per-axis
+  maximum, never below the 760×460 floor and never above the work area. It then only `set_size`s when the window is
+  not already that size, and keeps placing/anchoring as before: the page and the GDK input region stay centred (and
+  top-anchored) inside whatever window the OS really gives.
+- **The honest rule about shrinking.** A window the human ENLARGES is kept forever (never shrunk back to 792×580).
+  A window the human SHRINKS below what the resting view needs (792×580, the 760×540 max canvas plus its air) is grown
+  back to that envelope on the next placement; only the native floor (760×460) is below it, so a 760×460 window
+  settles at 792×580 again. Shrinking below the 760×540 canvas is therefore not preserved by the host: while the
+  window is smaller the OS clips the card, which is the human's choice until the next placement grows it back.
+- **UNVERIFIED.** Real Wayland/X11 window drag-resize behaviour, Windows and macOS runtime: no live window was
+  touched in this unit; only the pure geometry, source/conf pins and the existing node checks ran.

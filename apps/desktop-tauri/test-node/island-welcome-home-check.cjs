@@ -1,6 +1,7 @@
 'use strict';
 /* welcome-home (odd/tasks/welcome-home.md S1-S8): the Inicio is Koda alone, centred, with «Koda · en reposo» under it and five icon
-   buttons below. No ask field. Real layout, notch height unchanged (150). Each icon is clicked FOR REAL and its outcome is measured.
+   buttons below. No ask field. Real layout, and the notch IS the canvas (K3-15 T10b, S15: 504x460; the old 150 is gone). Each icon is
+   clicked FOR REAL and its outcome is measured.
    16-nov (human, on his screen): the engine band («Sin motor», «Sin cuenta») is NOT shown in the Inicio (it confuses a new user: it belongs to the
    conversations), the dock has no icon that repeats a header disc (Hoy and Ajustes are in the header), and Koda is not stuck in the error pose. */
 const assert = require('node:assert/strict');
@@ -24,16 +25,16 @@ const DOCK = [['Conversar con Koda'], ['Agentes'], ['Avisos']];
     });
     assert.equal(m.field, 0, 'S4: no ask field in the Inicio');
     assert.ok(m.sub.includes('Koda · en reposo'), 'S3: the real state text stays: ' + JSON.stringify(m.sub));
-    assert.equal(m.notch.h, 150, 'S5: the notch stays 150');
-    // the engine band is a conversation matter: with no account it must not appear on the welcome, and the island stays 150 (it used to grow to 186)
+    assert.equal(m.notch.h, 460, 'S5: the notch is the canvas (504x460, K3-15 T10b)');
+    // the engine band is a conversation matter: with no account it must not appear on the welcome, and the island stays the canvas (it used to grow to 186)
     assert.ok(m.band && m.band.display === 'none', 'the engine band is not shown in the Inicio: ' + JSON.stringify(m.band));
-    assert.equal(Math.round(m.island.h), 150, 'with no engine band the island stays 150, not 186: ' + m.island.h);
+    assert.equal(Math.round(m.island.h), 460, 'with no engine band the island stays the canvas 460, not a band growth: ' + m.island.h);
     assert.ok(!['error', 'asustado'].includes(m.kodaAnim), 'Koda is not stuck in the error pose on the welcome: ' + m.kodaAnim);
     // Hoy and Ajustes live in the header; the dock must not repeat them
     assert.ok(m.headerHoy && m.headerHoy.shown && m.headerAjustes && m.headerAjustes.shown, 'the header keeps its Hoy and Ajustes discs: ' + JSON.stringify([m.headerHoy, m.headerAjustes]));
     assert.ok(m.dock, 'S2: a dock of icon buttons exists'); if (!m.dock) throw new Error('no dock');
     assert.deepEqual(m.labels, DOCK.map(d => d[0]), 'S2: three buttons (Chat, Agentes, Avisos), real names, in order; Hoy and Ajustes are the header\'s');
-    assert.ok(m.dock.b <= m.notch.b - 4, `S5: the dock is inside the 150 notch ${JSON.stringify(m.dock)}`);
+    assert.ok(m.dock.b <= m.notch.b - 4, `S5: the dock is inside the notch ${JSON.stringify(m.dock)}`);
     assert.deepEqual([m.koda.w, m.koda.h], [64, 64], 'S5/S6: Koda stays x2 = 64');
     assert.ok(m.kodaIn, 'S6: Koda is still drawn inside #nusa-right');
     assert.ok(Math.abs((m.koda.l + m.koda.r) / 2 - (m.island.l + m.island.r) / 2) <= 3, `S1: Koda is centred ${JSON.stringify(m.koda)} vs ${JSON.stringify(m.island)}`);
@@ -47,7 +48,7 @@ const DOCK = [['Conversar con Koda'], ['Agentes'], ['Avisos']];
     await r.page.waitForTimeout(400);
     const tip = await r.page.evaluate(() => [...document.querySelectorAll('#nusa-panel .nusa-dock button')].map(b => { return +getComputedStyle(b, '::after').opacity; }));
     assert.deepEqual(tip.map(o => o > 0), [false, true, false], 'S2/S8: the label appears on the focused icon only');
-    const h2 = await r.page.evaluate(() => document.getElementById('nusa').getBoundingClientRect().height); assert.equal(h2, 150, 'focus does not grow the notch');
+    const h2 = await r.page.evaluate(() => document.getElementById('nusa').getBoundingClientRect().height); assert.equal(h2, 460, 'focus does not grow the notch');
     // Each icon must WORK, not merely fire: the destinations ignore a synthetic click (isTrusted), so this section makes REAL clicks and measures the
     // outcome with no spy and no preventDefault. The harness already records every host command in window.__allCalls.
     const st = () => r.page.evaluate(() => ({ tab: document.getElementById('nusa').dataset.tab, hoy: document.getElementById('capsule').dataset.hoy || null, inv: (window.__allCalls || []).map(c => c.cmd + ':' + (c.payload && c.payload.action)) }));
