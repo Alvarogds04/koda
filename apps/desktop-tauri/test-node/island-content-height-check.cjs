@@ -63,7 +63,33 @@ const checkFit = (name, m, max) => {
     assert.ok(clamped.islandH <= 240, `short work area: the card is clamped to ${clamped.islandH} <= 240`);
   } finally { await r.close(); }
 
-  // 5. a plain question also fits (no empty strip below Omitir)
+  // 5. a ceiling that changes (the work area grows or shrinks) refits the card even when the content is unchanged: a long question
+  //    fitted to a small ceiling grows into the room that appears, and shrinks back when it goes away
+  const g = await H.open({ question: 'approval', quick: true, screenH: 300 });
+  try {
+    const longCmd = Array.from({ length: 30 }, (_, i) => `echo line-${i} &&`).join('\n') + ' true';
+    await emitQuestion(g.page, approval(4, longCmd));
+    await g.page.waitForTimeout(700);
+    const small = await measure(g.page);
+    assert.equal(small.islandH, 272, `small work area: card fits the ceiling (got ${small.islandH})`);
+    await g.page.evaluate(() => {
+      Object.defineProperty(window.screen, 'availHeight', { configurable: true, get: () => 460 });
+      window.dispatchEvent(new Event('resize'));
+    });
+    await g.page.waitForTimeout(700);
+    const raised = await measure(g.page);
+    assert.equal(raised.islandH, 432, `raised work area: the card grows into the new ceiling (got ${raised.islandH})`);
+    assert.ok(raised.islandH > small.islandH, 'raising the ceiling grows the card without any content change');
+    await g.page.evaluate(() => {
+      Object.defineProperty(window.screen, 'availHeight', { configurable: true, get: () => 300 });
+      window.dispatchEvent(new Event('resize'));
+    });
+    await g.page.waitForTimeout(700);
+    const lowered = await measure(g.page);
+    assert.equal(lowered.islandH, small.islandH, `lowered work area: the card shrinks back to the ceiling (got ${lowered.islandH})`);
+  } finally { await g.close(); }
+
+  // 6. a plain question also fits (no empty strip below Omitir)
   const p = await H.open({ question: 'plain', quick: true });
   try {
     const m = await measure(p.page);

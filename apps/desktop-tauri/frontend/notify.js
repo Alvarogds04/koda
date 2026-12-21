@@ -631,6 +631,16 @@
     sizedKey = ''; // the body the page now draws is a different one: measure and fit again
     fitCard();
   });
+  // AVISOS-03 T13 (R3-001): the CEILING itself changes when the work area grows or shrinks. The drawn height (`data-card-h`) may stay
+  // the same (a long question fitted to the old smaller ceiling was scrolling), so react to an actual `data-card-max` change and
+  // refit: the card grows into the new room and shrinks back when it goes. island.js writes the attribute once per change, so this
+  // never feeds back into itself.
+  new MutationObserver(() => {
+    const state = capsule.dataset.question;
+    if (state !== 'pending' && state !== 'expired') return;
+    sizedKey = '';
+    fitCard();
+  }).observe(capsule, { attributes: true, attributeFilter: ['data-card-max'] });
   function fitCard() {
     const state = capsule.dataset.question;
     // HU-075: «Recibida» keeps the height the pending question had (no 255 -> 224 -> 150); the close below publishes the closed size once
