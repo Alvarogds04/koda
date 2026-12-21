@@ -403,6 +403,29 @@ connection; and a real Pi session connects to an island that started **after** P
 with a new endpoint under the same root. The earlier integration matrix above is unchanged and still headless
 host/wire evidence, not real-island-click evidence. No live provider turn, installed socket or screenshot was exercised.
 
+### AVISOS-03 T10 (S1, S8): Pi reaches the same island QP/1 question queue
+
+Gentle Desktop's Pi is an island source through the **existing** path — no new tool and no new code (`abito_ask` stays
+gone, K3-04): `test/island-source.test.cjs` runs the real producer adapter (`adapter.cjs`) and the real native-ask
+mapper (`native-ask.cjs`, both `ask_user_choice` and `ctx.ui.confirm`) against this package's isolated fake island
+(real AF_UNIX socket in an excluded `.test-*` dir, removed in teardown; no installed island, Pi session, model or real
+profile is touched) and pins the full lane in order:
+
+1. `hello` → `ready`, then `questions_hello` at Pi's shipped default level 3 (`questionVersion:1`, `busyReason:1`,
+   `structured:1`) → `questions_ready`; nothing is asked before the handshake finishes.
+2. Pi's own `ask_user_choice` emits ONE `question` frame in the common QP/1 shape (same key set as the Claude Code and
+   Codex sources) with `kind:"question"`, **`agent:"pi"`** and `projectName` (the cwd basename), options mapped to
+   `o1..o4`, and the 300 s deadline. The island's `answer` returns the exact native text to that Pi call and withdraws the
+   terminal dialog; Pi then sends `question_resolved {status:"answered"}` with the same id and **no answer text**.
+3. Pi's `ctx.ui.confirm` (its yes/no permission prompt, e.g. gentle-pi's guarded bash) emits `kind:"approval"`,
+   **`agent:"pi"`**, `Sí`/`No` as `yes`/`no`, and both answers (`yes` → `true`, `no` → `false`) return to the same
+   confirm call, each acknowledged by `question_resolved`.
+
+The island already shows that source: the QP/1 receiver accepts `agent`/`projectName` (`question.rs`,
+`agent_label("pi") == "Pi"`) and the Isla Consola shows «Pi pregunta» with the Pi mark (`notify-view.js`
+`askerName`/`askedBy`, `question-list-check.cjs`). **UNVERIFIED:** a real Gentle Desktop / Pi session against the live
+island (rendered card and trusted click), Windows and macOS.
+
 Next human verification, only on the new root: load this extension, have a Pi session call `ask_user_choice` (or trigger a `ctx.ui.confirm`), choose an option in the island, enter permitted text, click "Do not answer", wait for expiry, disconnect, and attempt a double click/second session. Verify Pi receives exactly the matching native result and the island shows the proper closure/rejection without altering permission cards.
 
 ## Lo que el humano debe decidir
