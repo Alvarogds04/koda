@@ -2643,7 +2643,19 @@ mod auto_close_tests {
         assert!(FOLD_GATE.try_lock().is_err(), "the fold cannot read while the ask fact is being published");
         release_tx.send(()).expect("release the publisher");
         held.join().expect("publisher thread");
-        assert!(FOLD_GATE.try_lock().is_ok(), "and it proceeds once the publisher is done");
+        // Wait for the gate instead of a one-shot try_lock: `chathost::tests::the_fact_moves_only_when_the_lane_does`
+        // takes this process-wide gate too, so the release can be followed by that test's lock. The invariant is that
+        // the fold PROCEEDS once the publisher is done; a poisoned gate still fails loudly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match FOLD_GATE.try_lock() {
+                Ok(_gate) => break,
+                Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(error) => panic!("and it proceeds once the publisher is done: {error:?}"),
+            }
+        }
         // …and both sides really use it: the publisher's set and the fold's read are under this one gate.
         for (file, fname) in [("chathost.rs", "fn note_ask_change"), ("main.rs", "fn dispatch_auto_close")] {
             let src = match file { "main.rs" => include_str!("main.rs"), _ => include_str!("chathost.rs") };
