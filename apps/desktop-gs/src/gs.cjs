@@ -66,8 +66,8 @@ function failureMessage(label, status, detail) {
 }
 
 class GsSource {
-  constructor({ web, handlers = {}, clock = REAL_CLOCK, log = () => {}, readTimeoutMs = READ_TIMEOUT_MS, backoffMs = BACKOFF_MS }) {
-    Object.assign(this, { web, handlers, clock, log, readTimeoutMs, backoffMs });
+  constructor({ web, handlers = {}, clock = REAL_CLOCK, log = () => {}, readTimeoutMs = READ_TIMEOUT_MS, backoffMs = BACKOFF_MS, refresh = undefined }) {
+    Object.assign(this, { web, handlers, clock, log, readTimeoutMs, backoffMs, refresh });
     this.sessions = new Map();
     this.events = undefined;
     this.stopped = true;
@@ -104,19 +104,43 @@ class GsSource {
     return delay;
   }
 
+  // Before a connection attempt that carries the prefix, the caller's refresher re-reads the state
+  // dir (source='state'), updates this.web in place and resolves false when Gentle Shell is not
+  // running: then no request is sent and the caller backs off. Without a refresher (an explicit
+  // KODA_GS_WEB_URL) behaviour is unchanged.
+  attempt(label, retry, again, connect) {
+    if (typeof this.refresh !== 'function') { connect(); return; }
+    Promise.resolve(this.refresh()).then(live => {
+      if (this.stopped) return;
+      if (live) { connect(); return; }
+      this.report(`${label}: Gentle Shell is not running in the state dir; not connecting, retrying later`);
+      this.schedule(retry, again);
+    }, () => {
+      if (this.stopped) return;
+      this.report(`${label}: Gentle Shell state is unreadable; not connecting, retrying later`);
+      this.schedule(retry, again);
+    });
+  }
+
   openEvents() {
     const events = this.events;
     if (this.stopped || !events) return;
-    events.stream = this.requestSse(`/${this.web.prefix}/api/events`, 'events', {
-      onOpen: () => { events.attempts = 0; },
-      onEvent: (name, data) => { if (name === 'machines') this.handleMachines(data); },
-      onClose: () => { if (this.stopped || this.events !== events) return; this.schedule(events, () => this.openEvents()); },
+    this.attempt('events', events, () => this.openEvents(), () => {
+      if (this.stopped || this.events !== events) return;
+      events.stream = this.requestSse(`/${this.web.prefix}/api/events`, 'events', {
+        onOpen: () => { events.attempts = 0; },
+        onEvent: (name, data) => { if (name === 'machines') this.handleMachines(data); },
+        onClose: () => { if (this.stopped || this.events !== events) return; this.schedule(events, () => this.openEvents()); },
+      });
     });
   }
 
   // One SSE request. `destroy()` closes without reconnecting; any transport end/error calls onClose once.
+  // The server identity and connection epoch are captured for THIS connection, so a record keeps the
+  // identity of the stream that carried it even after a refresh updated this.web in place.
   requestSse(path, label, { onOpen, onEvent, onClose }) {
     const web = this.web;
+    const connection = { identity: web.identity, epoch: 0 };
     const transport = web.protocol === 'https:' ? https : http;
     const parser = new SseParser();
     const headers = { Host: web.hostHeader, Accept: 'text/event-stream' };
@@ -145,7 +169,7 @@ class GsSource {
         response.on('close', () => finish(true));
         return;
       }
-      onOpen(); arm();
+      onOpen(connection); arm();
       response.setEncoding('utf8');
       response.on('data', chunk => {
         if (settled) return;
@@ -157,7 +181,7 @@ class GsSource {
         for (const event of parser.push(chunk)) {
           let data;
           try { data = JSON.parse(event.data); } catch { continue; } // malformed payload: ignored
-          onEvent(event.event, data);
+          onEvent(event.event, data, connection);
         }
       });
       response.on('end', () => finish(true));
@@ -209,23 +233,29 @@ class GsSource {
 
   subscribe(entry) {
     if (entry.sub) return;
-    const sub = { attempts: 0, timer: undefined, stream: undefined, ended: false };
+    const sub = { attempts: 0, timer: undefined, stream: undefined, ended: false, epoch: 0, connected: false };
     entry.sub = sub;
+    const active = () => !this.stopped && !sub.ended && entry.sub === sub && this.sessions.get(entry.key) === entry;
     const open = () => {
-      if (this.stopped || sub.ended || entry.sub !== sub || this.sessions.get(entry.key) !== entry) return;
-      const query = `machine=${encodeURIComponent(entry.machine)}&session=${encodeURIComponent(entry.session)}`;
-      sub.stream = this.requestSse(`/${this.web.prefix}/api/session?${query}`, 'session', {
-        onOpen: () => { sub.attempts = 0; },
-        onEvent: (name, data) => this.handleSessionEvent(entry, sub, name, data),
-        onClose: () => { if (this.stopped || sub.ended || entry.sub !== sub) return; this.schedule(sub, open); },
+      if (!active()) return;
+      this.attempt('session', sub, open, () => {
+        if (!active()) return;
+        const query = `machine=${encodeURIComponent(entry.machine)}&session=${encodeURIComponent(entry.session)}`;
+        sub.stream = this.requestSse(`/${this.web.prefix}/api/session?${query}`, 'session', {
+          onOpen: connection => { sub.attempts = 0; sub.epoch += 1; sub.connected = true; connection.epoch = sub.epoch; },
+          onEvent: (name, data, connection) => this.handleSessionEvent(entry, sub, name, data, connection),
+          onClose: () => { sub.connected = false; if (this.stopped || sub.ended || entry.sub !== sub) return; this.schedule(sub, open); },
+        });
       });
     };
     open();
   }
 
-  handleSessionEvent(entry, sub, name, data) {
+  handleSessionEvent(entry, sub, name, data, connection) {
     if (sub.ended || entry.sub !== sub) return;
     const payload = data !== null && typeof data === 'object' ? data : {};
+    const stream = { identity: connection.identity, epoch: connection.epoch,
+      live: () => !this.stopped && !sub.ended && sub.connected && sub.epoch === connection.epoch };
     if (name === 'snapshot') {
       // Always resync from snapshot: replace the session's pending set, never duplicate a question id.
       const next = new Map();
@@ -233,9 +263,9 @@ class GsSource {
         for (const record of payload.questions) if (isDialog(record)) next.set(record.id, normalizeQuestion(entry, record));
       }
       for (const id of [...entry.questions.keys()]) if (!next.has(id)) this.questionGone(entry, id);
-      for (const [id, question] of next) if (!entry.questions.has(id)) this.question(entry, question);
+      for (const [id, question] of next) this.question(entry, question, stream);
     } else if (name === 'record') {
-      if (isDialog(data) && !entry.questions.has(data.id)) this.question(entry, normalizeQuestion(entry, data));
+      if (isDialog(data) && !entry.questions.has(data.id)) this.question(entry, normalizeQuestion(entry, data), stream);
     } else if (name === 'resolved') {
       if (typeof payload.id === 'string' && entry.questions.has(payload.id)) this.questionGone(entry, payload.id);
     } else if (name === 'ended') {
@@ -246,9 +276,9 @@ class GsSource {
     }
   }
 
-  question(entry, question) {
+  question(entry, question, stream) {
     entry.questions.set(question.id, question);
-    this.handlers.question?.(entry, question);
+    this.handlers.question?.(entry, question, stream);
   }
   questionGone(entry, id) {
     entry.questions.delete(id);
