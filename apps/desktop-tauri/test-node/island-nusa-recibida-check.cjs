@@ -93,18 +93,19 @@ async function kodaPainted(theme) {
     // (4) header and phrase
     for (const s of oc) { if (s.title !== 'Recibida') { bad.push(`${theme}: header «${s.title}» during Recibida`); break; } }
     if (!oc.some(s => s.note && s.note.text.includes('Pi sigue con tu respuesta'))) bad.push(`${theme}: no «Pi sigue con tu respuesta» phrase (${JSON.stringify(oc[oc.length - 1].note)})`);
-    // (5) height: K3-15 T10b — the card IS the canvas, so the island never resizes for an outcome: ONE height, from the pending card to the
-    // dismissed one (the old 460→150 shrink is gone; the intent «it comes back to the resting card, exactly once» becomes «it never moves»)
-    const hs = []; for (const s of rows) { const h = Math.round(s.isl.h); if (hs[hs.length - 1] !== h) hs.push(h); }
-    if (hs.length !== 1 || hs[0] !== pendingH || hs[0] !== 460) bad.push(`${theme}: island heights ${hs.join('→')} (want the canvas ${pendingH} throughout)`);
-    // (6) exit: no ghost from the first sample after the outcome
+    // (5) height: AVISOS-03 T13 (S9) + HU-075 — the pending card has its CONTENT's height (not the canvas), «Recibida» keeps that same
+    // height, and once the outcome ends the island returns to the resting canvas card
     const ex = rows.findIndex((s, i) => i > 0 && s.q === '' && rows.slice(0, i).some(x => x.q === 'outcome'));
     assert.ok(ex > 0, `${theme}: the outcome must end by itself`);
+    const hs = []; for (const s of rows.slice(0, ex)) { const h = Math.round(s.isl.h); if (hs[hs.length - 1] !== h) hs.push(h); }
+    if (hs.length !== 1 || hs[0] !== pendingH) bad.push(`${theme}: island heights ${hs.join('→')} during the question (want ${pendingH} throughout)`);
+    if (Math.round(rows[rows.length - 1].isl.h) !== 460) bad.push(`${theme}: island back to the resting canvas after the outcome (${rows[rows.length - 1].isl.h})`);
+    // (6) exit: no ghost from the first sample after the outcome
     for (const s of rows.slice(ex)) { if (s.qVis) { bad.push(`${theme}: #question still visible after the outcome (@${s.ms}ms)`); break; } if (s.askerDot) { bad.push(`${theme}: loose dot after the outcome`); break; } }
     // pixels: the former card region equals the steady Inicio (Koda/clock animate, so compare the card region right of the gutter, below the header)
     const diff = await pixelDiff(firstAfter, steady, sprites);
     if (diff > 40) bad.push(`${theme}: first frame after exit differs from steady Inicio by ${diff.toFixed(0)} (max luminance) in the former card's top band`);
-    console.log(`  ${theme}: pending ${pendingH}, heights ${hs.join('→')}, ${oc.length} outcome samples, exit diff ${diff}`);
+    console.log(`  ${theme}: pending ${pendingH}, heights ${hs.join('→')} → resting ${Math.round(rows[rows.length - 1].isl.h)}, ${oc.length} outcome samples, exit diff ${diff}`);
   }
   // (7) the other outcomes render the same centred word in the same full-width card
   for (const word of ['busy', 'expired', 'cancelled', 'disconnected', 'human_cancelled', 'rejected']) {

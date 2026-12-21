@@ -183,6 +183,7 @@
 
   let cardShown = false; // UI.1: a valid approval card is on screen
   let questionShown = false; // N6: a Pi question/notification is on screen (R6 shrinks like with a card)
+  let questionH = 0; // AVISOS-03 T13 (S9): the measured height of the question/permission take-over (0 = none, use the canvas)
   let p = 0;            // progress 0 = compact, 1 = overview
   let discShift = 0, cardShift = 0; // T6: offsets of the disc and of the card from the window's centre (window.__islandSetShift)
   let v = 0;            // spring velocity
@@ -341,9 +342,14 @@
     if (capsule.dataset.phase !== phase) capsule.dataset.phase = phase;
     const w = lerp(compactW, lerp(ovW, CHAT.w, q.x), p);
     const compactClayX = COMPACT.clayX;
-    // K3-15 T10b (S15): ONE card height per state — the canvas, the «+» menu (520) or an Abitobot's page (540), clamped to the room
-    // the work area leaves (floor 240) exactly like geometry::clamp_card_height. Nothing here grows with its content.
-    const ovH = cardHeight(finanzasOpen ? CANVAS.pageH : composerMenuOpen ? CANVAS.menuH : CANVAS.h);
+    // K3-15 T10b (S15) + AVISOS-03 T13 (S9): ONE card height per state — the canvas, the «+» menu (520) or an Abitobot's page (540),
+    // clamped to the room the work area leaves (floor 240) exactly like geometry::clamp_card_height. A question/permission take-over
+    // uses the height notify.js measured for its content instead of the canvas, so a short permission does not draw a tall box.
+    const takeOverH = questionShown && questionH > 0 ? questionH : CANVAS.h;
+    const ovH = cardHeight(finanzasOpen ? CANVAS.pageH : composerMenuOpen ? CANVAS.menuH : takeOverH);
+    // the ceiling a take-over may fit to: the canvas as far as the work area allows (notify.js reads it back as `data-card-max`)
+    const maxCardH = cardHeight(CANVAS.h);
+    if (capsule.dataset.cardMax !== String(maxCardH)) capsule.dataset.cardMax = String(maxCardH);
     const chatH = cardHeight(composerMenuOpen ? Math.max(CHAT.h, CANVAS.menuH) : CHAT.h);
     const h = lerp(COMPACT.h, lerp(ovH, chatH, q.x), p);
     // K3-15 T10b (S15): the card's own height, published ONCE PER CHANGE (never per animation frame) on #capsule as `data-card-h`, with
@@ -1886,13 +1892,17 @@
     if (badge) { badge.hidden = !v.badge; badge.dataset.kind = v.badge || ''; }
     render();
   });
-  document.addEventListener('abito:question-size', () => {
-    // K3-15 T10b (S15): the question card IS the canvas, so the size the page measures no longer decides an island height. The event
-    // is still consumed — notify.js publishes its layout through this one channel — and the card's body scrolls if it ever needs more.
+  document.addEventListener('abito:question-size', event => {
+    // AVISOS-03 T13 (S9): notify.js publishes the island height its measured content needs (0 = closed). It is clamped to the
+    // canvas here too, so no report can grow the card past it; a new value redraws the card, the same way a state change does.
+    const h = Number(event && event.detail ? event.detail.islandH : 0);
+    const next = Number.isFinite(h) && h > 0 ? Math.min(CANVAS.h, Math.round(h)) : 0;
+    if (next !== questionH) { questionH = next; render(); }
   });
   document.addEventListener('abito:question', event => {
     const show = !!(event.detail && event.detail.show);
     if (show) finishedCycle?.cancel(); // never cover a pending question with finished content
+    if (!show) questionH = 0; // closing the question forgets its measured height (the next one measures its own)
     if (show !== questionShown) { questionShown = show; render(); }
     paintCompactFlag();
     if (event.detail && event.detail.reveal) {

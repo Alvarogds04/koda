@@ -30,8 +30,9 @@ const PHASES = [
   { name: 'expanded Inicio', kind: 'expanded', sc: {}, drive: none, w: 504, h: 460 },
   { name: 'expanded Agentes', kind: 'expanded', sc: {}, drive: tab('agentes'), w: 504, h: 460 },
   { name: 'expanded Avisos', kind: 'expanded', sc: { notices: 2 }, drive: tab('avisos'), w: 504, h: 460 },
-  { name: 'question', kind: 'expanded', sc: { question: 'plain' }, drive: none, w: 504, h: 460 },
-  { name: 'permission', kind: 'expanded', sc: { question: 'approvalPi' }, drive: none, w: 504, h: 460 },
+  // AVISOS-03 T13 (S9): a question/permission card fits its CONTENT (504 wide, 200..460 tall); the shell is the same black, r20 card
+  { name: 'question', kind: 'expanded', sc: { question: 'plain' }, drive: none, w: 504, fit: true },
+  { name: 'permission', kind: 'expanded', sc: { question: 'approvalPi' }, drive: none, w: 504, fit: true },
   { name: 'finished', kind: 'expanded', sc: { finishedCard: 'pi', sessions: [], quick: true }, drive: none, w: 504, h: 460 },
   { name: 'error notice', kind: 'expanded', sc: { noticeRows: [ERR], sessions: [], quick: true }, w: 504, h: 460, drive: async p => { await p.evaluate(id => window.__emit('desktop:notice-open', { id, kind: 'finished' }), ERR.id); await p.waitForTimeout(1500); } },
   { name: 'chat', kind: 'expanded', sc: { chat: true }, drive: none, w: 504, h: 460 },
@@ -86,7 +87,8 @@ const isBlack = bg => /^rgb\(0, 0, 0\)$/.test(bg) || /^rgba\(0, 0, 0, 1\)$/.test
       // island-free-drag S3: every phase keeps its frozen box; compact is ALWAYS the disc (40x32) and it never carries text, so the
       // measurable text width must stay zero there (a text pill would be the old wide bar).
       if (ph.kind === 'pill' && m.textW > 0) fail(`the compact disc drew a text line (${m.textW}px)`);
-      if (Math.abs(m.w - ph.w) > 0.5 || Math.abs(m.h - ph.h) > 0.5) fail(`box ${m.w}x${m.h} differs from the frozen ${ph.w}x${ph.h}`);
+      const hOk = ph.fit ? m.h >= 200 && m.h <= 460 + 0.5 : Math.abs(m.h - ph.h) <= 0.5;
+      if (Math.abs(m.w - ph.w) > 0.5 || !hOk) fail(`box ${m.w}x${m.h} differs from the expected ${ph.w}x${ph.h ?? '200..460 (content-fit)'}`);
       // no concave ears anywhere: neither the old #nusa-ear sibling nor a radial-gradient pseudo-element on the island
       if (m.ear) fail(`concave ears are still painted: ${JSON.stringify(m.ear)}`);
       await r.screenshot(`/tmp/nusa-shell-${ph.name.replace(/[^a-z]+/gi, '-').toLowerCase()}-${theme}.png`);

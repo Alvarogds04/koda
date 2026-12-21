@@ -2738,3 +2738,24 @@ the UI sends these asks.
   window is smaller the OS clips the card, which is the human's choice until the next placement grows it back.
 - **UNVERIFIED.** Real Wayland/X11 window drag-resize behaviour, Windows and macOS runtime: no live window was
   touched in this unit; only the pure geometry, source/conf pins and the existing node checks ran.
+
+## AVISOS-03 T13 — the island's question/permission card fits its content (S9, L13)
+
+- **What the human sees.** When the island expands for a question, a permission or its answer outcome («Enviada»/«Recibida»),
+  the black card is only as tall as its content needs: `notify-view.js::questionLayout(contentH, maxIslandH)` now returns the
+  measured content height clamped to `[148 body floor + 52 header/air = 200, min(canvas 460, host grant) − 52]`, instead of the
+  fixed 408-px body (which left ~45 % of the 460 card empty under a short Claude Code permission). A content that needs more grows
+  up to the canvas and scrolls as a whole past it; a shorter one relaxes back; `island_shape` reports the drawn box so the GDK
+  input region and the drop placement follow it. The states that are not a question/permission (`Inicio`, chat, the `+` menu, an
+  Abitobot page, a finished notice) keep the canvas box (504×460, 520, 540) unchanged.
+- **Measurement.** `notify.js::fitCard()` lifts `root.style.bottom` while it reads `offsetHeight`: `#question` is absolutely
+  positioned with `top: 42px; bottom: 10px`, so `height: auto` alone stretched the box to the card and measured 408 px, never the
+  content. The ceiling comes from `#capsule[data-card-max]` (the canvas as far as the work area leaves), never from the height
+  just drawn, so fitting twice cannot ratchet the card down. The K3-15 T10b inner scroll caps (`#question-body max-height: 51px`,
+  `#question-options max-height: 112px`, the approval command's 96 px) are lifted in `island-nusa.css` so a long question/command
+  or several options grow the card instead of being cut inside a small box.
+- **Native window untouched.** The one native window (`geometry::ISLAND_WINDOW` 792×580, min 760×460, `grow_only_window_size`) is
+  not resized by this unit: it is transparent around the drawn card and the grow-only placement from T6 stays as documented above.
+  A shorter card never shrinks the native window.
+- **UNVERIFIED.** Real Wayland/X11 rendering of the shorter card and of the card's own scroll: not touched live (only Chromium
+  through `island-geometry-harness`); Windows/macOS runtime untested.
