@@ -77,6 +77,30 @@ never a forged `Tailscale-User-Login`, prefix never logged):
 - A dialog's optional `timeout` is honoured: after it nothing is posted and the question is cleared (the
   island gets `question_cancel` with reason `expired`).
 
+## Claude Code source (T8, S5/S8)
+
+`bin/koda-claude-source.cjs` is the installer entry for the Claude Code source: it writes the existing Koda
+`PermissionRequest` hook into `~/.claude/settings.json` (`--user`) or an explicit `--settings <abs path>` with
+**timeout 600** (fixed; a caller `--timeout-sec` is a usage error, exit 64). It reuses the existing Koda installer core
+and hook adapter (`apps/desktop-harness/src/install-claude.cjs`, `apps/desktop-harness/bin/koda-hook.cjs`): no second
+settings.json writer exists, so the patch is byte-exact outside `hooks`, the file is backed up, and an older Koda entry
+(`abito-hook.cjs ... --timeout-sec 35`) is replaced in place rather than duplicated; other user hooks and events stay
+untouched. Dry run by default; `--apply` asks for the typed confirmation word and prints `Backup:` and a `Rollback:`
+command (how to undo). `--remove` (with `--apply`) removes only the Koda entries.
+
+```sh
+node apps/desktop-gs/bin/koda-claude-source.cjs install --user              # preview; nothing is written
+node apps/desktop-gs/bin/koda-claude-source.cjs install --user --apply      # asks for the typed word
+node apps/desktop-gs/bin/koda-claude-source.cjs install --user --remove --apply
+```
+
+The installed entry runs `node <abs>/bin/koda-hook.cjs claude permission-request --timeout-sec 600`, which asks the
+island over the QP/1 question lane and answers with the exact `allow` / `deny` decision only (no `updatedInput` or
+`updatedPermissions` is emitted for a permission). The existing Claude adapter still caps the island card at 60 s
+under that 600 s hook budget. Tests use an isolated fake QP/1 island (`test/fake-receiver.cjs`) and a fresh 0700
+HOME under `/run/user/<uid>`; the real `~/.claude/settings.json` is never touched. **UNVERIFIED:** the real Claude
+desktop app, macOS and Windows, and cloud sessions (they do not read local hooks).
+
 ## Tests
 
 ```sh
