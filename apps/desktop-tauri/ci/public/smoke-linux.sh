@@ -451,7 +451,7 @@ HANDOFF="$XDG_RUNTIME/koda/endpoint.json"
 # KODA_LEGACY_AGENT_REQUESTS=0), but Koda publishes no endpoint.json handoff at all since K3-09 M6b-1, so the
 # engine owns it
 if [ -S "$SOCKET" ] && [ ! -e "$HANDOFF" ]; then
-  pass "(b) start: the installed launcher's island stayed up for 5 s and published notice socket $SOCKET, leaving $HANDOFF to the engine (no endpoint.json handoff; the daemon ready line is REMOVED — DEUDA-0.3)"
+  pass "(b) start: the installed launcher's island stayed up for 5 s and published notice socket $SOCKET, leaving $HANDOFF to the engine (legacy path off; the daemon ready line is REMOVED — DEUDA-0.3)"
 else
   fail "(b) start — no notice socket/handoff published (socket='$SOCKET' handoff='$HANDOFF')"
   fail_rest "(b)" "(c-island) show" "(c-tray) tray" "(d) packaging"
