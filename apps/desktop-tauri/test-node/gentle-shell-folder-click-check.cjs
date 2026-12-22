@@ -67,6 +67,23 @@ const test = async (name, fn) => { try { await fn(); console.log('PASS ' + name)
     } finally { await r.close(); }
   });
 
+  await test('T7: a refusal that arrives after switching tab does not repaint the active view; it shows on the next Avisos render', async () => {
+    const reason = 'La carpeta del proyecto de Gentle Shell ya no existe.';
+    const r = await H.open({ noticeRows: [gsNotice()], quick: true, focusRefuse: reason, focusRefuseDelay: 400 });
+    try {
+      await H.goTab(r.page, 'avisos'); await r.page.waitForTimeout(300);
+      await r.page.click(FOLDER);
+      await r.page.click('#nusa-tab-inicio'); await r.page.waitForTimeout(30); // another tab before the host answers
+      assert.equal(await r.page.locator('#nusa-panel .nusa-home').count(), 1, 'Inicio is the active view');
+      await r.page.waitForTimeout(700); // the refusal settled while Inicio was active
+      assert.equal(await r.page.locator('#nusa-panel .nusa-home').count(), 1, 'the late refusal did not repaint the active tab');
+      assert.equal(await r.page.locator('#nusa-panel .nusa-notices, #nusa-panel .nusa-problem').count(), 0, 'no Avisos panel or refusal painted over Inicio');
+      await H.goTab(r.page, 'avisos'); await r.page.waitForTimeout(200);
+      assert.equal(await r.page.locator('#nusa-panel .nusa-folder-problem').first().textContent(), reason, 'the kept refusal shows next to its notice on the next Avisos render');
+      assert.equal(await r.page.locator(FOLDER).count(), 1, 'its notice is still there');
+    } finally { await r.close(); }
+  });
+
   await test('T7 preserve: no folder button without a folder, untrusted click ignored, «Ver» and «Descartar» still call the host', async () => {
     const r = await H.open({ noticeRows: [gsNotice({ folderOpen: false }), { ...gsNotice({ id: OTHER, kind: 'finished', agent: 'pi', title: 'Pi terminó su turno', folderOpen: false }) }], quick: true });
     try {

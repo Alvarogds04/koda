@@ -165,6 +165,9 @@
   let noticeWrap = null, folderProblem = { id: '', text: '' };
   const noticeById = id => notices.find(n => n && n.id === id) || null;
   const noticeText = e => (typeof e === 'string' && e) || (e && typeof e.message === 'string' && e.message) || 'No se pudo abrir la carpeta del proyecto en Gentle Shell.';
+  // A late answer (a host refusal, a dismissal) never repaints the panel over another tab: the state stays, and the next
+  // Avisos render shows it (the refusal is painted only if its notice is still there).
+  const repaintNotices = () => { if (tab === 'avisos') paintNotices(); };
   function paintNoticeRow(row, l, n) {
     row.dataset.tone = l.tone || '';
     row.querySelector('.nusa-notice-text').textContent = l.text;
@@ -193,8 +196,8 @@
       folder.title = 'Abrir la carpeta del proyecto en Gentle Shell';
       folder.addEventListener('click', e => {
         if (e.isTrusted !== true) return;
-        const id = row.dataset.id, refuse = error => { folderProblem = { id, text: noticeText(error) }; paintNotices(); };
-        if (folderProblem.text) { folderProblem = { id: '', text: '' }; paintNotices(); }
+        const id = row.dataset.id, refuse = error => { folderProblem = { id, text: noticeText(error) }; repaintNotices(); };
+        if (folderProblem.text) { folderProblem = { id: '', text: '' }; repaintNotices(); }
         try { call('focus_host', { target: 'gentle-shell', origin: 'notice', id }).then(() => {}, refuse); } catch (error) { refuse(error); }
       });
       x.before(folder);
@@ -242,10 +245,10 @@
     N.dismissAll(d && typeof d.dismiss === 'function' ? id => d.dismiss(id) : null, ids).then(r => {
       if (r.snapshot) setNotices(r.snapshot.notices);
       noticeProblem = N.dismissFeedback(r);
-      if (tab === 'avisos') paintNotices();
+      repaintNotices();
     });
   }
-  function setNotices(list) { notices = Array.isArray(list) ? list : []; if (tab === 'avisos') paintNotices(); }
+  function setNotices(list) { notices = Array.isArray(list) ? list : []; repaintNotices(); }
 
   // ---- state chip (right column, under Koda) ----
   function paintChip() {

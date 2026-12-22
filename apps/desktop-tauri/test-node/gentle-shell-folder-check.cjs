@@ -37,5 +37,11 @@ test('T7: the Spanish text says the project folder opens and the Isla Consola no
   assert.doesNotMatch(call, /cwd|path|folder:/, 'no path is ever sent by the page');
   assert.match(bodies.slice(at - 300, at + 400), /noticeText\(error\)/, 'a host refusal is shown, never swallowed');
   assert.match(bodies.slice(at), /then\(\(\) => \{\}, refuse\)/, 'a rejected focus_host reaches the refusal line');
+  const rawCalls = bodies.split('\n').filter(l => /(^|[^A-Za-z])paintNotices\(\)/.test(l) && !/function paintNotices/.test(l));
+  assert.ok(rawCalls.length === 2 && rawCalls.every(l => /tab === 'avisos'/.test(l)),
+    `every paintNotices() caller is guarded by the active tab (async refusals and dismissals use repaintNotices): ${JSON.stringify(rawCalls)}`);
+  assert.match(bodies, /const repaintNotices = \(\) => \{ if \(tab === 'avisos'\) paintNotices\(\); \}/, 'repaintNotices exists');
+  assert.match(bodies, /folderProblem = \{ id, text: noticeText\(error\) \}; repaintNotices\(\);/, 'the late refusal repaints only Avisos');
+  assert.match(bodies, /folderProblem = \{ id: '', text: '' \}; repaintNotices\(\);/, 'the clearing repaint also respects the active tab');
 });
 process.exitCode = failed ? 1 : 0;
