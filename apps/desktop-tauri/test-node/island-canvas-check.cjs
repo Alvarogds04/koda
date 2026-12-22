@@ -302,6 +302,52 @@ const probe = (page, bodies) => page.evaluate(list => {
     } finally { await r.close(); }
   }
 
+  // ── (b4) R3-001: a refit KEEPS the reader's scroll position; only a NEW card opens at the top ──────────────────────────────────
+  // fitCard() lifts `bottom` and sets height:auto to measure the content, which leaves the scroller without overflow for an instant:
+  // the browser clamps scrollTop to 0, so a long card scrolled down jumped to the top on every abito:card-size and data-card-max change.
+  {
+    const r = await H.open({ question: 'plain' });
+    try {
+      await longQuestion(r.page);                                // overflows the card
+      await r.page.setViewportSize({ width: 792, height: 268 }); // the 240 floor: the card body really scrolls
+      await r.page.waitForTimeout(700);
+      const bottom = await r.page.evaluate(() => {
+        const q = document.getElementById('question');
+        q.scrollTop = q.scrollHeight;
+        return { top: q.scrollTop, max: q.scrollHeight - q.clientHeight };
+      });
+      ran += 1;
+      if (!(bottom.max > 0 && bottom.top > 0)) bad.push(`R3-001: the long question scrolls (max ${bottom.max}, top ${bottom.top})`);
+      const afterSize = await r.page.evaluate(() => {
+        const q = document.getElementById('question'), before = q.scrollTop;
+        document.dispatchEvent(new CustomEvent('abito:card-size', { detail: { h: 240 } }));
+        return { before, top: q.scrollTop };
+      });
+      if (!(afterSize.top > 0)) bad.push(`R3-001: abito:card-size keeps the scroll position (${afterSize.before} -> ${afterSize.top})`);
+      const beforeMax = await r.page.evaluate(() => {
+        const q = document.getElementById('question');
+        q.scrollTop = q.scrollHeight;
+        return q.scrollTop;
+      });
+      await r.page.evaluate(() => { document.getElementById('capsule').dataset.cardMax = '300'; });
+      await r.page.waitForTimeout(300);
+      const afterMax = await r.page.evaluate(() => document.getElementById('question').scrollTop);
+      if (!(afterMax > 0)) bad.push(`R3-001: a data-card-max change keeps the scroll position (${beforeMax} -> ${afterMax})`);
+      // a DIFFERENT question is a NEW card: it still starts at the top
+      await r.page.evaluate(() => {
+        document.getElementById('question').scrollTop = document.getElementById('question').scrollHeight;
+        window.__emit('question:state', { available: true, notice: null, queued: [], queued_count: 0, deliveries: [], pending: {
+          id: '0b3a5c9e-8f27-4d11-9a0e-1c2d3e4f5a6c', kind: 'question', agent: 'pi', agent_label: 'Pi', project_name: 'api',
+          text: '¿Qué dependencias querés instalar en el proyecto antes de la primera compilación?', multi_select: true, allow_free_text: true,
+          options: ['eslint', 'prettier', 'vitest', 'tailwind'].map((label, index) => ({ index, label, description: `${label} con su configuración recomendada para el proyecto` })),
+          expires_at: Date.now() + 600000, free_text_max: 4000 } });
+      });
+      await r.page.waitForTimeout(400);
+      const fresh = await r.page.evaluate(() => document.getElementById('question').scrollTop);
+      if (fresh !== 0) bad.push(`R3-001: a NEW card opens at the top (scrollTop ${fresh})`);
+    } finally { await r.close(); }
+  }
+
   // ── (d) THE SCALE IS BOUNDED BY BOTH AXES (S15) ──────────────────────────────────────────────────────────────────────────────────
   // `--nusa-size` scales the WHOLE card (island-nusa.css: #capsule[data-phase="expanded"] { transform: scale(var(--nusa-size,1));
   // transform-origin: 50% 0 }) and the rule behind it only looked at the window's WIDTH (NUSA_MAX_SCALE = 792/504). The ONE window is
