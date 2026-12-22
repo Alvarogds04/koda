@@ -239,7 +239,7 @@ async function setup({ scenario, server, base, browser, page }) {
           return { available: true, pending: window.__answered ? null : pending, queued: [], queued_count: 0, deliveries: [], notice: window.__answered ? 'answered' : null };
         }
         if (cmd === 'chat_action') { if (a === 'back') { (window.__chatCalls ||= []).push('back'); queueMicrotask(() => window.__islandSetView && window.__islandSetView('overview')); } return {}; }
-        if (cmd === 'focus_host') { (window.__focusCalls ||= []).push(args.payload); return {}; }
+        if (cmd === 'focus_host') { (window.__focusCalls ||= []).push(args.payload); if (scenario.focusRefuse) return new Promise((_, reject) => setTimeout(() => reject({ code: 'denied', message: scenario.focusRefuse }), Number(scenario.focusRefuseDelay) || 0)); return {}; }
         if (cmd === 'island_window_height') {
           // the host never gives back less than the fixed window (geometry::clamp_window_height >= ISLAND_WINDOW.1)
           window.__grantedWindowHeight = scenario.windowCap || Math.max(580, (args.payload && args.payload.h) || 580);

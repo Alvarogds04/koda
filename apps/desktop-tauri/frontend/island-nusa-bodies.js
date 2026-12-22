@@ -159,50 +159,96 @@
   }
 
   // ---- Avisos ----
-  function paintNotices() {
-    const v = N.noticeLines(notices, Date.now()), wrap = el('div', 'nusa-notices');
-    if (!v.lines.length) wrap.append(el('div', 'nusa-empty', 'Sin avisos'));
-    const byId = new Map(notices.map(n => [n && n.id, n]));
-    for (const l of v.lines.slice(0, 3)) {
-      const row = el('div', 'nusa-notice'); row.dataset.tone = l.tone || '';
-      row.append(el('i', 'nusa-notice-dot'), el('span', 'nusa-notice-text', l.text), el('span', 'nusa-notice-age', l.age || (byId.get(l.id) || {}).time || ''));
-      const n = byId.get(l.id), openable = n && (n.kind === 'finished' || n.kind === 'question') && window.desktop && typeof window.desktop.click === 'function';
-      if (openable) {
-        const open = el('button', 'nusa-link', 'Ver'); open.type = 'button';
-        open.addEventListener('click', e => { if (e.isTrusted === true) { try { window.desktop.click({ id: n.id, kind: n.kind }).catch(() => {}); } catch { /* native refusal never falls back */ } } });
-        row.append(open);
-      }
-      // AVISOS-03 T7: a Gentle Shell notice whose folder the island holds opens that PROJECT FOLDER in Gentle Shell
-      // Desktop (closed host verb, resolved by id; no path ever leaves the page). Unknown folder: nothing changes.
-      if (n && n.kind === 'attention' && n.agent === 'gentle-shell' && n.folderOpen === true) {
-        const folder = el('button', 'nusa-link', 'Abrir carpeta del proyecto'); folder.type = 'button';
-        folder.setAttribute('aria-label', 'Abrir la carpeta del proyecto en Gentle Shell');
-        folder.title = 'Abrir la carpeta del proyecto en Gentle Shell';
-        folder.addEventListener('click', e => { if (e.isTrusted !== true) return; try { call('focus_host', { payload: { target: 'gentle-shell', origin: 'notice', id: n.id } }).catch(() => {}); } catch { /* native refusal never falls back */ } });
-        row.append(folder);
-      }
-      const x = el('button', 'nusa-link', 'Descartar'); x.type = 'button';
-      x.addEventListener('click', e => { if (e.isTrusted === true) dismiss([l.id]); });
+  // A click needs its button to exist from pointerdown to pointerup. A snapshot refresh (same notices, any revision)
+  // updates the rows IN PLACE by notice id (the rule `updateAgents` follows): only a notice that really arrived or left
+  // creates or removes its row. A host refusal is said next to its notice with the host's own Spanish reason.
+  let noticeWrap = null, folderProblem = { id: '', text: '' };
+  const noticeById = id => notices.find(n => n && n.id === id) || null;
+  const noticeText = e => (typeof e === 'string' && e) || (e && typeof e.message === 'string' && e.message) || 'No se pudo abrir la carpeta del proyecto en Gentle Shell.';
+  // A late answer (a host refusal, a dismissal) never repaints the panel over another tab: the state stays, and the next
+  // Avisos render shows it (the refusal is painted only if its notice is still there).
+  const repaintNotices = () => { if (tab === 'avisos') paintNotices(); };
+  function paintNoticeRow(row, l, n) {
+    row.dataset.tone = l.tone || '';
+    row.querySelector('.nusa-notice-text').textContent = l.text;
+    row.querySelector('.nusa-notice-age').textContent = l.age || (n && n.time) || '';
+    const age = row.querySelector('.nusa-notice-age');
+    let x = row.querySelector('.nusa-dismiss');
+    if (!x) {
+      x = el('button', 'nusa-link nusa-dismiss', 'Descartar'); x.type = 'button';
+      x.addEventListener('click', e => { if (e.isTrusted === true) dismiss([row.dataset.id]); });
       row.append(x);
-      wrap.append(row);
     }
+    const openable = !!(n && (n.kind === 'finished' || n.kind === 'question') && window.desktop && typeof window.desktop.click === 'function');
+    let ver = row.querySelector('.nusa-ver');
+    if (openable && !ver) {
+      ver = el('button', 'nusa-link nusa-ver', 'Ver'); ver.type = 'button';
+      ver.addEventListener('click', e => { const cur = noticeById(row.dataset.id); if (e.isTrusted === true && cur) { try { window.desktop.click({ id: cur.id, kind: cur.kind }).catch(() => {}); } catch { /* native refusal never falls back */ } } });
+      x.before(ver);
+    } else if (!openable && ver) ver.remove();
+    // AVISOS-03 T7: a Gentle Shell notice whose folder the island holds opens that PROJECT FOLDER in Gentle Shell
+    // Desktop (closed host verb, resolved by id; no path ever leaves the page). Unknown folder: nothing changes.
+    const wantsFolder = !!(n && n.kind === 'attention' && n.agent === 'gentle-shell' && n.folderOpen === true);
+    let folder = row.querySelector('.nusa-folder');
+    if (wantsFolder && !folder) {
+      folder = el('button', 'nusa-link nusa-folder', 'Abrir carpeta del proyecto'); folder.type = 'button';
+      folder.setAttribute('aria-label', 'Abrir la carpeta del proyecto en Gentle Shell');
+      folder.title = 'Abrir la carpeta del proyecto en Gentle Shell';
+      folder.addEventListener('click', e => {
+        if (e.isTrusted !== true) return;
+        const id = row.dataset.id, refuse = error => { folderProblem = { id, text: noticeText(error) }; repaintNotices(); };
+        if (folderProblem.text) { folderProblem = { id: '', text: '' }; repaintNotices(); }
+        try { call('focus_host', { target: 'gentle-shell', origin: 'notice', id }).then(() => {}, refuse); } catch (error) { refuse(error); }
+      });
+      x.before(folder);
+    } else if (!wantsFolder && folder) folder.remove();
+  }
+  function paintNotices() {
+    const v = N.noticeLines(notices, Date.now()), lines = v.lines.slice(0, 3), byId = new Map(notices.map(n => [n && n.id, n]));
+    if (!noticeWrap || noticeWrap.parentNode !== panel) { noticeWrap = el('div', 'nusa-notices'); panel.replaceChildren(noticeWrap); }
+    const wrap = noticeWrap, want = new Set(lines.map(l => l.id));
+    for (const r of [...wrap.querySelectorAll('.nusa-notice')]) if (!want.has(r.dataset.id)) r.remove();
+    if (folderProblem.id && !want.has(folderProblem.id)) folderProblem = { id: '', text: '' };
+    let cursor = null, refusal = null; // cursor: the node this row goes after; null = top of the wrap
+    for (const l of lines) {
+      const n = byId.get(l.id) || null, row = [...wrap.querySelectorAll('.nusa-notice')].find(r => r.dataset.id === l.id) || el('div', 'nusa-notice');
+      row.dataset.id = l.id;
+      if (!row.firstChild) row.append(el('i', 'nusa-notice-dot'), el('span', 'nusa-notice-text'), el('span', 'nusa-notice-age'));
+      paintNoticeRow(row, l, n);
+      if (!row.isConnected || row.previousElementSibling !== cursor) { if (cursor) cursor.after(row); else wrap.prepend(row); }
+      cursor = row;
+      if (folderProblem.text && folderProblem.id === l.id) {
+        if (!refusal) { refusal = el('div', 'nusa-problem nusa-folder-problem'); refusal.setAttribute('role', 'status'); }
+        refusal.textContent = folderProblem.text;
+        if (row.nextElementSibling !== refusal) row.after(refusal);
+        cursor = refusal;
+      }
+    }
+    for (const b of [...wrap.querySelectorAll('.nusa-folder-problem')]) if (b !== refusal) b.remove();
+    let empty = wrap.querySelector('.nusa-empty');
+    if (!lines.length) { if (!empty) empty = el('div', 'nusa-empty', 'Sin avisos'); if (!empty.isConnected || empty.previousElementSibling) wrap.prepend(empty); }
+    else if (empty) empty.remove();
+    let all = wrap.querySelector('.nusa-markall');
     if (v.markAll) {
-      const all = el('button', 'nusa-markall', 'Marcar todo como leído'); all.type = 'button';
-      all.addEventListener('click', e => { if (e.isTrusted === true) dismiss(notices.map(n => n && n.id).filter(Boolean)); });
-      wrap.append(all);
-    }
-    if (noticeProblem) { const bad = el('div', 'nusa-problem', noticeProblem); bad.setAttribute('role', 'status'); wrap.append(bad); }
-    panel.replaceChildren(wrap);
+      if (!all) { all = el('button', 'nusa-markall', 'Marcar todo como leído'); all.type = 'button'; all.addEventListener('click', e => { if (e.isTrusted === true) dismiss(notices.map(n => n && n.id).filter(Boolean)); }); }
+      if (!all.isConnected || all.previousElementSibling !== cursor) { if (cursor) cursor.after(all); else wrap.prepend(all); }
+    } else if (all) all.remove();
+    let problem = wrap.querySelector('.nusa-notice-problem');
+    if (noticeProblem) {
+      if (!problem) { problem = el('div', 'nusa-problem nusa-notice-problem'); problem.setAttribute('role', 'status'); }
+      problem.textContent = noticeProblem;
+      if (wrap.lastElementChild !== problem) wrap.append(problem);
+    } else if (problem) problem.remove();
   }
   function dismiss(ids) { // the existing exact-id verb, once per notice (Rust refuses an unknown id with zero mutation)
     const d = window.desktop;
     N.dismissAll(d && typeof d.dismiss === 'function' ? id => d.dismiss(id) : null, ids).then(r => {
       if (r.snapshot) setNotices(r.snapshot.notices);
       noticeProblem = N.dismissFeedback(r);
-      if (tab === 'avisos') paintNotices();
+      repaintNotices();
     });
   }
-  function setNotices(list) { notices = Array.isArray(list) ? list : []; if (tab === 'avisos') paintNotices(); }
+  function setNotices(list) { notices = Array.isArray(list) ? list : []; repaintNotices(); }
 
   // ---- state chip (right column, under Koda) ----
   function paintChip() {

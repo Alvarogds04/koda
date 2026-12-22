@@ -27,12 +27,21 @@ test('T7: the Spanish text says the project folder opens and the Isla Consola no
   const notify = fs.readFileSync(path.join(__dirname, '../frontend/notify.js'), 'utf8');
   assert.match(notify, /req\.target === \(N\.GENTLE_SHELL \|\| 'gentle-shell'\)/);
   const bodies = fs.readFileSync(path.join(__dirname, '../frontend/island-nusa-bodies.js'), 'utf8');
-  const call = "call('focus_host', { payload: { target: 'gentle-shell', origin: 'notice', id: n.id } })";
+  const call = "call('focus_host', { target: 'gentle-shell', origin: 'notice', id })";
   const at = bodies.indexOf(call);
-  assert.ok(at > 0, 'the notice row uses the closed host verb');
-  const around = bodies.slice(at - 520, at);
+  assert.ok(at > 0, 'the notice row uses the closed host verb with ONE payload wrap (the host reads target/origin/id at the top level)');
+  assert.ok(!/call\(\s*'focus_host'\s*,\s*\{\s*payload:/.test(bodies), 'call() already wraps the payload: nesting it would make focus_host refuse every click');
+  const around = bodies.slice(at - 1200, at);
   assert.match(around, /n\.kind === 'attention' && n\.agent === 'gentle-shell' && n\.folderOpen === true/, 'only a Gentle Shell notice with a known folder');
   assert.match(around, /e\.isTrusted !== true\) return/, 'only a trusted click');
   assert.doesNotMatch(call, /cwd|path|folder:/, 'no path is ever sent by the page');
+  assert.match(bodies.slice(at - 300, at + 400), /noticeText\(error\)/, 'a host refusal is shown, never swallowed');
+  assert.match(bodies.slice(at), /then\(\(\) => \{\}, refuse\)/, 'a rejected focus_host reaches the refusal line');
+  const rawCalls = bodies.split('\n').filter(l => /(^|[^A-Za-z])paintNotices\(\)/.test(l) && !/function paintNotices/.test(l));
+  assert.ok(rawCalls.length === 2 && rawCalls.every(l => /tab === 'avisos'/.test(l)),
+    `every paintNotices() caller is guarded by the active tab (async refusals and dismissals use repaintNotices): ${JSON.stringify(rawCalls)}`);
+  assert.match(bodies, /const repaintNotices = \(\) => \{ if \(tab === 'avisos'\) paintNotices\(\); \}/, 'repaintNotices exists');
+  assert.match(bodies, /folderProblem = \{ id, text: noticeText\(error\) \}; repaintNotices\(\);/, 'the late refusal repaints only Avisos');
+  assert.match(bodies, /folderProblem = \{ id: '', text: '' \}; repaintNotices\(\);/, 'the clearing repaint also respects the active tab');
 });
 process.exitCode = failed ? 1 : 0;
