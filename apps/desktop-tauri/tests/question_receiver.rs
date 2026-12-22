@@ -33,7 +33,8 @@ impl Fixture {
         let counts = Arc::new(Mutex::new(Vec::new()));
         let observed_notices = notices.clone(); let observed_counts = counts.clone();
         let options = TransportOptions::new(&root, &project).idle_ms(idle_ms)
-            // AC-08/K-C: QP/1 is OFF by default; this suite IS the legacy lane, so it opts in explicitly.
+            // AC-08/K-C, amended by AVISOS-03 T5: the receiver library's TransportOptions::new default is
+            // off; this suite IS the legacy lane, so it opts in explicitly.
             .legacy_questions(true)
             .on_connections(move |count| {
             observed_notices.lock().unwrap().connections_changed(count, now());

@@ -722,7 +722,8 @@ fn r21_socket_peer_notice_origin_is_host_only_bounded_and_revoked() {
     let project = protocol::project_id("r21");
     let events = Arc::new(Events::default());
     let e = events.clone();
-    // AC-08/K-C: QP/1 is OFF by default; this case exercises the legacy lane, so it opts in.
+    // AC-08/K-C, amended by AVISOS-03 T5: the receiver library's default is off; this case exercises the
+    // legacy lane, so it opts in.
     let options = TransportOptions::new(&runtime, &project).legacy_questions(true).on_notice(move |message| e.notice(message));
     let transport = transport::create_transport_with_origin_resolver(options, |_| {}, move |kernel_peer| {
         assert_eq!((kernel_peer.pid, kernel_peer.starttime), (peer.pid, peer.starttime));
@@ -774,7 +775,8 @@ fn r21_review_origin_resolution_does_not_hold_the_question_mutex() {
     let (release_tx, release_rx) = mpsc::channel();
     let release_rx = Mutex::new(release_rx);
     let transport = Arc::new(transport::create_transport_with_origin_resolver(
-        // AC-08/K-C: QP/1 is OFF by default; this case needs the legacy lane, so it opts in.
+        // AC-08/K-C, amended by AVISOS-03 T5: the receiver library's default is off; this case needs the
+        // legacy lane, so it opts in.
         TransportOptions::new(&runtime,&project).legacy_questions(true), |_| {}, move |_| {
             entered_tx.send(()).unwrap();
             release_rx.lock().unwrap().recv_timeout(Duration::from_secs(3)).unwrap();

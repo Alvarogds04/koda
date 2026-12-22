@@ -990,7 +990,9 @@ fn handle_connection(inner: Arc<Inner>, id: u64, stream: Arc<ClientPipe>, peer: 
                             }
                         }
                         Err(_) => {
-                            // AC-08/K-C: the legacy QP/1 question lane is OFF unless the host opted in.
+                            // AC-08/K-C, amended by AVISOS-03 T5: the lane runs only when the host enabled it
+                            // (ON by default; the opt-out is the exact KODA_LEGACY_AGENT_REQUESTS=0); the
+                            // library default of TransportOptions::new stays off.
                             // The frame is never decoded, so it is refused exactly like an unsubscribed
                             // question (fail closed): no `questions_ready` is written and the pipe is
                             // disconnected, which leaves the producer on its own terminal prompt. The v1

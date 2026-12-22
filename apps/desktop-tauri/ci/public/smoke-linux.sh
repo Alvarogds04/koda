@@ -447,7 +447,9 @@ if grep -qiE "thread 'main' panicked|panicked at" "$WORK/island.log"; then
 fi
 SOCKET=$(sed -n 's/^KODA_DESKTOP_SOCKET=//p' "$WORK/island.log" | head -n 1)
 HANDOFF="$XDG_RUNTIME/koda/endpoint.json"
-# AC-08: the legacy agent-request path is off by default, so Koda must NOT publish the handoff (the engine owns it)
+# AC-08/K-C, amended by AVISOS-03 T5: the legacy agent-request question lane is ON by default (opt-out exact
+# KODA_LEGACY_AGENT_REQUESTS=0), but Koda publishes no endpoint.json handoff at all since K3-09 M6b-1, so the
+# engine owns it
 if [ -S "$SOCKET" ] && [ ! -e "$HANDOFF" ]; then
   pass "(b) start: the installed launcher's island stayed up for 5 s and published notice socket $SOCKET, leaving $HANDOFF to the engine (legacy path off; the daemon ready line is REMOVED — DEUDA-0.3)"
 else
