@@ -414,9 +414,11 @@ profile is touched) and pins the full lane in order:
 1. `hello` → `ready`, then `questions_hello` at Pi's shipped default level 3 (`questionVersion:1`, `busyReason:1`,
    `structured:1`) → `questions_ready`; nothing is asked before the handshake finishes.
 2. Pi's own `ask_user_choice` emits ONE `question` frame in the common QP/1 shape (same key set as the Claude Code and
-   Codex sources) with `kind:"question"`, **`agent:"pi"`** and `projectName` (the cwd basename), options mapped to
-   `o1..o4`, and the 300 s deadline. The island's `answer` returns the exact native text to that Pi call and withdraws the
-   terminal dialog; Pi then sends `question_resolved {status:"answered"}` with the same id and **no answer text**.
+   Codex sources) with `kind:"question"`, **`agent:"pi"`** and `projectName` (the cwd basename), its two options mapped
+   to `o1`/`o2` (the native values never leave Pi), and `expiresAt - at` equal to the configured `questionTimeoutMs`
+   (the test reads `resolveQuestionConfig({})` — level 3 asserted, 300 000 ms shipped default — and checks the offset
+   against that value, not a literal). The island's `answer` returns the exact native text to that Pi call and withdraws
+   the terminal dialog; Pi then sends `question_resolved {status:"answered"}` with the same id and **no answer text**.
 3. Pi's `ctx.ui.confirm` (its yes/no permission prompt, e.g. gentle-pi's guarded bash) emits `kind:"approval"`,
    **`agent:"pi"`**, `Sí`/`No` as `yes`/`no`, and both answers (`yes` → `true`, `no` → `false`) return to the same
    confirm call, each acknowledged by `question_resolved`.
