@@ -542,6 +542,7 @@
       const fresh = renderedId !== n.id, swapped = fresh && renderedId !== null;
       if (fresh) {
         renderedId = n.id; textEl.value = ''; budget = null; refused = null; wizard = n.form ? N.formStart(n) : null; rowsKey = '';
+        root.scrollTop = 0; // R3-001: a NEW card starts at the top; a refit of the same card keeps the reader's position
         // AC-08: an island-agent `input` ask IS a text field — «Otra cosa…» is already open (there are no options to pick first)
         multiDraft = n.source === 'chat' && n.allowFreeText ? { ...N.newDraft(), other: true } : N.newDraft();
         say(headSay(n));
@@ -654,11 +655,15 @@
     }
     // T13 (S9): #question is absolutely positioned with top:42 and bottom:10, so `height: auto` alone STRETCHES it to the card and
     // offsetHeight measured the card, never the content. Lifting `bottom` for the read makes offsetHeight the real content height.
+    const keepTop = root.scrollTop;
     root.style.height = 'auto'; root.style.bottom = 'auto'; root.style.overflowY = 'hidden';
     const content = root.offsetHeight;
     root.style.bottom = '';
     const layout = N.questionLayout(content, Math.min(maxIslandH, drawnCardMax()));
     root.style.height = `${layout.cardH}px`; root.style.overflowY = layout.scroll ? 'auto' : 'hidden';
+    // R3-001: measuring left the scroller without overflow, so the browser clamped its position to 0; the refit goes back to where
+    // the reader was, clamped by the browser to the new maximum (at the bottom, keeping the bottom is enough)
+    root.scrollTop = keepTop;
     const key = `${layout.cardH}:${layout.scroll}`;
     if (key !== sizedKey) { sizedKey = key; publishSize(N.sizeSync({ question: state, islandH: layout.islandH }).islandH); }
     // does the content want more than the window granted so far? ask once for the uncapped size, then refit inside the grant
